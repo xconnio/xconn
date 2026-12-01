@@ -149,7 +149,11 @@ impl Forwarder {
             callers.sessions.entry(session_id).or_default().clone()
         };
         let mut cached = slot.lock().await;
-        if let Some(session) = &*cached {
+        // A backend session that ended, such as one the backend killed, is replaced while the
+        // caller stays: a new one is created for it below.
+        if let Some(session) = &*cached
+            && session.connected()
+        {
             return Ok(session.clone());
         }
         let text = |key: &str| match fields.get(key) {
