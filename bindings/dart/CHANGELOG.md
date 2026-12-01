@@ -1,3 +1,5 @@
+## 0.6.9
+
 ## 0.6.8
 
 - Keep partially reliable WebRTC channels open when the receive queue fills.
