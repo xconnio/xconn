@@ -1390,6 +1390,7 @@ async fn rpc_authentication_preserves_static_bootstrap_and_applies_remote_roles(
         authenticator::ClientAuthenticator,
         cryptosign::CryptoSignAuthenticator,
         server::{CRAKey, Salt},
+        ticket::TicketAuthenticator,
         wampcra::WAMPCRAAuthenticator,
     };
 
@@ -1427,6 +1428,7 @@ realm_source:
   add: fixture.add
   remove: fixture.remove
   authentication:
+    ticket: fixture.verify_ticket
     cryptosign: fixture.verify_key
     wampcra: fixture.verify_password
     control_roles: [user:cra]
@@ -1523,6 +1525,28 @@ authenticators:
             .unwrap();
         assert!(registration.error.is_none());
 
+        let registration = provider
+            .register("fixture.verify_ticket", |inv| async move {
+                assert_eq!(inv.details["caller_authrole"], Value::Str("source".into()));
+                let [Value::Str(id), Value::Str(ticket), Value::Str(realm)] = inv.args.as_slice() else {
+                    panic!("expected identity, ticket and realm");
+                };
+                let (authid, role) = match (id.as_str(), ticket.as_str(), realm.as_str()) {
+                    ("share", "share-token", "test.machine") => ("share", "user:member"),
+                    ("renamed", "share-token", "test.machine") => ("someone-else", "user:member"),
+                    ("share", "share-token", _) => ("share", "source"),
+                    _ => return RpcResult::error("fixture.denied"),
+                };
+                RpcResult::arg(Value::Dict(HashMap::from([
+                    ("authid".into(), Value::Str(authid.into())),
+                    ("authrole".into(), Value::Str(role.into())),
+                ])))
+            })
+            .execute()
+            .await
+            .unwrap();
+        assert!(registration.error.is_none());
+
         let salt = Salt {
             salt: "test-salt".into(),
             iterations: 1000,
@@ -1572,6 +1596,29 @@ authenticators:
             .connect(&url, "test.machine")
             .await
             .unwrap();
+        let ticket = |id: &str, ticket: &str| Box::new(TicketAuthenticator::new(id, ticket, HashMap::new()));
+        assert!(
+            client(ticket("share", "wrong"))
+                .connect(&url, "test.machine")
+                .await
+                .is_err()
+        );
+        assert!(
+            client(ticket("renamed", "share-token"))
+                .connect(&url, "test.machine")
+                .await
+                .is_err()
+        );
+        assert!(
+            client(ticket("share", "share-token"))
+                .connect(&url, "control")
+                .await
+                .is_err()
+        );
+        let guest = client(ticket("share", "share-token"))
+            .connect(&url, "test.machine")
+            .await
+            .unwrap();
         let registration = host
             .register("fixture.echo", |_| async { RpcResult::arg("ok") })
             .execute()
@@ -1580,6 +1627,10 @@ authenticators:
         assert!(registration.error.is_none());
         assert_eq!(
             member.call("fixture.echo").execute().await.unwrap().args,
+            Some(vec![Value::Str("ok".into())])
+        );
+        assert_eq!(
+            guest.call("fixture.echo").execute().await.unwrap().args,
             Some(vec![Value::Str("ok".into())])
         );
         let host_on_control = client(crypto("host", "66")).connect(&url, "control").await.unwrap();

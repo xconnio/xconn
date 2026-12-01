@@ -32,11 +32,15 @@ impl RpcAuthentication {
         session: Session,
         local: Authenticators,
     ) -> Self {
-        let remote_methods = [("wampcra", &config.wampcra), ("cryptosign", &config.cryptosign)]
-            .into_iter()
-            .filter(|(_, uri)| uri.is_some())
-            .map(|(method, _)| method.into())
-            .collect();
+        let remote_methods = [
+            ("ticket", &config.ticket),
+            ("wampcra", &config.wampcra),
+            ("cryptosign", &config.cryptosign),
+        ]
+        .into_iter()
+        .filter(|(_, uri)| uri.is_some())
+        .map(|(method, _)| method.into())
+        .collect();
         Self {
             config,
             control_realm,
@@ -73,6 +77,12 @@ impl AsyncAuthenticator for RpcAuthentication {
 
         let mut args = vec![Value::Str(request.authid.clone())];
         let uri = match request.method.as_str() {
+            "ticket" => {
+                args.push(Value::Str(
+                    request.ticket.clone().ok_or_else(|| Error::new("missing ticket"))?,
+                ));
+                &self.config.ticket
+            }
             "wampcra" => {
                 if !self.password_attempts.lock().unwrap().admit(&request.authid) {
                     return Err(Error::new("too many authentication attempts"));
@@ -109,7 +119,7 @@ impl AsyncAuthenticator for RpcAuthentication {
             return Err(Error::new("invalid authentication response"));
         };
         let role = string(response, "authrole")?;
-        if request.method == "cryptosign" && string(response, "authid")? != request.authid {
+        if request.method != "wampcra" && string(response, "authid")? != request.authid {
             return Err(Error::new("authentication identity mismatch"));
         }
         let (allowed, machine_role) = if control {
