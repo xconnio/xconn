@@ -16,6 +16,8 @@ export "package:xconn/src/types.dart"
     show
         BaseSession,
         ClientConfig,
+        ConnectionPath,
+        DirectConfig,
         Event,
         Invocation,
         Peer,

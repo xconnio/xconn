@@ -1,0 +1,110 @@
+import "dart:typed_data";
+
+import "package:test/test.dart";
+import "package:xconn/xconn.dart";
+
+import "transport_peer.dart";
+
+Future<void> _waitFor(Session session, ConnectionPath path) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  while (await session.path() != path) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail("path stayed ${await session.path()}: ${await session.directError()}");
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+}
+
+void main() {
+  test("routed sessions report their path without a direct manager", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client().connect(server.addresses["ws"] as String, "edge");
+    expect(await session.path(), ConnectionPath.routed);
+    expect(await session.directError(), isNull);
+    expect((await session.call("app.path").execute()).args, ["routed"]);
+    await session.close();
+    expect(await session.path(), ConnectionPath.closed);
+  });
+
+  test("calls move to the direct path once it is negotiated", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client(
+      config: ClientConfig(direct: const DirectConfig(iceServers: [])),
+    ).connect(server.addresses["ws"] as String, "edge");
+    addTearDown(session.close);
+
+    await _waitFor(session, ConnectionPath.direct);
+    expect(await session.directError(), isNull);
+    expect((await session.call("app.path").execute()).args, ["direct"]);
+
+    final progress = <Object?>[];
+    final result = await session.callProgress("app.path", (result) => progress.add(result.args));
+    expect(result.args, ["direct"]);
+  });
+
+  test("streams offered for a direct call stay on the direct path", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client(
+      config: ClientConfig(direct: const DirectConfig(iceServers: [])),
+    ).connect(server.addresses["ws"] as String, "edge");
+    addTearDown(session.close);
+    await _waitFor(session, ConnectionPath.direct);
+
+    if ((await session.call("app.streams").execute()).args.first != true) {
+      markTestSkipped("transport_peer was built without rpc-streams");
+      return;
+    }
+    final offered = await session.offerStream(procedure: "rpc.upload");
+    final completion = session.call("rpc.upload").arg(null).arg(offered.reference).execute();
+    final data = Uint8List.fromList(List.generate(70000, (i) => i % 251));
+    await offered.stream.writeAll(data);
+    await offered.stream.writeEof();
+    final echoed = BytesBuilder();
+    while (echoed.length < data.length) {
+      final chunk = await offered.stream.read();
+      if (chunk.isEmpty) {
+        break;
+      }
+      echoed.add(chunk);
+    }
+    expect(echoed.takeBytes(), data);
+    await completion;
+  });
+
+  test("a direct manager that cannot start leaves the session routed", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client(
+      config: ClientConfig(
+        direct: const DirectConfig(
+          iceServers: [
+            {"urls": 42},
+          ],
+        ),
+      ),
+    ).connect(server.addresses["ws"] as String, "edge");
+    addTearDown(session.close);
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (await session.directError() == null && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(await session.directError(), isNotNull);
+    expect(await session.path(), ConnectionPath.routed);
+    expect((await session.call("app.path").execute()).args, ["routed"]);
+  });
+
+  test("closing the session stops the direct manager", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client(
+      config: ClientConfig(direct: const DirectConfig(iceServers: [])),
+    ).connect(server.addresses["ws"] as String, "edge");
+    await _waitFor(session, ConnectionPath.direct);
+    await session.close();
+    expect(await session.path(), ConnectionPath.closed);
+    await expectLater(session.call("app.path").execute(), throwsA(anything));
+  });
+}
