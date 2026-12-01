@@ -458,3 +458,64 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn bridge_replaces_a_caller_session_that_ended() {
+    use xconn::async_::services::bridge::SessionFactory;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let router = Arc::new(Router::new());
+        let disclosing = || RealmConfig {
+            disclose_caller: true,
+            meta_api: true,
+            ..Default::default()
+        };
+        router.add_realm("source", disclosing()).unwrap();
+        router.add_realm("target", disclosing()).unwrap();
+        let connect = |realm, authid| router.connect_internal(realm, authid, "trusted", Box::new(CBORSerializerSpec));
+        let source = connect("source", "bridge").await.unwrap();
+        let target = connect("target", "service").await.unwrap();
+        let caller = connect("source", "alice").await.unwrap();
+        target
+            .execute_register(RegisterRequest::new("example.whoami", |invocation| async move {
+                let authid = invocation.details.get("caller_authid").cloned().unwrap_or(Value::Null);
+                RpcResult::new(vec![authid], HashMap::new())
+            }))
+            .await
+            .unwrap();
+        let backend = router.clone();
+        let factory: SessionFactory = Arc::new(move |caller| {
+            let backend = backend.clone();
+            Box::pin(async move {
+                backend
+                    .connect_internal("target", &caller.authid, &caller.authrole, Box::new(CBORSerializerSpec))
+                    .await
+            })
+        });
+        let bridge = Bridge::new(
+            source.clone(),
+            target.clone(),
+            vec![BridgeRoute::prefix("example.")],
+            Some(factory),
+        )
+        .await
+        .unwrap();
+        let whoami = || caller.execute_call(CallRequest::new("example.whoami"));
+        assert_eq!(whoami().await.unwrap().args, Some(vec![Value::Str("alice".into())]));
+
+        // The backend ends alice's session, as one does when what alice may do changes.
+        let killed = target
+            .execute_call(CallRequest::new("wamp.session.kill_by_authid").arg("alice"))
+            .await
+            .unwrap();
+        assert!(killed.error.is_none(), "{:?}", killed.error);
+        let response = whoami().await.unwrap();
+        assert!(response.error.is_none(), "{:?}", response.error);
+        assert_eq!(response.args, Some(vec![Value::Str("alice".into())]));
+
+        bridge.close().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}
