@@ -101,6 +101,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?,
     );
+    // The "edge" realm answers app.path over the hub and, once exposed, over WebRTC.
+    router.add_realm("edge", RealmConfig::default())?;
+    let upstream = router
+        .connect_internal("edge", "edge", "trusted", Box::new(CBORSerializerSpec))
+        .await?;
+    upstream
+        .register("app.path", |_| async { RpcResult::arg("routed") })
+        .execute()
+        .await?;
+    let edge = Router::new();
+    edge.add_realm("edge", RealmConfig::default())?;
+    let backend = edge
+        .connect_internal("edge", "backend", "trusted", Box::new(CBORSerializerSpec))
+        .await?;
+    backend
+        .register("app.path", |_| async { RpcResult::arg("direct") })
+        .execute()
+        .await?;
+    backend
+        .register("app.streams", |_| async {
+            RpcResult::arg(cfg!(feature = "rpc-streams"))
+        })
+        .execute()
+        .await?;
+    #[cfg(feature = "rpc-streams")]
+    {
+        let direct = backend.clone();
+        backend
+            .register("rpc.upload", move |inv| {
+                let direct = direct.clone();
+                async move {
+                    let Some(reference) = inv.args.get(1) else {
+                        return RpcResult::error("wamp.error.invalid_argument");
+                    };
+                    match direct.open_stream_argument(reference).await {
+                        Ok(stream) => {
+                            echo_stream(stream).await;
+                            RpcResult::default()
+                        }
+                        Err(_) => RpcResult::error("wamp.error.runtime_error"),
+                    }
+                }
+            })
+            .execute()
+            .await?;
+    }
+    let endpoint = xconn_webrtc::peer::Endpoint::expose(
+        upstream.clone(),
+        edge.clone(),
+        xconn_webrtc::peer::Config {
+            ice_servers: vec![],
+            ..Default::default()
+        },
+    )
+    .await?;
     println!(
         "{}",
         serde_json::json!({
@@ -141,6 +196,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let _ = tokio::io::stdin().read_u8().await;
+    endpoint.close().await;
+    edge.close();
     provider.close().await;
     quic.close();
     wt.close();

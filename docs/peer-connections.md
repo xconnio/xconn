@@ -70,6 +70,44 @@ execution. All arguments, cancellation, progressive chunks and results remain on
 that selected session. Byte-stream arguments retain the existing restriction to
 `Execute`/`ExecuteContext`.
 
+## Dart
+
+Direct paths are opt-in. Pass `DirectConfig` to the client:
+
+```dart
+final session = await Client(
+  config: ClientConfig(authenticator: userAuthenticator, direct: const DirectConfig()),
+).connect(hubURL, "office-pc");
+
+final result = await session.call("app.echo").arg("hello").execute();
+print(await session.path());
+```
+
+`session.path()` and `session.directError()` match Go's `Path` and `DirectError`.
+If the direct manager cannot start, the session stays routed and `directError()`
+reports why.
+
+Calls, progressive calls and `openStream` select a path once, when they start. A
+dropped direct path fails calls and streams pinned to it; it does not reroute them
+to the hub. Pass the procedure to `offerStream(procedure: ...)` so the stream is
+offered on the path that call will use. Calls that carry that reference stay on
+that path, whether it is passed as a value or nested up to four levels inside lists
+and maps. A stream
+reference received in a direct result opens on that path with `openStreamArgument`.
+Only references this session offered pin outgoing calls; a received reference
+belongs to the peer that offered it.
+
+Pinning follows the reference object itself. A copy, for example from `Map.from`
+or a JSON round-trip, loses its pin: calls carrying it select a path again, and
+`openStreamArgument` opens it on the hub, where accepting a direct stream fails.
+Pass references exactly as they were offered or received. `result.openStream`
+always opens on the path the result arrived on, copy or not.
+
+Routed calls go out in the order they are made. Once the direct manager is
+running, each call first asks it for a path, which is one more native round trip,
+and a call carrying a pinned reference skips that step. Do not rely on submission
+order between calls made without awaiting each other.
+
 ## Lifecycle and fallback
 
 - The public session owns its manager. `Session.Close` stops negotiation and

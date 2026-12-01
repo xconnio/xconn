@@ -1,5 +1,6 @@
 import "dart:async";
 import "dart:convert";
+import "dart:typed_data";
 
 import "package:xconn/serializers.dart";
 import "package:xconn/src/call.dart";
@@ -12,13 +13,20 @@ import "package:xconn/src/requests.dart";
 import "package:xconn/src/rpc_streams.dart";
 import "package:xconn/src/types.dart";
 
-Result resultFromNative(Object? value, {Session? session}) {
+const _streamKey = "io.xconn.stream.v1";
+
+Result resultFromNative(Object? value, {Session? session, int? path}) {
   final response = fields(value);
+  final args = (response["args"] as List?)?.cast<Object?>();
+  final kwargs = (response["kwargs"] as Map?)?.cast<String, Object?>();
+  if (session != null && path != null && path != session._handle) {
+    session._receivedOn([...?args, ...?kwargs?.values], path, 0);
+  }
   return Result(
-    args: (response["args"] as List?)?.cast<Object?>(),
-    kwargs: (response["kwargs"] as Map?)?.cast<String, Object?>(),
+    args: args,
+    kwargs: kwargs,
     details: (response["details"] as Map?)?.cast<String, Object?>(),
-    openStream: session?.openStreamArgument,
+    openStream: session == null ? null : (reference) => session._accept(path ?? session._handle, reference),
   );
 }
 
@@ -88,6 +96,9 @@ class Session {
   final int _id;
   late final Future<void> _reader;
   final _invocations = <int, Invocation>{};
+  final _offered = Expando<int>();
+  final _received = Expando<int>();
+  bool _offeredDirect = false;
   bool _connected = true;
   Future<void>? _closing;
 
@@ -112,6 +123,95 @@ class Session {
 
   Future<Object?> _request(String method, [Map<String, Object?> value = const {}]) =>
       native.executeAsync(method, {"handle": _handle, ...value});
+
+  Future<Object?> _requestOn(int path, String method, Map<String, Object?> value) =>
+      native.executeAsync(method, {"handle": path, ...value});
+
+  Future<int> _select(String procedure) async {
+    final direct = _cleanup.direct;
+    if (direct == null) {
+      return _handle;
+    }
+    try {
+      return fields(
+            await native.executeAsync("webrtc_peer_select", {"handle": direct, "procedure": procedure}),
+          )["handle"]
+          as int;
+    } on ProtocolError {
+      return _handle;
+    }
+  }
+
+  // Stream references must travel on the session that offered them.
+  // Synchronous without a direct manager, so routed calls keep their submission order.
+  FutureOr<int> _pathFor(String procedure, List<dynamic>? args, Map<String, dynamic>? kwargs) {
+    if (_cleanup.direct == null && !_offeredDirect) {
+      return _handle;
+    }
+    return _offeredIn([...?args, ...?kwargs?.values], 0) ?? _select(procedure);
+  }
+
+  void _receivedOn(Iterable<Object?> values, int path, int depth) {
+    if (depth > 4) {
+      return;
+    }
+    for (final value in values) {
+      if (value is Map) {
+        if (value.containsKey(_streamKey)) {
+          _received[value] = path;
+        } else {
+          _receivedOn(value.values, path, depth + 1);
+        }
+      } else if (value is List && value is! TypedData) {
+        _receivedOn(value, path, depth + 1);
+      }
+    }
+  }
+
+  int? _offeredIn(Iterable<Object?> values, int depth) {
+    if (depth > 4) {
+      return null;
+    }
+    for (final value in values) {
+      final path = switch (value) {
+        Map() => _offered[value] ?? _offeredIn(value.values, depth + 1),
+        TypedData() => null,
+        List() => _offeredIn(value, depth + 1),
+        _ => null,
+      };
+      if (path != null) {
+        return path;
+      }
+    }
+    return null;
+  }
+
+  /// The path that new calls use.
+  Future<ConnectionPath> path() async {
+    final direct = _cleanup.direct;
+    if (direct == null) {
+      return _connected ? ConnectionPath.routed : ConnectionPath.closed;
+    }
+    try {
+      final status = fields(await native.executeAsync("webrtc_peer_status", {"handle": direct}));
+      return ConnectionPath.values.byName(status["path"] as String);
+    } on ProtocolError {
+      return ConnectionPath.closed;
+    }
+  }
+
+  /// The last failed direct negotiation, cleared once one succeeds.
+  Future<String?> directError() async {
+    final direct = _cleanup.direct;
+    if (direct == null || _cleanup.closing) {
+      return _cleanup.directFailure;
+    }
+    try {
+      return await native.executeAsync("webrtc_peer_error", {"handle": direct}) as String?;
+    } on ProtocolError catch (error) {
+      return error.message;
+    }
+  }
 
   // Only the weak owner crosses the queue await. An idle reader must not keep an
   // abandoned Session alive and prevent its finalizer from releasing the handle.
@@ -250,14 +350,27 @@ class Session {
   }
 
   /// Offer a byte stream before passing its reference as an RPC argument.
-  Future<({Object reference, RPCStream stream})> offerStream() async {
-    final response = fields(await _request("rpc_stream_offer"));
-    return (reference: response["reference"]! as Object, stream: RPCStream.fromNative(response["handle"] as int));
+  /// With [procedure], the stream is offered on the path that call will use.
+  /// Calls carrying the returned reference stay on that path; a copy of it does not.
+  Future<({Object reference, RPCStream stream})> offerStream({String? procedure}) async {
+    final path = procedure == null ? _handle : await _select(procedure);
+    final response = fields(await _requestOn(path, "rpc_stream_offer", const {}));
+    final reference = response["reference"]! as Object;
+    if (reference is Map) {
+      _offered[reference] = path;
+      _offeredDirect |= path != _handle;
+    }
+    return (reference: reference, stream: RPCStream.fromNative(response["handle"] as int));
   }
 
   /// Open an RPC stream reference received in a result or invocation.
-  Future<RPCStream> openStreamArgument(Object? reference) async {
-    final response = fields(await _request("rpc_stream_accept", {"reference": reference}));
+  /// Pass the received object itself; a copy of a direct-path reference opens on the hub.
+  /// `Result.openStream` always uses the path its result arrived on.
+  Future<RPCStream> openStreamArgument(Object? reference) =>
+      _accept(reference is Map ? _received[reference] ?? _handle : _handle, reference);
+
+  Future<RPCStream> _accept(int path, Object? reference) async {
+    final response = fields(await _requestOn(path, "rpc_stream_accept", {"reference": reference}));
     return RPCStream.fromNative(response["handle"] as int);
   }
 
@@ -278,8 +391,10 @@ class Session {
     int bufferSize = 32,
     Duration? timeout,
   }) async {
+    final selected = _pathFor(request.procedure, request.arguments, request.keywordArguments);
+    final path = selected is int ? selected : await selected;
     final response = fields(
-      await _request("stream_open", {
+      await _requestOn(path, "stream_open", {
         "uri": request.procedure,
         "args": request.arguments,
         "kwargs": request.keywordArguments,
@@ -290,7 +405,7 @@ class Session {
         "timeout": timeout == null ? null : timeout.inMicroseconds / Duration.microsecondsPerSecond,
       }),
     );
-    return Call.fromNative(response["handle"] as int, session: this);
+    return Call.fromNative(response["handle"] as int, session: this, path: path);
   }
 
   Future<Result> executeCall(CallRequest req) {
@@ -322,10 +437,15 @@ class Session {
     List<dynamic>? args,
     Map<String, dynamic>? kwargs,
     Map<String, dynamic>? options,
-  }) async => resultFromNative(
-    await _request("call", {"uri": procedure, "args": args, "kwargs": kwargs, "options": options}),
-    session: this,
-  );
+  }) async {
+    final selected = _pathFor(procedure, args, kwargs);
+    final path = selected is int ? selected : await selected;
+    return resultFromNative(
+      await _requestOn(path, "call", {"uri": procedure, "args": args, "kwargs": kwargs, "options": options}),
+      session: this,
+      path: path,
+    );
+  }
 
   Future<Registration> _register(
     String procedure,
@@ -417,11 +537,15 @@ class Session {
     Function(Result)? receive,
   }) async {
     final first = await send?.call();
+    final callArgs = first?.args ?? args;
+    final callKwargs = first?.kwargs ?? kwargs;
+    final chosen = _pathFor(uri, callArgs, callKwargs);
+    final selected = chosen is int ? chosen : await chosen;
     final response = fields(
-      await _request("call_open", {
+      await _requestOn(selected, "call_open", {
         "uri": uri,
-        "args": first?.args ?? args,
-        "kwargs": first?.kwargs ?? kwargs,
+        "args": callArgs,
+        "kwargs": callKwargs,
         "options": {...?options, ...?first?.options},
       }),
     );
@@ -457,7 +581,11 @@ class Session {
 
     try {
       while (true) {
-        final result = resultFromNative(await native.executeAsync("call_next", {"handle": handle}));
+        final result = resultFromNative(
+          await native.executeAsync("call_next", {"handle": handle}),
+          session: this,
+          path: selected,
+        );
 
         if (result.details["progress"] != true) {
           return result;
@@ -502,18 +630,37 @@ class _SessionCleanup {
   final int handle;
   final HostCallbacks? callbacks;
   final Future<void> Function()? closeBase;
+  int? direct;
+  HostCallbacks? directCallbacks;
+  String? directFailure;
   Future<void>? _closing;
+
+  bool get closing => _closing != null;
 
   Future<void> close() => _closing ??= _close();
 
+  static Future<void> closeDirect(int direct, HostCallbacks? callbacks) async {
+    try {
+      native.execute("close", {"handle": direct});
+    } finally {
+      await callbacks?.close();
+    }
+  }
+
   Future<void> _close() async {
     try {
-      native.execute("close", {"handle": handle});
+      if (direct != null) {
+        await closeDirect(direct!, directCallbacks);
+      }
     } finally {
       try {
-        await closeBase?.call();
+        native.execute("close", {"handle": handle});
       } finally {
-        await callbacks?.close();
+        try {
+          await closeBase?.call();
+        } finally {
+          await callbacks?.close();
+        }
       }
     }
   }
@@ -521,3 +668,22 @@ class _SessionCleanup {
 
 /// Internal bridge access for transport adapters; not exported by the public barrel.
 int nativeSessionHandle(Session session) => session._handle;
+
+/// Internal: the session owns the direct path manager and closes it before the hub.
+/// Returns false, after releasing the manager, when the session is already closing.
+Future<bool> attachDirect(Session session, int direct, HostCallbacks callbacks) async {
+  final cleanup = session._cleanup;
+  if (cleanup.closing || session._closing != null || !session._connected) {
+    await _SessionCleanup.closeDirect(direct, callbacks);
+    return false;
+  }
+  cleanup
+    ..direct = direct
+    ..directCallbacks = callbacks;
+  return true;
+}
+
+/// Internal: direct negotiation could not start; the session stays routed.
+void directFailed(Session session, Object error) {
+  session._cleanup.directFailure = error is ProtocolError ? error.message : error.toString();
+}

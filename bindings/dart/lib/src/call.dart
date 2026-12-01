@@ -6,13 +6,14 @@ import "package:xconn/src/types.dart";
 
 /// An owned progressive RPC. Send inputs while consuming results independently.
 class Call {
-  Call.fromNative(this._handle, {Session? session}) : _session = session {
+  Call.fromNative(this._handle, {Session? session, int? path}) : _session = session, _path = path {
     _finalizer.attach(this, _handle, detach: this);
   }
 
   static final _finalizer = Finalizer<int>((handle) => native.execute("close", {"handle": handle}));
   final int _handle;
   final Session? _session;
+  final int? _path;
   bool _closed = false;
   bool _receiving = false;
   Object? _error;
@@ -52,7 +53,7 @@ class Call {
         return null;
       }
 
-      final result = resultFromNative(response, session: _session);
+      final result = resultFromNative(response, session: _session, path: _path);
 
       if (!result.progress) {
         _complete();

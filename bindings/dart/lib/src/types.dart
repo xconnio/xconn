@@ -213,14 +213,32 @@ class Progress {
 }
 
 class ClientConfig {
-  ClientConfig({IClientAuthenticator? authenticator, Serializer? serializer, this.keepAliveInterval})
+  ClientConfig({IClientAuthenticator? authenticator, Serializer? serializer, this.keepAliveInterval, this.direct})
     : authenticator = authenticator ?? AnonymousAuthenticator(""),
       serializer = serializer ?? CBORSerializer();
 
   final IClientAuthenticator authenticator;
   final Serializer serializer;
   final Duration? keepAliveInterval;
+
+  /// Negotiates a direct WebRTC path to the realm's edge in the background.
+  /// New calls use the hub until that path is up, and again whenever it drops.
+  final DirectConfig? direct;
 }
+
+/// Direct connections perform their own WAMP handshake with the edge.
+/// Null [iceServers] use Google STUN; an empty list disables external servers.
+class DirectConfig {
+  const DirectConfig({this.authenticator, this.serializer, this.iceServers, this.connectTimeout, this.retryInterval});
+
+  final IClientAuthenticator? authenticator;
+  final Serializer? serializer;
+  final List<Map<String, Object?>>? iceServers;
+  final Duration? connectTimeout;
+  final Duration? retryInterval;
+}
+
+enum ConnectionPath { routed, direct, closed }
 
 class SessionDetails {
   SessionDetails(this.sessionID, this.realm, this.authid, this.authrole);

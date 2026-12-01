@@ -43,6 +43,63 @@ class Client {
   /// Timing out this returned Future also releases the underlying connection attempt.
   Future<Session> connect(String url, String realm) => connectNative(this, "connect", {"uri": url, "realm": realm});
 
+  static HostCallbacks _callbacks(IClientAuthenticator authenticator, Serializer serializer) => HostCallbacks((
+    method,
+    value,
+  ) {
+    if (method == "authenticate") {
+      final challenge = fields(value);
+      final response = authenticator.authenticate(Challenge(challenge["method"] as String, fields(challenge["extra"])));
+      return {"signature": response.signature, "extra": response.extra};
+    }
+
+    return serializerCallback(serializer, method, value);
+  });
+
+  static Map<String, Object?> _identity(
+    IClientAuthenticator authenticator,
+    Serializer serializer,
+    HostCallbacks callbacks,
+  ) => {
+    "auth": {
+      "method": authenticator.authMethod,
+      "authid": authenticator.authID,
+      "extra": authenticator.authExtra ?? <String, Object?>{},
+      "callback": callbacks.handle,
+    },
+    "serializer": customSerializer(serializer)
+        ? {"name": serializerName(serializer), "callback": callbacks.handle, "static": true}
+        : serializerName(serializer),
+  };
+
+  Future<void> _startDirect(Session session) async {
+    final direct = _config.direct!;
+    final authenticator = direct.authenticator ?? _config.authenticator;
+    final serializer = direct.serializer ?? _config.serializer;
+    final callbacks = _callbacks(authenticator, serializer);
+    try {
+      final response = await native.executeAsync("webrtc_peer_start", {
+        "session": nativeSessionHandle(session),
+        ..._identity(authenticator, serializer, callbacks),
+        if (direct.connectTimeout != null)
+          "connect_timeout": direct.connectTimeout!.inMicroseconds / Duration.microsecondsPerSecond,
+        if (direct.retryInterval != null)
+          "retry_interval": direct.retryInterval!.inMicroseconds / Duration.microsecondsPerSecond,
+        if (direct.iceServers != null) "ice_servers": direct.iceServers,
+      });
+      final handle = response == null ? null : fields(response)["handle"];
+      if (handle is! int) {
+        await callbacks.close();
+        directFailed(session, "direct paths are not supported by this runtime");
+        return;
+      }
+      await attachDirect(session, handle, callbacks);
+    } on Object catch (error) {
+      await callbacks.close();
+      directFailed(session, error);
+    }
+  }
+
   Future<Session> _connect(
     String method,
     Map<String, Object?> request,
@@ -50,33 +107,13 @@ class Client {
     Session Function(Map<String, dynamic>, HostCallbacks?)? sessionFactory,
   ) async {
     final serializer = _config.serializer;
-    final name = serializerName(serializer);
-    final authenticator = _config.authenticator;
-    final callbacks = HostCallbacks((method, value) {
-      if (method == "authenticate") {
-        final challenge = fields(value);
-        final response = authenticator.authenticate(
-          Challenge(challenge["method"] as String, fields(challenge["extra"])),
-        );
-        return {"signature": response.signature, "extra": response.extra};
-      }
-
-      return serializerCallback(serializer, method, value);
-    });
+    final callbacks = _callbacks(_config.authenticator, serializer);
     var retained = false;
 
     try {
       final operation = native.NativeOperation(method, {
         ...request,
-        "auth": {
-          "method": authenticator.authMethod,
-          "authid": authenticator.authID,
-          "extra": authenticator.authExtra ?? <String, Object?>{},
-          "callback": callbacks.handle,
-        },
-        "serializer": customSerializer(serializer)
-            ? {"name": name, "callback": callbacks.handle, "static": true}
-            : name,
+        ..._identity(_config.authenticator, serializer, callbacks),
         if (_config.keepAliveInterval != null)
           "ping_interval": _config.keepAliveInterval!.inMicroseconds / Duration.microsecondsPerSecond,
       });
@@ -96,6 +133,13 @@ class Client {
           sessionFactory?.call(response, retained ? callbacks : null) ??
           Session.fromNative(response, callbacks: retained ? callbacks : null);
       attempt.session = session;
+      if (_config.direct != null) {
+        if (const {"connect", "quic_session", "webtransport_session"}.contains(method)) {
+          unawaited(_startDirect(session));
+        } else {
+          directFailed(session, "direct paths are not supported for this transport");
+        }
+      }
       return session;
     } on Object {
       if (callbacks.failure != null) {
