@@ -235,6 +235,9 @@ each verification RPC. Configure static control-realm credentials for the
 inventory and authentication provider so it can connect before serving RPCs.
 A static identity always uses its configured credentials in the control realm.
 
+The `ticket` RPC receives the auth ID, ticket, and realm. It returns one
+dictionary with the same `authid` and its `authrole`. The router doesn't
+rate-limit ticket attempts, so tickets should be long random tokens.
 The `wampcra` RPC receives the auth ID and realm. It returns one dictionary
 with `authrole`, the derived `password` verifier, and `salt`. It may also
 supply `iterations` and `key_length`. The `cryptosign` RPC receives the auth

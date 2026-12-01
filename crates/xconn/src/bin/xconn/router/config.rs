@@ -48,6 +48,7 @@ pub struct RealmSourceConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RpcAuthenticationConfig {
+    pub ticket: Option<String>,
     pub wampcra: Option<String>,
     pub cryptosign: Option<String>,
     #[serde(default)]
@@ -293,10 +294,10 @@ impl Config {
                 }
             }
             if let Some(auth) = &source.authentication {
-                if auth.wampcra.is_none() && auth.cryptosign.is_none() {
+                if auth.ticket.is_none() && auth.wampcra.is_none() && auth.cryptosign.is_none() {
                     return Err("realm source authentication requires at least one RPC URI".into());
                 }
-                for uri in auth.wampcra.iter().chain(&auth.cryptosign) {
+                for uri in auth.ticket.iter().chain(&auth.wampcra).chain(&auth.cryptosign) {
                     if !valid_uri(uri) || [&source.list, &source.add, &source.remove].contains(&uri) {
                         return Err("invalid realm source authentication procedure URI".into());
                     }
