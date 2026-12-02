@@ -65,10 +65,9 @@ class Call {
     }
   }
 
-  Future<void> send(List<dynamic> args, [Map<String, dynamic>? kwargs]) => _input(args, kwargs, finish: false);
+  Future<void> write(List<dynamic> args, [Map<String, dynamic>? kwargs]) => _input(args, kwargs, finish: false);
 
-  Future<void> finish([List<dynamic> args = const [], Map<String, dynamic>? kwargs]) =>
-      _input(args, kwargs, finish: true);
+  Future<void> end([List<dynamic> args = const [], Map<String, dynamic>? kwargs]) => _input(args, kwargs, finish: true);
 
   Future<void> _input(List<dynamic> args, Map<String, dynamic>? kwargs, {required bool finish}) async {
     if (_closed) {

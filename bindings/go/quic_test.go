@@ -63,9 +63,9 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 		t,
 		session.Register("test.echo", func(_ context.Context, invocation *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(invocation.Args()...)
-		}).ExecuteContext(ctx).Err,
+		}).SendContext(ctx).Err,
 	)
-	response := session.Call("test.echo").Arg("hello").ExecuteContext(ctx)
+	response := session.Call("test.echo").Arg("hello").SendContext(ctx)
 	require.NoError(t, response.Err)
 	require.Equal(t, "hello", response.ArgStringOr(0, ""))
 
@@ -99,7 +99,7 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	// Stream cleanup must not close sibling WAMP sessions.
 	require.NoError(t, blocked.Close())
-	require.NoError(t, session.Call("test.echo").ExecuteContext(ctx).Err)
+	require.NoError(t, session.Call("test.echo").SendContext(ctx).Err)
 	require.NoError(t, session.Close())
 	require.NoError(t, connection.Close())
 	require.NoError(t, accepted.Wait(ctx))

@@ -16,9 +16,9 @@ def test_webrtc_sessions_and_large_raw_messages(transport_peer):
                 connection.accept_channel(timeout=0.01)
             second = connection.open_session("realm")
             try:
-                assert peer.call("echo").arg("rtc").execute().args == ["rtc"]
+                assert peer.call("echo").arg("rtc").send().args == ["rtc"]
                 peer.close()
-                assert second.call("echo").arg(42).execute().args == [42]
+                assert second.call("echo").arg(42).send().args == [42]
                 with connection.open_channel("files") as channel:
                     data = b"payload" * 20000
                     channel.write_message(data)
@@ -28,7 +28,7 @@ def test_webrtc_sessions_and_large_raw_messages(transport_peer):
             finally:
                 peer.close()
                 second.close()
-        assert signaling.call("echo").arg("still connected").execute().args == ["still connected"]
+        assert signaling.call("echo").arg("still connected").send().args == ["still connected"]
     finally:
         signaling.close()
 
@@ -42,7 +42,7 @@ async def test_async_webrtc_and_cancelled_channel_read(transport_peer):
             with pytest.raises(RuntimeError, match="timed out"):
                 await connection.accept_channel(timeout=0.01)
             try:
-                assert (await peer.call("echo").arg(42).execute()).args == [42]
+                assert (await peer.call("echo").arg(42).send()).args == [42]
                 async with await connection.open_channel("files") as channel:
                     with pytest.raises(asyncio.TimeoutError):
                         await asyncio.wait_for(channel.read_message(), 0.02)

@@ -31,7 +31,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let client_signal = router.connect("realm", Box::new(JSONSerializerSpec), auth()).await?;
     provider_signal
         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-        .execute()
+        .send()
         .await?;
 
     let timeouts = Timeouts {
@@ -56,7 +56,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
 
-    let result = session.call("echo").arg("WAMP over WebRTC").execute().await?;
+    let result = session.call("echo").arg("WAMP over WebRTC").send().await?;
     println!("RPC result: {:?}", result.args);
 
     let outgoing = session.open_channel("file-transfer", Default::default()).await?;

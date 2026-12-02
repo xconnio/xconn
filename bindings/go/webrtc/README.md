@@ -41,7 +41,7 @@ session, err := rtc.ConnectWAMPContext(ctx, &rtc.ClientConfig{
     OpenTimeout: 10 * time.Second,
 })
 // Check err. Existing WAMP request builders are available directly:
-result := session.Call("com.example.echo").Arg("hello").ExecuteContext(ctx)
+result := session.Call("com.example.echo").Arg("hello").SendContext(ctx)
 ```
 
 Create the provider with `NewWebRTCHandler()` and `SetupContext(ctx, &ProviderConfig{...})`.

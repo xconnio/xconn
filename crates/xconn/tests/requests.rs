@@ -23,17 +23,11 @@ async fn async_requests_execute_rpc_and_pubsub() {
             .unwrap();
         let registration = a.register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) });
         // Building the registration has not installed it on the router.
-        let missing = b.call("echo").execute().await.unwrap();
+        let missing = b.call("echo").send().await.unwrap();
         assert!(missing.error.is_some());
-        let registration = registration.option("invoke", "single").execute().await.unwrap();
+        let registration = registration.option("invoke", "single").send().await.unwrap();
         assert!(registration.error.is_none());
-        let reply = b
-            .call("echo")
-            .arg("hello")
-            .kwarg("enabled", true)
-            .execute()
-            .await
-            .unwrap();
+        let reply = b.call("echo").arg("hello").kwarg("enabled", true).send().await.unwrap();
         assert_eq!(reply.args.unwrap(), vec![Value::from("hello")]);
         assert_eq!(reply.kwargs.unwrap()["enabled"], Value::Bool(true));
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -45,13 +39,13 @@ async fn async_requests_execute_rpc_and_pubsub() {
                 }
             })
             .option("match", "exact")
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(subscription.error.is_none());
         let publication = b.publish("events").arg(7).option("acknowledge", true);
         assert!(receiver.try_recv().is_err());
-        assert!(publication.execute().await.unwrap().unwrap().error.is_none());
+        assert!(publication.send().await.unwrap().unwrap().error.is_none());
         assert_eq!(receiver.recv().await.unwrap().args, vec![Value::Int(7)]);
         a.unsubscribe(subscription.subscription_id).await.unwrap();
         a.unregister(registration.registration_id).await.unwrap();
@@ -72,18 +66,18 @@ fn blocking_requests_execute_rpc_and_pubsub() {
     let a = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
     let b = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
     let registration = a.register("echo", |inv| RpcResult::new(inv.args, inv.kwargs));
-    assert!(b.call("echo").execute().unwrap().error.is_some());
-    let registration = registration.execute().unwrap();
+    assert!(b.call("echo").send().unwrap().error.is_some());
+    let registration = registration.send().unwrap();
     assert!(registration.error.is_none());
-    let reply = b.call("echo").arg(42).execute().unwrap();
+    let reply = b.call("echo").arg(42).send().unwrap();
     assert_eq!(reply.args.unwrap(), vec![Value::Int(42)]);
-    let subscription = a.subscribe("events", |_| {}).execute().unwrap();
+    let subscription = a.subscribe("events", |_| {}).send().unwrap();
     assert!(subscription.error.is_none());
     assert!(
         b.publish("events")
             .arg(7)
             .option("acknowledge", true)
-            .execute()
+            .send()
             .unwrap()
             .unwrap()
             .error

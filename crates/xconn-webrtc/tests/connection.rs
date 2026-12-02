@@ -108,10 +108,7 @@ async fn real_data_channels_and_multiple_streams() {
 async fn multiple_wamp_sessions_share_connection() {
     tokio::time::timeout(Duration::from_secs(30), async {
         use xconn::{
-            async_::{
-                router::{RealmConfig, Router},
-                types::RegisterRequest,
-            },
+            async_::router::{RealmConfig, Router},
             *,
         };
         use xconn_webrtc::wamp::{WebRTCSession, accept_channel};
@@ -138,15 +135,11 @@ async fn multiple_wamp_sessions_share_connection() {
             .await
             .unwrap();
         another
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
-        let result = session
-            .execute_call(CallRequest::new("echo").arg("hello"))
-            .await
-            .unwrap();
+        let result = session.call("echo").arg("hello").send().await.unwrap();
         assert_eq!(result.args.unwrap(), vec![Value::Str("hello".into())]);
         session.close().await.unwrap();
         first.await.unwrap().unwrap();
@@ -165,10 +158,7 @@ async fn multiple_wamp_sessions_share_connection() {
 async fn wamp_signaling_provider_and_client() {
     tokio::time::timeout(Duration::from_secs(30), async {
         use xconn::{
-            async_::{
-                router::{RealmConfig, Router},
-                types::RegisterRequest,
-            },
+            async_::router::{RealmConfig, Router},
             *,
         };
         use xconn_webrtc::wamp::{Provider, SignalingConfig, connect};
@@ -205,9 +195,8 @@ async fn wamp_signaling_provider_and_client() {
             .await
             .unwrap();
         local
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         let client = connect(
@@ -225,12 +214,7 @@ async fn wamp_signaling_provider_and_client() {
         .await
         .unwrap();
         assert_eq!(
-            client
-                .execute_call(CallRequest::new("echo").arg(42))
-                .await
-                .unwrap()
-                .args
-                .unwrap(),
+            client.call("echo").arg(42).send().await.unwrap().args.unwrap(),
             vec![Value::Int(42)]
         );
         let explicit_raw = client.open_channel("server-first", Default::default()).await.unwrap();

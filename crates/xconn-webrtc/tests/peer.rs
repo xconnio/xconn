@@ -42,7 +42,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         assert!(
             upstream
                 .register("app.path", |_| async { RpcResult::arg("routed") })
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -51,7 +51,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         assert!(
             backend
                 .register("app.path", |_| async { RpcResult::arg("direct") })
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -77,7 +77,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 .session_for("app.path")
                 .unwrap()
                 .call("app.path")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .args,
@@ -100,7 +100,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 .session_for("app.path")
                 .unwrap()
                 .call("app.path")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .args,
@@ -124,7 +124,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         }
         until(|| managed.direct().is_none()).await;
         assert_eq!(
-            caller.call(peer::RESOLVE).execute().await.unwrap().error.unwrap().uri,
+            caller.call(peer::RESOLVE).send().await.unwrap().error.unwrap().uri,
             "wamp.error.no_such_procedure"
         );
         assert_eq!(
@@ -132,7 +132,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 .session_for("app.path")
                 .unwrap()
                 .call("app.path")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .args,
@@ -171,7 +171,7 @@ async fn discovery_preserves_application_error_payloads() {
                 ..Default::default()
             }
         })
-        .execute()
+        .send()
         .await
         .unwrap();
 

@@ -7,7 +7,6 @@ use xconn::{
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
-        types::RegisterRequest,
     },
     *,
 };
@@ -38,10 +37,7 @@ async fn go_rust_bidirectional_rpc() {
                 Box::new(MsgPackSerializerSpec),
             ] {
                 let client = Client::new(spec, auth()).connect(uri, "realm").await.unwrap();
-                let response = client
-                    .execute_call(CallRequest::new("echo").arg("hello from Rust"))
-                    .await
-                    .unwrap();
+                let response = client.call("echo").arg("hello from Rust").send().await.unwrap();
                 assert!(response.error.is_none());
                 assert_eq!(response.args.unwrap(), vec![Value::Str("hello from Rust".into())]);
                 client.leave().await.unwrap();
@@ -55,9 +51,8 @@ async fn go_rust_bidirectional_rpc() {
             .await
             .unwrap();
         local
-            .execute_register(RegisterRequest::new("rust.echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         let ws = Server::websocket(router.clone(), "127.0.0.1:0".parse().unwrap())
@@ -134,14 +129,7 @@ async fn go_rust_quic_and_webtransport() {
             Box::new(MsgPackSerializerSpec),
         ] {
             let session = connection.open_session("realm", spec, auth()).await.unwrap();
-            assert!(
-                session
-                    .execute_call(CallRequest::new("echo").arg(42))
-                    .await
-                    .unwrap()
-                    .error
-                    .is_none()
-            );
+            assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
             session.leave().await.unwrap();
         }
         connection.close();
@@ -159,14 +147,7 @@ async fn go_rust_quic_and_webtransport() {
             Box::new(MsgPackSerializerSpec),
         ] {
             let session = connection.open_session("realm", spec, auth()).await.unwrap();
-            assert!(
-                session
-                    .execute_call(CallRequest::new("echo").arg(42))
-                    .await
-                    .unwrap()
-                    .error
-                    .is_none()
-            );
+            assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
             session.leave().await.unwrap();
         }
         connection.close();
@@ -178,9 +159,8 @@ async fn go_rust_quic_and_webtransport() {
             .await
             .unwrap();
         local
-            .execute_register(RegisterRequest::new("rust.echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         let quic = xconn::async_::quic::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())

@@ -5,7 +5,7 @@ import "package:xconn/xconn.dart";
 
 Future<void> exerciseRPCStreams(Session session) async {
   await expectLater(session.openStreamArgument({}), throwsA(isA<ProtocolError>()));
-  final result = await session.call("rpc.stream").execute();
+  final result = await session.call("rpc.stream").send();
   final stream = await result.argStream(1);
   try {
     final data = Uint8List.fromList(List.generate(70000, (index) => index % 256));
@@ -27,7 +27,7 @@ Future<void> exerciseRPCStreams(Session session) async {
     await stream.close();
   }
   final offered = await session.offerStream();
-  final call = session.call("rpc.upload").arg(null).arg(offered.reference).execute();
+  final call = session.call("rpc.upload").arg(null).arg(offered.reference).send();
   try {
     await offered.stream.writeAll(Uint8List.fromList([0, 255, 42]));
     await offered.stream.writeEof();

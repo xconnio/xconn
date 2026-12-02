@@ -45,7 +45,7 @@ func run() error {
 	handler := func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult(inv.Args()...)
 	}
-	registration := providerSignal.Register("echo", handler).Execute()
+	registration := providerSignal.Register("echo", handler).Send()
 	if registration.Err != nil {
 		return registration.Err
 	}
@@ -68,7 +68,7 @@ func run() error {
 	}
 	defer func() { _ = session.Connection().CloseContext(context.WithoutCancel(ctx)) }()
 	defer func() { _ = session.CloseContext(context.WithoutCancel(ctx)) }()
-	result := session.Call("echo").Arg("Hello over WebRTC").ExecuteContext(ctx)
+	result := session.Call("echo").Arg("Hello over WebRTC").SendContext(ctx)
 	if result.Err != nil {
 		return result.Err
 	}

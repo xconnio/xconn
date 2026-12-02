@@ -9,9 +9,10 @@ import "package:xconn/src/client.dart";
 import "package:xconn/src/discovery.dart";
 import "package:xconn/src/exception.dart";
 import "package:xconn/src/native.dart" as native;
-import "package:xconn/src/requests.dart";
 import "package:xconn/src/rpc_streams.dart";
 import "package:xconn/src/types.dart";
+
+part "requests.dart";
 
 const _streamKey = "io.xconn.stream.v1";
 
@@ -384,7 +385,7 @@ class Session {
   SubscribeRequest subscribe(String topic, void Function(Event) eventHandler) =>
       SubscribeRequest(topic, eventHandler, session: this);
 
-  Future<Call> openStream(
+  Future<Call> _openStream(
     CallRequest request, {
     bool progressiveInput = false,
     bool progressiveResults = true,
@@ -408,7 +409,7 @@ class Session {
     return Call.fromNative(response["handle"] as int, session: this, path: path);
   }
 
-  Future<Result> executeCall(CallRequest req) {
+  Future<Result> _executeCall(CallRequest req) {
     if (req.progressReceiver != null || req.progressSender != null) {
       return _stream(
         req.procedure,
@@ -423,13 +424,13 @@ class Session {
     return _call(req.procedure, args: req.arguments, kwargs: req.keywordArguments, options: req.requestOptions);
   }
 
-  Future<Registration> executeRegister(RegisterRequest req) =>
+  Future<Registration> _executeRegister(RegisterRequest req) =>
       _register(req.procedure, req.handler, options: req.requestOptions);
 
-  Future<void> executePublish(PublishRequest req) =>
+  Future<void> _executePublish(PublishRequest req) =>
       _publish(req.topic, args: req.arguments, kwargs: req.keywordArguments, options: req.requestOptions);
 
-  Future<Subscription> executeSubscribe(SubscribeRequest req) =>
+  Future<Subscription> _executeSubscribe(SubscribeRequest req) =>
       _subscribe(req.topic, req.handler, options: req.requestOptions);
 
   Future<Result> _call(

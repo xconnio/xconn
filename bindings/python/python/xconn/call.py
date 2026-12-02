@@ -54,10 +54,10 @@ class Call:
         finally:
             self._receiving.release()
 
-    def send(self, *args, **kwargs):
+    def write(self, *args, **kwargs):
         self._input(args, kwargs, False)
 
-    def finish(self, *args, **kwargs):
+    def end(self, *args, **kwargs):
         self._input(args, kwargs, True)
 
     def _input(self, args, kwargs, finish):
@@ -137,10 +137,10 @@ class AsyncCall:
         finally:
             self._receiving = False
 
-    async def send(self, *args, **kwargs):
+    async def write(self, *args, **kwargs):
         await self._input(args, kwargs, False)
 
-    async def finish(self, *args, **kwargs):
+    async def end(self, *args, **kwargs):
         await self._input(args, kwargs, True)
 
     async def _input(self, args, kwargs, finish):

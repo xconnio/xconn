@@ -44,7 +44,10 @@ async fn publish_candidates(connection: Connection, signaling: Session, topic: S
         };
 
         if signaling
-            .execute_publish(xconn::PublishRequest::new(topic.clone()).arg(id.clone()).arg(json))
+            .publish(&topic)
+            .arg(id.clone())
+            .arg(json)
+            .send()
             .await
             .is_err()
         {
@@ -105,21 +108,19 @@ impl Provider {
         ));
         let candidates = connections.clone();
         let sub = signaling
-            .execute_subscribe(xconn::async_::types::SubscribeRequest::new(
-                config.remote_candidates_topic.clone(),
-                move |event| {
-                    let connections = candidates.clone();
-                    async move {
-                        if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
-                            let connection = connections.lock().unwrap().get(id).cloned();
+            .subscribe(&config.remote_candidates_topic, move |event| {
+                let connections = candidates.clone();
+                async move {
+                    if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
+                        let connection = connections.lock().unwrap().get(id).cloned();
 
-                            if let (Some(connection), Ok(candidate)) = (connection, serde_json::from_str(json)) {
-                                let _ = connection.add_candidate(candidate).await;
-                            }
+                        if let (Some(connection), Ok(candidate)) = (connection, serde_json::from_str(json)) {
+                            let _ = connection.add_candidate(candidate).await;
                         }
                     }
-                },
-            ))
+                }
+            })
+            .send()
             .await?;
         if let Some(error) = sub.error {
             return Err(Error::new(error.uri));
@@ -432,28 +433,26 @@ async fn connect_inner(
     let queued_candidates = candidates.clone();
     let remote = connection.clone();
     let sub = signaling
-        .execute_subscribe(xconn::async_::types::SubscribeRequest::new(
-            config.remote_candidates_topic.clone(),
-            move |event| {
-                let candidates = queued_candidates.clone();
-                let remote = remote.clone();
-                async move {
-                    if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
-                        let Ok(candidate) =
-                            serde_json::from_str::<crate::webrtc::peer_connection::RTCIceCandidateInit>(json)
-                        else {
-                            return;
-                        };
-                        if candidates
-                            .try_send(RemoteCandidate::Candidate(id.clone(), candidate))
-                            .is_err()
-                        {
-                            let _ = remote.close().await;
-                        }
+        .subscribe(&config.remote_candidates_topic, move |event| {
+            let candidates = queued_candidates.clone();
+            let remote = remote.clone();
+            async move {
+                if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
+                    let Ok(candidate) =
+                        serde_json::from_str::<crate::webrtc::peer_connection::RTCIceCandidateInit>(json)
+                    else {
+                        return;
+                    };
+                    if candidates
+                        .try_send(RemoteCandidate::Candidate(id.clone(), candidate))
+                        .is_err()
+                    {
+                        let _ = remote.close().await;
                     }
                 }
-            },
-        ))
+            }
+        })
+        .send()
         .await?;
     if let Some(error) = sub.error {
         let _ = connection.close().await;
@@ -471,9 +470,7 @@ async fn connect_inner(
             .await
             .map_err(|e| Error::new(e.to_string()))?;
         let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
-        let response = signaling
-            .execute_call(xconn::CallRequest::new(config.offer_procedure.clone()).arg(json))
-            .await?;
+        let response = signaling.call(&config.offer_procedure).arg(json).send().await?;
         if let Some(error) = response.error {
             return Err(Error::new(error.uri));
         }

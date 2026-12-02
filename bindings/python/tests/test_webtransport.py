@@ -11,7 +11,7 @@ def test_webtransport_verifies_certificates_and_transports_rpc_and_bytes(transpo
     ) as peer:
         session = peer.open_session("realm")
         try:
-            assert session.call("echo").arg("HTTP/3").execute().args == ["HTTP/3"]
+            assert session.call("echo").arg("HTTP/3").send().args == ["HTTP/3"]
             with peer.open_stream() as stream:
                 stream.write_all(b"webtransport")
                 stream.write_eof()
@@ -28,7 +28,7 @@ async def test_async_webtransport_session_and_stream(transport_peer):
     ) as peer:
         session = await peer.open_session("realm")
         try:
-            assert (await session.call("echo").arg(42).execute()).args == [42]
+            assert (await session.call("echo").arg(42).send()).args == [42]
             async with await peer.open_stream() as stream:
                 await stream.write_all(b"async")
                 await stream.write_eof()

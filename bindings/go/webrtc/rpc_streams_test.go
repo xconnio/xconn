@@ -30,9 +30,9 @@ func TestRPCStreamsUploadAndDownload(t *testing.T) {
 			return xconn.NewResultError("test.read_failed", err.Error())
 		}
 		return xconn.NewResult(inv.ArgStringOr(0, ""), xconn.ReadStream(io.NopCloser(bytes.NewReader(body))))
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	result := session.Call("transfer").Arg("binary.dat").
-		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).ExecuteContext(f.ctx)
+		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "binary.dat", result.ArgStringOr(0, ""))
 	stream, err := result.ArgStream(1)
@@ -41,7 +41,7 @@ func TestRPCStreamsUploadAndDownload(t *testing.T) {
 	body, err := io.ReadAll(stream)
 	require.NoError(t, err)
 	require.Equal(t, payload, body)
-	require.NoError(t, session.Call("echo").Arg("still connected").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").Arg("still connected").SendContext(f.ctx).Err)
 }
 
 func TestRPCStreamHalfClosePreservesLargeReply(t *testing.T) {
@@ -70,8 +70,8 @@ func TestRPCStreamHalfClosePreservesLargeReply(t *testing.T) {
 			completed <- err
 		}()
 		return xconn.NewResult(xconn.DuplexStream(endpoint))
-	}).ExecuteContext(f.ctx).Err)
-	result := session.Call("duplex").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := session.Call("duplex").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -98,8 +98,8 @@ func TestRPCStreamSlowConsumerDoesNotCloseChannel(t *testing.T) {
 	payload := bytes.Repeat([]byte("buffered"), 384*1024)
 	require.NoError(t, f.callee.Register("download", func(context.Context, *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload))))
-	}).ExecuteContext(f.ctx).Err)
-	result := session.Call("download").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := session.Call("download").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestRPCStreamSlowConsumerDoesNotCloseChannel(t *testing.T) {
 	body, err := io.ReadAll(stream)
 	require.NoError(t, err)
 	require.Equal(t, payload, body)
-	require.NoError(t, session.Call("echo").Arg("still connected").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").Arg("still connected").SendContext(f.ctx).Err)
 }
 
 func TestRPCStreamCancellationClosesItsSource(t *testing.T) {
@@ -120,10 +120,10 @@ func TestRPCStreamCancellationClosesItsSource(t *testing.T) {
 	defer writer.Close()
 	require.NoError(t, f.callee.Register("wait", func(context.Context, *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult(xconn.ReadStream(reader))
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	result := session.Call("wait").ExecuteContext(ctx)
+	result := session.Call("wait").SendContext(ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -152,11 +152,11 @@ func TestSecondaryWAMPSessionRejectsRPCStreamOffers(t *testing.T) {
 	secondary, err := session.OpenSessionContext(f.ctx, "realm", nil)
 	require.NoError(t, err)
 	defer secondary.Close()
-	require.NoError(t, secondary.Call("echo").Arg("ordinary RPC").ExecuteContext(f.ctx).Err)
+	require.NoError(t, secondary.Call("echo").Arg("ordinary RPC").SendContext(f.ctx).Err)
 	result := secondary.Call("echo").Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader([]byte("x"))))).
-		ExecuteContext(f.ctx)
+		SendContext(f.ctx)
 	require.ErrorContains(t, result.Err, "does not support RPC streams")
-	require.NoError(t, session.Call("echo").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").SendContext(f.ctx).Err)
 }
 
 func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
@@ -190,7 +190,7 @@ func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
 			return xconn.NewResultError("app.read_failed", readErr.Error())
 		}
 		return xconn.NewResult(inv.ArgStringOr(0, ""), xconn.ReadStream(io.NopCloser(bytes.NewReader(body))))
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	bridge, err := f.callee.Bridge(f.ctx, xconn.BridgeConfig{
 		Target: target,
 		Routes: []xconn.BridgeRoute{{Procedure: "stream.", Options: xconn.Options{"match": "prefix"}}},
@@ -200,7 +200,7 @@ func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
 	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
 	payload := bytes.Repeat([]byte{0, 255, 128, 3}, 384*1024)
 	result := session.Call("stream.copy").Arg("report.bin").
-		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).ExecuteContext(f.ctx)
+		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "report.bin", result.ArgStringOr(0, ""))
 	stream, err := result.ArgStream(1)
@@ -209,5 +209,5 @@ func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
 	body, err := io.ReadAll(stream)
 	require.NoError(t, err)
 	require.Equal(t, payload, body)
-	require.NoError(t, session.Call("echo").Arg("still connected").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").Arg("still connected").SendContext(f.ctx).Err)
 }

@@ -15,7 +15,7 @@ void main() {
     addTearDown(connection.close);
     final session = await connection.openSession("realm");
     addTearDown(session.close);
-    expect((await session.call("echo").arg("HTTP/3").execute()).args, ["HTTP/3"]);
+    expect((await session.call("echo").arg("HTTP/3").send()).args, ["HTTP/3"]);
     final stream = await connection.openStream();
     addTearDown(stream.close);
     await stream.writeAll(Uint8List.fromList([1, 2, 3]));

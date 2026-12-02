@@ -63,7 +63,7 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
             .call("app.upload")
             .arg("report.pdf")
             .arg(reference)
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(result.error.is_none());

@@ -17,21 +17,21 @@ def test_blocking_stream_duplex_and_completion(serializer):
             inv.send_progress(total)
             return None if inv.details.get("progress") else Result.create(total)
 
-        session.register("sum", sum_input).execute()
+        session.register("sum", sum_input).send()
         with session.call("sum").arg(1).stream(progressive_input=True) as call:
             first = call.receive()
             assert first.progress and first.args == [1]
             with ThreadPoolExecutor() as executor:
                 receiving = executor.submit(call.receive)
-                call.send(2)
+                call.write(2)
                 assert receiving.result(timeout=2).args == [3]
-            call.finish(3)
+            call.end(3)
             results = list(call.results())
             assert [r.args for r in results] == [[6], [6]]
             assert [r.progress for r in results] == [True, False]
             assert call.receive() is None
             with pytest.raises(RuntimeError, match="finished"):
-                call.send(4)
+                call.write(4)
         with pytest.raises(TypeError, match="boolean"):
             session.call("sum").stream(progressive_input=1)
         with pytest.raises(ValueError, match="buffer"):
@@ -46,7 +46,7 @@ def test_async_stream_cancellation_errors_and_timeout():
                 await inv.send_progress("update")
                 return Result.create("done")
 
-            await session.register("progress", progress).execute()
+            await session.register("progress", progress).send()
             async with await session.call("progress").stream() as call:
                 frames = [frame async for frame in call.results()]
                 assert [r.args for r in frames] == [["update"], ["done"]]
@@ -56,7 +56,7 @@ def test_async_stream_cancellation_errors_and_timeout():
             async def fail(_):
                 raise ApplicationError("example.failure", "detail", enabled=True)
 
-            await session.register("fail", fail).execute()
+            await session.register("fail", fail).send()
             call = await session.call("fail").stream()
             with pytest.raises(ApplicationError) as error:
                 await call.receive()
@@ -71,7 +71,7 @@ def test_async_stream_cancellation_errors_and_timeout():
                 started.set()
                 await asyncio.Event().wait()
 
-            await session.register("wait", wait).execute()
+            await session.register("wait", wait).send()
             call = await session.call("wait").stream()
             await asyncio.wait_for(started.wait(), 2)
             receiving = asyncio.create_task(call.receive())
@@ -86,7 +86,7 @@ def test_async_stream_cancellation_errors_and_timeout():
             with pytest.raises(RuntimeError, match="timed out"):
                 await call.receive()
             await call.close()
-            assert (await session.call("progress").execute()).args == ["done"]
+            assert (await session.call("progress").send()).args == ["done"]
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
 
@@ -103,7 +103,7 @@ def test_input_and_result_progress_are_independent(progressive_input, progressiv
 
     if not asynchronous:
         with Router("realm") as router, router.connect() as session:
-            session.register("modes", check_invocation).execute()
+            session.register("modes", check_invocation).send()
             with (
                 session.call("modes")
                 .option("receive_progress", not progressive_results)
@@ -115,7 +115,7 @@ def test_input_and_result_progress_are_independent(progressive_input, progressiv
                 if progressive_input:
                     if progressive_results:
                         assert call.receive().progress
-                    call.finish()
+                    call.end()
                 if progressive_results:
                     assert call.receive().progress
                 result = call.receive()
@@ -132,7 +132,7 @@ def test_input_and_result_progress_are_independent(progressive_input, progressiv
                     await invocation.send_progress("partial")
                 return None if invocation.details.get("progress") else Result.create("final")
 
-            await session.register("modes", handler).execute()
+            await session.register("modes", handler).send()
             async with (
                 await session.call("modes")
                 .option("receive_progress", not progressive_results)
@@ -144,7 +144,7 @@ def test_input_and_result_progress_are_independent(progressive_input, progressiv
                 if progressive_input:
                     if progressive_results:
                         assert (await call.receive()).progress
-                    await call.finish()
+                    await call.end()
                 if progressive_results:
                     assert (await call.receive()).progress
                 result = await call.receive()

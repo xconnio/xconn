@@ -339,7 +339,7 @@ fn spawn_callback(future: impl Future<Output = ()> + Send + 'static) {
 }
 
 impl Session {
-    /// Build a call without sending it. Execute the resulting request explicitly.
+    /// Build a call to send explicitly.
     pub fn call(&self, procedure: &str) -> super::requests::CallBuilder<'_> {
         super::requests::CallBuilder {
             session: self,
@@ -809,8 +809,7 @@ impl Session {
         Ok(stream)
     }
 
-    #[doc(hidden)]
-    pub async fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
+    pub(crate) async fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
         self.execute_call_ref(&request).await
     }
 
@@ -830,8 +829,7 @@ impl Session {
         }
     }
 
-    #[doc(hidden)]
-    pub async fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
+    pub(crate) async fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
         let id = self.idgen.next_id();
         let msg: Publish = request.to_publish(id);
 
@@ -850,8 +848,7 @@ impl Session {
         }))
     }
 
-    #[doc(hidden)]
-    pub async fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
+    pub(crate) async fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
         self.register_handler(
             request.procedure(),
             request.options().clone(),
@@ -930,8 +927,7 @@ impl Session {
         Ok(reply.as_any().downcast_ref::<ProtocolError>().map(wamp_error))
     }
 
-    #[doc(hidden)]
-    pub async fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
+    pub(crate) async fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
         self.subscribe_inner(request, self.idgen.next_id()).await
     }
 

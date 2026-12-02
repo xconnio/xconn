@@ -102,7 +102,7 @@ export async function exerciseEdges(api, uri) {
             if (wire[0] === 48) base.push([50, wire[1], {}, wire[4]]);
         };
         check(
-            (await session.call("echo").args("custom peer").execute()).args[0] === "custom peer",
+            (await session.call("echo").args("custom peer").send()).args[0] === "custom peer",
             "custom base session failed",
         );
         await session.close();
@@ -146,7 +146,7 @@ export async function exerciseEdges(api, uri) {
                     const call = await session.call("echo").stream({ progressiveResults: false });
                     return await call.receive();
                 }
-                return await session.call("echo").execute();
+                return await session.call("echo").send();
             },
             (error) => error instanceof ProtocolError && error.message.includes("unsolicited"),
             "unrequested progressive result",
@@ -157,7 +157,7 @@ export async function exerciseEdges(api, uri) {
     for (const malformed of ["[]", "not-json"]) {
         const base = new MemoryBase();
         const session = new Session(base, { closeTimeout: 10 });
-        const pending = session.call("echo").execute();
+        const pending = session.call("echo").send();
         const failed = rejects(
             () => pending,
             (error) => error instanceof ProtocolError,
@@ -171,7 +171,7 @@ export async function exerciseEdges(api, uri) {
     {
         const base = new MemoryBase();
         const session = new Session(base, { closeTimeout: 10 });
-        const pending = session.call("echo").execute();
+        const pending = session.call("echo").send();
         const failed = rejects(
             () => pending,
             (error) => error instanceof ProtocolError,
@@ -191,7 +191,7 @@ export async function exerciseEdges(api, uri) {
                 base.push([36, 7, 9, {}, ["immediate"]]);
             }
         };
-        await session.subscribe("events", (event) => delivered.resolve(event)).execute();
+        await session.subscribe("events", (event) => delivered.resolve(event)).send();
         check((await delivered.promise).args[0] === "immediate", "event immediately after SUBSCRIBED was lost");
         await session.close();
     }
@@ -202,7 +202,7 @@ export async function exerciseEdges(api, uri) {
             if (wire[0] === 48 && wire[3] === "echo") base.push([50, wire[1], {}, ["healthy"]]);
         };
         await rejects(
-            () => session.call("hang").timeout(10).execute(),
+            () => session.call("hang").timeout(10).send(),
             (error) => error.name === "TimeoutError",
             "local call deadline",
         );
@@ -211,17 +211,17 @@ export async function exerciseEdges(api, uri) {
             "timed-out call did not send CANCEL",
         );
         base.push([50, 1, {}, ["late result"]]);
-        check((await session.call("echo").execute()).args[0] === "healthy", "late result corrupted pending calls");
+        check((await session.call("echo").send()).args[0] === "healthy", "late result corrupted pending calls");
         const controller = new AbortController();
         controller.abort();
         const before = base.sent.length;
         await rejects(
-            () => session.call("echo").signal(controller.signal).execute(),
+            () => session.call("echo").signal(controller.signal).send(),
             (error) => error.name === "AbortError",
             "pre-aborted call",
         );
         check(before === base.sent.length, "pre-aborted call sent a packet");
-        const pending = session.call("hang").execute();
+        const pending = session.call("hang").send();
         const failed = rejects(
             () => pending,
             (error) => error instanceof ProtocolError,
@@ -242,14 +242,14 @@ export async function exerciseEdges(api, uri) {
             .subscribe("shared", () => {
                 oldEvents++;
             })
-            .execute();
+            .send();
         const written = deferred();
         const delivered = deferred();
         if (subscribeFirst) {
             base.responder = (wire) => {
                 if (wire[0] === 32) written.resolve(wire);
             };
-            const subscribing = session.subscribe("shared", delivered.resolve).execute();
+            const subscribing = session.subscribe("shared", delivered.resolve).send();
             const request = await written.promise;
             const removing = first.unsubscribe();
             await Promise.resolve();
@@ -266,7 +266,7 @@ export async function exerciseEdges(api, uri) {
             };
             const removing = first.unsubscribe();
             const request = await written.promise;
-            const subscribing = session.subscribe("shared", delivered.resolve).execute();
+            const subscribing = session.subscribe("shared", delivered.resolve).send();
             await Promise.resolve();
             check(base.sent.filter((wire) => wire[0] === 32).length === 1, "subscribe overtook pending unsubscribe");
             base.push([35, request[1]]);
@@ -293,7 +293,7 @@ export async function exerciseEdges(api, uri) {
                 started.resolve();
                 return release.promise;
             })
-            .execute();
+            .send();
         base.push([68, 101, 7, {}]);
         await started.promise;
         base.push([69, 101, { mode }]);
@@ -306,7 +306,7 @@ export async function exerciseEdges(api, uri) {
         base.responder = (wire) => {
             if (wire[0] === 48) base.push([50, wire[1], {}]);
         };
-        await session.call("barrier").execute();
+        await session.call("barrier").send();
         check(
             base.sent.filter((wire) => wire[0] === 8 && wire[2] === 101).length === (mode === "kill" ? 1 : 0),
             "interrupt generated a missing or duplicate reply",
@@ -356,7 +356,7 @@ export async function exerciseEdges(api, uri) {
             closeTimeout: 500,
         }).connect(uri, "realm");
         try {
-            check((await session.call("echo").args("custom").execute()).args[0] === "custom", "custom adapters failed");
+            check((await session.call("echo").args("custom").send()).args[0] === "custom", "custom adapters failed");
         } finally {
             await session.close();
         }

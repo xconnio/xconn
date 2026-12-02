@@ -500,7 +500,7 @@ export class WebRTCConnection {
                 }
 
                 const json = rustCall(() => getNative().signaling_encode(candidate));
-                await this.signaling.publish(this.options.localCandidatesTopic).args(this.requestID, json).execute();
+                await this.signaling.publish(this.options.localCandidatesTopic).args(this.requestID, json).send();
             })
             .catch(() => {
                 void this.close();
@@ -591,7 +591,7 @@ export class WebRTCConnection {
                         current.candidate(id, json);
                     }
                 })
-                .execute()
+                .send()
                 .then((subscription) => {
                     if (current.closed) {
                         void subscription.unsubscribe().catch(() => undefined);
@@ -605,11 +605,7 @@ export class WebRTCConnection {
             const offer = await abortable(current.peer.createOffer(), controller.signal);
             await abortable(current.peer.setLocalDescription(offer), controller.signal);
             const payload = rustCall(() => getNative().signaling_encode({ description: offer, candidates: [] }));
-            const result = await signaling
-                .call(options.offerProcedure)
-                .arg(payload)
-                .signal(controller.signal)
-                .execute();
+            const result = await signaling.call(options.offerProcedure).arg(payload).signal(controller.signal).send();
             if (typeof result.args?.[0] !== "string") {
                 throw new ProtocolError("Invalid WebRTC offer response");
             }

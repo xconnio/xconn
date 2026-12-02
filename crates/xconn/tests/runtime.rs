@@ -14,7 +14,7 @@ use xconn::{
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
-        types::{RegisterRequest, SubscribeRequest},
+        types::SubscribeRequest,
     },
     *,
 };
@@ -75,30 +75,30 @@ async fn client_router_matrix() {
                     caller.ping(Duration::from_secs(1)).await.unwrap();
                 }
                 let registration = callee
-                    .execute_register(RegisterRequest::new("echo", |inv| async move {
-                        RpcResult::new(inv.args, inv.kwargs)
-                    }))
+                    .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                    .send()
                     .await
                     .unwrap();
                 assert!(registration.error.is_none());
-                let reply = caller
-                    .execute_call(CallRequest::new("echo").arg("hello"))
-                    .await
-                    .unwrap();
+                let reply = caller.call("echo").arg("hello").send().await.unwrap();
                 assert_eq!(reply.args.unwrap(), vec![Value::Str("hello".into())]);
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                 let sub = callee
-                    .execute_subscribe(SubscribeRequest::new("test", move |event| {
+                    .subscribe("test", move |event| {
                         let tx = tx.clone();
                         async move {
                             let _ = tx.send(event.args);
                         }
-                    }))
+                    })
+                    .send()
                     .await
                     .unwrap();
                 assert!(sub.error.is_none());
                 let ack = caller
-                    .execute_publish(PublishRequest::new("test").arg(42).option("acknowledge", true))
+                    .publish("test")
+                    .arg(42)
+                    .option("acknowledge", true)
+                    .send()
                     .await
                     .unwrap()
                     .unwrap();
@@ -106,7 +106,7 @@ async fn client_router_matrix() {
                 assert_eq!(rx.recv().await.unwrap(), vec![Value::Int(42)]);
                 assert!(callee.unsubscribe(sub.subscription_id).await.unwrap().is_none());
                 assert!(callee.unregister(registration.registration_id).await.unwrap().is_none());
-                let reply = caller.execute_call(CallRequest::new("echo")).await.unwrap();
+                let reply = caller.call("echo").send().await.unwrap();
                 assert_eq!(reply.error.unwrap().uri, "wamp.error.no_such_procedure");
                 // Remote request errors must be surfaced immediately rather than timing out.
                 assert!(callee.unregister(registration.registration_id).await.unwrap().is_some());
@@ -148,19 +148,12 @@ async fn progressive_results_errors_and_cancel() {
         assert_eq!(call.next().await.unwrap().unwrap().args.unwrap(), vec![Value::Int(2)]);
         assert!(call.next().await.unwrap().is_none());
         callee
-            .execute_register(RegisterRequest::new("error", |_| async {
-                RpcResult::error("example.failed")
-            }))
+            .register("error", |_| async { RpcResult::error("example.failed") })
+            .send()
             .await
             .unwrap();
         assert_eq!(
-            caller
-                .execute_call(CallRequest::new("error"))
-                .await
-                .unwrap()
-                .error
-                .unwrap()
-                .uri,
+            caller.call("error").send().await.unwrap().error.unwrap().uri,
             "example.failed"
         );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -293,7 +286,7 @@ async fn authentication_matrix_and_authorization() {
             .connect("denied", Box::new(JSONSerializerSpec), auth())
             .await
             .unwrap();
-        let reply = denied.execute_call(CallRequest::new("echo")).await.unwrap();
+        let reply = denied.call("echo").send().await.unwrap();
         assert_eq!(reply.error.unwrap().uri, "wamp.error.authorization_failed");
         denied.leave().await.unwrap();
     })
@@ -391,12 +384,13 @@ async fn session_meta_api_queries_events_and_kill() {
             .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         admin
-            .execute_subscribe(SubscribeRequest::new("wamp.session.on_join", move |event| {
+            .subscribe("wamp.session.on_join", move |event| {
                 let tx = tx.clone();
                 async move {
                     let _ = tx.send(event.args);
                 }
-            }))
+            })
+            .send()
             .await
             .unwrap();
         let client = router
@@ -404,19 +398,20 @@ async fn session_meta_api_queries_events_and_kill() {
             .await
             .unwrap();
         assert!(matches!(rx.recv().await.unwrap()[0], Value::Dict(_)));
-        let count = admin
-            .execute_call(CallRequest::new("wamp.session.count"))
-            .await
-            .unwrap();
+        let count = admin.call("wamp.session.count").send().await.unwrap();
         assert_eq!(count.args.unwrap(), vec![Value::Int(2)]);
         let details = admin
-            .execute_call(CallRequest::new("wamp.session.get").arg(client.details().id()))
+            .call("wamp.session.get")
+            .arg(client.details().id())
+            .send()
             .await
             .unwrap();
         assert!(matches!(details.args.unwrap()[0], Value::Dict(_)));
         assert!(
             admin
-                .execute_call(CallRequest::new("wamp.session.kill").arg(admin.details().id()))
+                .call("wamp.session.kill")
+                .arg(admin.details().id())
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -424,7 +419,9 @@ async fn session_meta_api_queries_events_and_kill() {
         );
         assert!(
             admin
-                .execute_call(CallRequest::new("wamp.session.kill").arg(client.details().id()))
+                .call("wamp.session.kill")
+                .arg(client.details().id())
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -469,11 +466,10 @@ async fn shared_subscription_handles_and_cancelled_futures() {
         assert_eq!(first.id, second.id);
         first.unsubscribe().await.unwrap();
         session
-            .execute_publish(
-                PublishRequest::new("topic")
-                    .option("acknowledge", true)
-                    .option("exclude_me", false),
-            )
+            .publish("topic")
+            .option("acknowledge", true)
+            .option("exclude_me", false)
+            .send()
             .await
             .unwrap();
         assert_eq!(rx.recv().await, Some(2));
@@ -511,14 +507,7 @@ async fn portable_management_is_protected_and_controls_sessions() {
             .connect(REALM, Box::new(JSONSerializerSpec), auth())
             .await
             .unwrap();
-        assert!(
-            guest
-                .execute_call(CallRequest::new(LIST_REALMS))
-                .await
-                .unwrap()
-                .error
-                .is_some()
-        );
+        assert!(guest.call(LIST_REALMS).send().await.unwrap().error.is_some());
         let admin = router
             .connect_internal(REALM, "admin", "trusted", Box::new(JSONSerializerSpec))
             .await
@@ -527,16 +516,22 @@ async fn portable_management_is_protected_and_controls_sessions() {
             .connect("realm", Box::new(JSONSerializerSpec), auth())
             .await
             .unwrap();
-        let response = admin.execute_call(CallRequest::new(LIST_REALMS)).await.unwrap();
+        let response = admin.call(LIST_REALMS).send().await.unwrap();
         assert!(response.error.is_none());
         let response = admin
-            .execute_call(CallRequest::new(LIST_SESSIONS).arg("realm").kwarg("limit", 1))
+            .call(LIST_SESSIONS)
+            .arg("realm")
+            .kwarg("limit", 1)
+            .send()
             .await
             .unwrap();
         assert!(response.error.is_none());
         assert_eq!(response.kwargs.unwrap()["total"], Value::Int(1));
         let response = admin
-            .execute_call(CallRequest::new(KILL_SESSION).arg("realm").arg(user.details().id()))
+            .call(KILL_SESSION)
+            .arg("realm")
+            .arg(user.details().id())
+            .send()
             .await
             .unwrap();
         assert!(response.error.is_none());
@@ -567,20 +562,12 @@ async fn authorization_callbacks_can_query_router() {
             .await
             .unwrap();
         let registration = client
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
-        assert!(
-            client
-                .execute_call(CallRequest::new("echo"))
-                .await
-                .unwrap()
-                .error
-                .is_none()
-        );
+        assert!(client.call("echo").send().await.unwrap().error.is_none());
         client.leave().await.unwrap();
         router.close();
     })
@@ -617,20 +604,21 @@ async fn pattern_fanout_disclosure_and_shared_registration() {
         ] {
             let tx = tx.clone();
             subscriber
-                .execute_subscribe(
-                    SubscribeRequest::new(topic, move |event| {
-                        let tx = tx.clone();
-                        async move {
-                            let _ = tx.send(event.details);
-                        }
-                    })
-                    .with_option("match", matching),
-                )
+                .subscribe(topic, move |event| {
+                    let tx = tx.clone();
+                    async move {
+                        let _ = tx.send(event.details);
+                    }
+                })
+                .option("match", matching)
+                .send()
                 .await
                 .unwrap();
         }
         publisher
-            .execute_publish(PublishRequest::new("com.example.event").option("acknowledge", true))
+            .publish("com.example.event")
+            .option("acknowledge", true)
+            .send()
             .await
             .unwrap();
         for _ in 0..3 {
@@ -638,45 +626,31 @@ async fn pattern_fanout_disclosure_and_shared_registration() {
             assert_eq!(details["publisher"], Value::Int(publisher.details().id()));
         }
         let first = subscriber
-            .execute_register(
-                RegisterRequest::new("shared", |inv| async move {
-                    assert!(inv.details.contains_key("caller"));
-                    RpcResult::arg(1)
-                })
-                .with_option("invoke", "roundrobin"),
-            )
+            .register("shared", |inv| async move {
+                assert!(inv.details.contains_key("caller"));
+                RpcResult::arg(1)
+            })
+            .option("invoke", "roundrobin")
+            .send()
             .await
             .unwrap();
         let second = publisher
-            .execute_register(
-                RegisterRequest::new("shared", |_| async { RpcResult::arg(2) }).with_option("invoke", "roundrobin"),
-            )
+            .register("shared", |_| async { RpcResult::arg(2) })
+            .option("invoke", "roundrobin")
+            .send()
             .await
             .unwrap();
         assert!(first.error.is_none());
         assert!(second.error.is_none());
         let mut replies = Vec::new();
         for _ in 0..2 {
-            replies.push(
-                publisher
-                    .execute_call(CallRequest::new("shared"))
-                    .await
-                    .unwrap()
-                    .args
-                    .unwrap()[0]
-                    .clone(),
-            );
+            replies.push(publisher.call("shared").send().await.unwrap().args.unwrap()[0].clone());
         }
         assert!(replies.contains(&Value::Int(1)));
         assert!(replies.contains(&Value::Int(2)));
         subscriber.unregister(first.registration_id).await.unwrap();
         assert_eq!(
-            publisher
-                .execute_call(CallRequest::new("shared"))
-                .await
-                .unwrap()
-                .args
-                .unwrap(),
+            publisher.call("shared").send().await.unwrap().args.unwrap(),
             vec![Value::Int(2)]
         );
         subscriber.leave().await.unwrap();
@@ -826,7 +800,7 @@ async fn welcome_meta_api_features_follow_the_selected_realm() {
                     };
                     assert_eq!(features.get("session_meta_api"), enabled.then_some(&Value::Bool(true)));
                 }
-                let count = session.call("wamp.session.count").execute().await.unwrap();
+                let count = session.call("wamp.session.count").send().await.unwrap();
                 if enabled {
                     assert!(count.error.is_none());
                     assert_eq!(count.args, Some(vec![Value::Int(1)]));
@@ -852,7 +826,7 @@ async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport
             JSONSerializerSpec.serializer(),
         );
         let calling = session.clone();
-        let call = tokio::spawn(async move { calling.call("echo").option("receive_progress", false).execute().await });
+        let call = tokio::spawn(async move { calling.call("echo").option("receive_progress", false).send().await });
         let wire = JSONSerializerSpec
             .serializer()
             .deserialize(remote.read().await.unwrap())
@@ -873,7 +847,7 @@ async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport
 }
 
 #[tokio::test(start_paused = true)]
-async fn execute_when_available_retries_only_missing_procedures() {
+async fn send_when_available_retries_only_missing_procedures() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
@@ -888,7 +862,7 @@ async fn execute_when_available_retries_only_missing_procedures() {
 
         let timeout = caller
             .call("app.missing")
-            .execute_when_available(Duration::from_millis(20))
+            .send_when_available(Duration::from_millis(20))
             .await
             .unwrap_err();
         assert_eq!(timeout.message, "procedure call timed out");
@@ -897,12 +871,12 @@ async fn execute_when_available_retries_only_missing_procedures() {
             caller
                 .call("app.list")
                 .arg("ready")
-                .execute_when_available(Duration::from_secs(2)),
+                .send_when_available(Duration::from_secs(2)),
             async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 callee
                     .register("app.list", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-                    .execute()
+                    .send()
                     .await
                     .unwrap()
             }
@@ -912,12 +886,12 @@ async fn execute_when_available_retries_only_missing_procedures() {
 
         callee
             .register("app.error", |_| async { RpcResult::error("app.rejected") })
-            .execute()
+            .send()
             .await
             .unwrap();
         let reply = caller
             .call("app.error")
-            .execute_when_available(Duration::from_secs(2))
+            .send_when_available(Duration::from_secs(2))
             .await
             .unwrap();
         assert_eq!(reply.error.unwrap().uri, "app.rejected");
@@ -931,12 +905,12 @@ async fn execute_when_available_retries_only_missing_procedures() {
                     std::future::pending()
                 }
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         let timeout = caller
             .call("app.slow")
-            .execute_when_available(Duration::from_millis(20))
+            .send_when_available(Duration::from_millis(20))
             .await
             .unwrap_err();
         assert_eq!(timeout.message, "procedure call timed out");

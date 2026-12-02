@@ -24,38 +24,36 @@ def test_blocking_rpc_pubsub_errors_and_cleanup(serializer, transport):
                 return Client(serializer=serializer).connect(uri, "realm")
 
         with connect() as callee, connect() as caller:
-            registration = callee.register(
-                "echo", lambda invocation: Result(invocation.args, invocation.kwargs)
-            ).execute()
+            registration = callee.register("echo", lambda invocation: Result(invocation.args, invocation.kwargs)).send()
             values = ["مرحبا 🦀", (1 << 63) + 7, {"nested": [True, None, 3.5]}]
             if serializer != "json":
                 values.append(b"\x00\xffbinary")
-            response = caller.call("echo").args(*(values or [])).kwargs(**{"key": "value"} or {}).execute()
+            response = caller.call("echo").args(*(values or [])).kwargs(**{"key": "value"} or {}).send()
             assert response.args == values
             assert response.kwargs == {"key": "value"}
             events = queue.Queue()
-            first = callee.subscribe("events", lambda event: events.put((1, event.args))).execute()
-            second = callee.subscribe("events", lambda event: events.put((2, event.args))).execute()
-            caller.publish("events").args(42).options(**{"acknowledge": True} or {}).execute()
+            first = callee.subscribe("events", lambda event: events.put((1, event.args))).send()
+            second = callee.subscribe("events", lambda event: events.put((2, event.args))).send()
+            caller.publish("events").args(42).options(**{"acknowledge": True} or {}).send()
             assert {events.get(timeout=2)[0], events.get(timeout=2)[0]} == {1, 2}
             first.unsubscribe()
-            caller.publish("events").args(43).options(**{"acknowledge": True} or {}).execute()
+            caller.publish("events").args(43).options(**{"acknowledge": True} or {}).send()
             assert events.get(timeout=2) == (2, [43])
             second.unsubscribe()
 
             def fail(invocation):
                 raise ApplicationError("example.failure", "detail", reason="test")
 
-            failure = callee.register("fail", fail).execute()
+            failure = callee.register("fail", fail).send()
             with pytest.raises(ApplicationError) as error:
-                caller.call("fail").execute()
+                caller.call("fail").send()
             assert error.value.uri == "example.failure"
             assert error.value.args == ("detail",)
             assert error.value.kwargs == {"reason": "test"}
             failure.unregister()
             registration.unregister()
             with pytest.raises(ApplicationError, match=r"wamp\.error\.no_such_procedure"):
-                caller.call("echo").execute()
+                caller.call("echo").send()
 
 
 @pytest.mark.parametrize("serializer", ["json", "cbor", "msgpack"])
@@ -80,16 +78,16 @@ def test_async_rpc_pubsub_and_loop_progress(serializer, transport):
                     await asyncio.sleep(0)
                     return Result(invocation.args, invocation.kwargs)
 
-                registration = await callee.register("echo", echo).execute()
-                results = await asyncio.gather(*(caller.call("echo").args(i).execute() for i in range(25)))
+                registration = await callee.register("echo", echo).send()
+                results = await asyncio.gather(*(caller.call("echo").args(i).send() for i in range(25)))
                 assert [r.args for r in results] == [[i] for i in range(25)]
                 events = asyncio.Queue()
 
                 async def event_handler(event):
                     await events.put(event.args)
 
-                subscription = await callee.subscribe("events", event_handler).execute()
-                await caller.publish("events").args(42).options(**{"acknowledge": True} or {}).execute()
+                subscription = await callee.subscribe("events", event_handler).send()
+                await caller.publish("events").args(42).options(**{"acknowledge": True} or {}).send()
                 assert await asyncio.wait_for(events.get(), 2) == [42]
                 await subscription.unsubscribe()
                 await registration.unregister()
@@ -113,15 +111,15 @@ def test_async_cancellation_interrupts_remote_handler_and_preserves_session():
                     finally:
                         cancelled.set()
 
-                await callee.register("wait", wait).execute()
-                call = asyncio.create_task(caller.call("wait").execute())
+                await callee.register("wait", wait).send()
+                call = asyncio.create_task(caller.call("wait").send())
                 await started.wait()
                 call.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await call
                 await asyncio.wait_for(cancelled.wait(), 2)
-                await callee.register("echo", lambda invocation: Result(invocation.args)).execute()
-                assert (await caller.call("echo").args(42).execute()).args == [42]
+                await callee.register("echo", lambda invocation: Result(invocation.args)).send()
+                assert (await caller.call("echo").args(42).send()).args == [42]
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
 
@@ -132,11 +130,9 @@ def test_blocking_callback_can_make_a_nested_call():
         router.connect() as callee,
         router.connect() as caller,
     ):
-        callee.register("inner", lambda invocation: Result(invocation.args)).execute()
-        callee.register(
-            "outer", lambda invocation: callee.call("inner").args(*(invocation.args or [])).execute()
-        ).execute()
-        assert caller.call("outer").args(42).execute().args == [42]
+        callee.register("inner", lambda invocation: Result(invocation.args)).send()
+        callee.register("outer", lambda invocation: callee.call("inner").args(*(invocation.args or [])).send()).send()
+        assert caller.call("outer").args(42).send().args == [42]
 
 
 @pytest.fixture(scope="module")
@@ -180,7 +176,7 @@ def test_python_authentication_against_original_go(original_router, serializer, 
     ]
     for credentials in profiles:
         with Client(credentials, serializer).connect(original_router[transport], "realm") as session:
-            assert session.call("echo").args("python").execute().args == ["python"]
+            assert session.call("echo").args("python").send().args == ["python"]
     for credentials in [
         auth.TicketAuthenticator("interop", "wrong"),
         auth.WAMPCRAAuthenticator("interop", "wrong"),
@@ -196,8 +192,8 @@ def test_async_many_idle_sessions_do_not_starve_native_futures():
         async with AsyncRouter("realm") as router:
             sessions = [await router.connect() for _ in range(40)]
             try:
-                await sessions[0].register("echo", lambda invocation: Result(invocation.args)).execute()
-                assert (await sessions[-1].call("echo").args(42).execute()).args == [42]
+                await sessions[0].register("echo", lambda invocation: Result(invocation.args)).send()
+                assert (await sessions[-1].call("echo").args(42).send()).args == [42]
             finally:
                 await asyncio.gather(*(session.close() for session in sessions))
 
@@ -220,8 +216,8 @@ def test_async_close_releases_pending_call_and_interrupts_callee():
                     finally:
                         interrupted.set()
 
-                await callee.register("wait", wait).execute()
-                pending = asyncio.create_task(caller.call("wait").execute())
+                await callee.register("wait", wait).send()
+                pending = asyncio.create_task(caller.call("wait").send())
                 await started.wait()
                 await caller.close()
                 with pytest.raises(RuntimeError):
@@ -247,12 +243,12 @@ def test_concurrent_progress_callbacks_keep_their_invocation_identity():
             invocation.send_progress(name)
             return Result([name])
 
-        callee.register("progress.identity", handler).execute()
+        callee.register("progress.identity", handler).send()
 
         def call(name):
             request = caller.call("progress.identity").arg(name)
             request.on_progress(lambda result: updates[name].append(result.args[0]))
-            return request.execute()
+            return request.send()
 
         with ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(call, "first")

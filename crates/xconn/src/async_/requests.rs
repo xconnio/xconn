@@ -1,11 +1,11 @@
-//! Session-bound fluent requests with an explicit execution terminal.
+//! Session-bound fluent requests with an explicit send method.
 crate::common::requests::session_request_builders!((async) (.await));
 
 impl CallBuilder<'_> {
-    /// Execute a call, retrying `wamp.error.no_such_procedure` with capped backoff.
+    /// Send a call, retrying `wamp.error.no_such_procedure` with capped backoff.
     /// The timeout covers all attempts and the wait for a reply.
     /// A callee can return the same error, so use this only for calls safe to repeat.
-    pub async fn execute_when_available(
+    pub async fn send_when_available(
         self,
         timeout: std::time::Duration,
     ) -> std::result::Result<crate::RpcResult, crate::Error> {

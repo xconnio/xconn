@@ -79,8 +79,8 @@ void main() {
       PeerBaseSession(peer, SessionDetails(base["session_id"] as int, "local", "alice", "trusted"), CBORSerializer()),
     );
     addTearDown(session.close);
-    await session.register("echo", (inv) async => Result(args: inv.args, kwargs: inv.kwargs)).execute();
-    expect((await session.call("echo").args(["custom peer"]).execute()).args, ["custom peer"]);
+    await session.register("echo", (inv) async => Result(args: inv.args, kwargs: inv.kwargs)).send();
+    expect((await session.call("echo").args(["custom peer"]).send()).args, ["custom peer"]);
     await session.close();
     await session.close();
     expect(peer.closes, 1);
@@ -104,7 +104,7 @@ void main() {
         config: ClientConfig(authenticator: auth, serializer: serializer),
       ).connect(metadata["ws"] as String, "realm");
       addTearDown(session.close);
-      expect((await session.call("echo").args(["callbacks"]).execute()).args, ["callbacks"]);
+      expect((await session.call("echo").args(["callbacks"]).send()).args, ["callbacks"]);
       expect(auth.challenges, 1);
       expect(serializer.encoded, greaterThan(1));
       expect(serializer.decoded, greaterThan(1));

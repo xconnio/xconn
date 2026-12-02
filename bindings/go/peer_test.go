@@ -58,7 +58,7 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	}{{hub, "routed"}, {backend, "direct"}} {
 		require.NoError(t, item.session.Register("app.path", func(context.Context, *api.Invocation) *api.Result {
 			return api.NewResult(item.path)
-		}).ExecuteContext(ctx).Err)
+		}).SendContext(ctx).Err)
 		require.NoError(t, item.session.Register("app.transfer", func(_ context.Context, inv *api.Invocation) *api.Result {
 			stream, err := inv.ArgStream(1)
 			if err != nil {
@@ -70,18 +70,18 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 				return api.NewResultError("app.read_failed", err.Error())
 			}
 			return api.NewResult(item.path, api.ReadStream(io.NopCloser(bytes.NewReader(body))))
-		}).ExecuteContext(ctx).Err)
+		}).SendContext(ctx).Err)
 	}
 	require.NoError(t, hub.Register("app.once", func(context.Context, *api.Invocation) *api.Result {
 		routedExecutions.Add(1)
 		return api.NewResult()
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	require.NoError(t, backend.Register("app.once", func(ctx context.Context, _ *api.Invocation) *api.Result {
 		directExecutions.Add(1)
 		started <- struct{}{}
 		<-ctx.Done()
 		return api.NewResultError("app.cancelled")
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	peer := peerClient(t, hubRouter, &api.Client{Direct: &api.DirectConfig{
 		ICEServers: []api.WebRTCICEServer{}, RetryInterval: 10 * time.Millisecond, ConnectTimeout: time.Second,
 	}})
@@ -96,9 +96,9 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 		case <-ctx.Done():
 			return api.NewResultError("app.cancelled")
 		}
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	pendingRouted := make(chan *api.Result, 1)
-	go func() { pendingRouted <- peer.Call("app.pending").ExecuteContext(ctx) }()
+	go func() { pendingRouted <- peer.Call("app.pending").SendContext(ctx) }()
 	select {
 	case <-routedStarted:
 	case <-ctx.Done():
@@ -106,14 +106,14 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	}
 	request := peer.Call("app.path")
 	require.Equal(t, api.PathRouted, peer.Path())
-	require.Equal(t, "routed", request.ExecuteContext(ctx).ArgStringOr(0, ""))
+	require.Equal(t, "routed", request.SendContext(ctx).ArgStringOr(0, ""))
 	endpoint, err := signaling.Expose(ctx, edge, &api.ExposeConfig{ICEServers: []api.WebRTCICEServer{}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = endpoint.Close() })
 	require.Eventually(t, func() bool { return peer.Path() == api.PathDirect }, 5*time.Second, time.Millisecond)
 	require.Zero(t, api.CachedPeerSessions(peer), "status must not create adapters or reader tasks")
-	require.Equal(t, "direct", request.ExecuteContext(ctx).ArgStringOr(0, ""), "select at execution, not construction")
-	require.NoError(t, peer.Call("wamp.session.get").Arg(peer.ID()).ExecuteContext(ctx).Err,
+	require.Equal(t, "direct", request.SendContext(ctx).ArgStringOr(0, ""), "select at execution, not construction")
+	require.NoError(t, peer.Call("wamp.session.get").Arg(peer.ID()).SendContext(ctx).Err,
 		"meta calls must use the hub's session identity")
 	raw, err := peer.CallContext(ctx, "app.path", nil, nil, nil)
 	require.NoError(t, err)
@@ -129,7 +129,7 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	transfer := func(path string) {
 		payload := bytes.Repeat([]byte{0, 255, 128, 42}, 256*1024)
 		result := peer.Call("app.transfer").Arg("file").
-			Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).ExecuteContext(ctx)
+			Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(ctx)
 		require.NoError(t, result.Err)
 		require.Equal(t, path, result.ArgStringOr(0, ""))
 		stream, err := result.ArgStream(1)
@@ -141,7 +141,7 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	}
 	transfer("direct")
 	interrupted := make(chan *api.Result, 1)
-	go func() { interrupted <- peer.Call("app.once").ExecuteContext(ctx) }()
+	go func() { interrupted <- peer.Call("app.once").SendContext(ctx) }()
 	select {
 	case <-started:
 	case <-ctx.Done():
@@ -165,9 +165,9 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	require.NoError(t, peer.Close())
 	require.Equal(t, api.PathClosed, peer.Path())
 	unused := &streamFile{Reader: bytes.NewReader([]byte("unused"))}
-	require.Error(t, peer.Call("app.transfer").Arg(api.ReadStream(unused)).ExecuteContext(ctx).Err)
+	require.Error(t, peer.Call("app.transfer").Arg(api.ReadStream(unused)).SendContext(ctx).Err)
 	require.EqualValues(t, 1, unused.closed.Load())
-	require.NoError(t, hub.Call("app.path").ExecuteContext(ctx).Err,
+	require.NoError(t, hub.Call("app.path").SendContext(ctx).Err,
 		"closing a client must leave other hub sessions alive")
 }
 
@@ -181,7 +181,7 @@ func TestPeerStopsWhenTheHubDisconnects(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("peer did not stop with hub")
 	}
-	require.Error(t, peer.Call("app.any").Execute().Err)
+	require.Error(t, peer.Call("app.any").Send().Err)
 }
 
 func TestPeerPreservesPlainWAMPAndRejectsUnsupportedStreamFallback(t *testing.T) {
@@ -201,14 +201,14 @@ func TestPeerPreservesPlainWAMPAndRejectsUnsupportedStreamFallback(t *testing.T)
 	require.NoError(t, backend.Register("app.echo", func(_ context.Context, inv *api.Invocation) *api.Result {
 		executions.Add(1)
 		return api.NewResult(inv.Args()...)
-	}).ExecuteContext(ctx).Err)
-	require.NoError(t, peer.Call("app.echo").Arg("ordinary WAMP").ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
+	require.NoError(t, peer.Call("app.echo").Arg("ordinary WAMP").SendContext(ctx).Err)
 	source := &streamFile{Reader: bytes.NewReader([]byte("upload"))}
-	result := peer.Call("app.echo").Arg(api.ReadStream(source)).ExecuteContext(ctx)
+	result := peer.Call("app.echo").Arg(api.ReadStream(source)).SendContext(ctx)
 	require.ErrorContains(t, result.Err, "does not support RPC streams")
 	require.EqualValues(t, 1, source.closed.Load())
 	require.EqualValues(t, 1, executions.Load(), "unsupported stream must fail before CALL dispatch")
-	require.NoError(t, peer.Call("app.echo").Execute().Err, "canceling a completed dial must leave the session alive")
+	require.NoError(t, peer.Call("app.echo").Send().Err, "canceling a completed dial must leave the session alive")
 }
 
 type peerAuthentication struct{}
@@ -229,7 +229,7 @@ func TestPeerAuthenticatesDirectSessionIndependently(t *testing.T) {
 	edge, backend := peerRouter(t)
 	require.NoError(t, backend.Register("app.identity", func(_ context.Context, inv *api.Invocation) *api.Result {
 		return api.NewResult(inv.Args()...)
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	endpoint, err := signaling.Expose(ctx, edge, &api.ExposeConfig{
 		Authenticator: peerAuthentication{}, ICEServers: []api.WebRTCICEServer{},
 	})
@@ -255,7 +255,7 @@ func TestPeerAuthenticatesDirectSessionIndependently(t *testing.T) {
 	defer accepted.Close()
 	require.Eventually(t, func() bool { return accepted.Path() == api.PathDirect }, 3*time.Second, time.Millisecond)
 	require.Nil(t, accepted.DirectError())
-	require.NoError(t, accepted.Call("app.identity").Arg("authenticated").ExecuteContext(ctx).Err)
+	require.NoError(t, accepted.Call("app.identity").Arg("authenticated").SendContext(ctx).Err)
 }
 
 func TestRoutedOnlyClientDoesNotDiscoverDirectEndpoints(t *testing.T) {
@@ -264,13 +264,13 @@ func TestRoutedOnlyClientDoesNotDiscoverDirectEndpoints(t *testing.T) {
 	require.NoError(t, service.Register("io.xconn.peer.resolve", func(context.Context, *api.Invocation) *api.Result {
 		discovered <- struct{}{}
 		return api.NewResult("webrtc")
-	}).ExecuteContext(t.Context()).Err)
+	}).SendContext(t.Context()).Err)
 	session := peerClient(t, router, &api.Client{RoutedOnly: true})
 	require.Equal(t, api.PathRouted, session.Path())
 	require.NoError(t, service.Register("app.echo", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult("routed")
-	}).ExecuteContext(t.Context()).Err)
-	require.Equal(t, "routed", session.Call("app.echo").ExecuteContext(t.Context()).ArgStringOr(0, ""))
+	}).SendContext(t.Context()).Err)
+	require.Equal(t, "routed", session.Call("app.echo").SendContext(t.Context()).ArgStringOr(0, ""))
 	require.NoError(t, session.Close())
 	select {
 	case <-discovered:

@@ -35,13 +35,13 @@ export async function exerciseStreamingInterop(api, uri, variant) {
                 );
                 check(first.kwargs.marker === "initial", "Rust lost initial kwargs");
                 const receiving = call.receive();
-                await call.send(["second"], { marker: "middle" });
+                await call.write(["second"], { marker: "middle" });
                 const middle = await receiving;
                 check(
                     middle.progress && middle.args[0] === "second" && middle.kwargs.marker === "middle",
                     "duplex path changed payload",
                 );
-                await call.finish(["last"], { marker: "final" });
+                await call.end(["last"], { marker: "final" });
                 const frames = [];
                 for await (const frame of call.results()) frames.push(frame);
                 check(frames.length === 2 && frames[0].progress && !frames[1].progress, "wrong final-result sequence");
@@ -76,7 +76,7 @@ export async function exerciseStreamingInterop(api, uri, variant) {
                     if (kind === "cancel") await waiting.close();
                     await failure(() => waiting.receive(), kind === "cancel" ? "cancelled" : "timed out");
                     const deadline = Date.now() + 3000;
-                    while (!(await session.call("rust.peer.cancelled").arg(token).execute()).args[0]) {
+                    while (!(await session.call("rust.peer.cancelled").arg(token).send()).args[0]) {
                         check(Date.now() < deadline, "Rust handler did not observe cancellation");
                         await new Promise((resolve) => setTimeout(resolve, 10));
                     }
@@ -90,13 +90,13 @@ export async function exerciseStreamingInterop(api, uri, variant) {
                     await inv.sendProgress(inv.args, inv.kwargs);
                     return inv.details.progress ? undefined : new api.Result(["done"], { complete: true });
                 })
-                .execute();
+                .send();
             await session
                 .register("js.peer.fail", async (inv) => {
                     await inv.sendProgress(["before-error"]);
                     throw new api.ApplicationError("example.failure", { args: ["detail"], kwargs: { enabled: true } });
                 })
-                .execute();
+                .send();
             await session
                 .register("js.peer.wait", async (inv) => {
                     const token = inv.args[0];
@@ -110,11 +110,9 @@ export async function exerciseStreamingInterop(api, uri, variant) {
                         cancelled.add(token);
                     }
                 })
-                .execute();
-            await session
-                .register("js.peer.cancelled", (inv) => api.Result.create(cancelled.has(inv.args[0])))
-                .execute();
-            const verified = await session.call("rust.peer.verify_js").timeout(15000).execute();
+                .send();
+            await session.register("js.peer.cancelled", (inv) => api.Result.create(cancelled.has(inv.args[0]))).send();
+            const verified = await session.call("rust.peer.verify_js").timeout(15000).send();
             check(verified.args[0] === "verified", "Rust caller did not verify browser handlers");
             check(
                 cancelled.has("cancel") && cancelled.has("deadline"),

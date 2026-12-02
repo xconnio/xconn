@@ -235,7 +235,7 @@ mod wamp {
 
     #[tokio::test]
     async fn stalled_signaling_can_time_out_or_be_cancelled_and_then_retry() {
-        use xconn::{CallRequest, Result as RpcResult, async_::types::RegisterRequest};
+        use xconn::Result as RpcResult;
         use xconn_webrtc::wamp::{Provider, SignalingConfig, connect_with_timeouts};
 
         fn config(procedure: &str, provider: bool) -> SignalingConfig {
@@ -262,7 +262,7 @@ mod wamp {
             let release = Arc::new(tokio::sync::Notify::new());
             let handler_release = release.clone();
             provider_session
-                .execute_register(RegisterRequest::new("hang", move |_| {
+                .register("hang", move |_| {
                     let started = started_tx.clone();
                     let release = handler_release.clone();
                     async move {
@@ -270,7 +270,8 @@ mod wamp {
                         release.notified().await;
                         RpcResult::arg("released")
                     }
-                }))
+                })
+                .send()
                 .await
                 .unwrap();
             let signal = client.clone();
@@ -314,9 +315,8 @@ mod wamp {
                 .await
                 .unwrap();
             provider_session
-                .execute_register(RegisterRequest::new("echo", |inv| async move {
-                    RpcResult::new(inv.args, inv.kwargs)
-                }))
+                .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                .send()
                 .await
                 .unwrap();
             let session = connect_with_timeouts(
@@ -332,10 +332,7 @@ mod wamp {
             )
             .await
             .unwrap();
-            let response = session
-                .execute_call(CallRequest::new("echo").arg("retry"))
-                .await
-                .unwrap();
+            let response = session.call("echo").arg("retry").send().await.unwrap();
             assert!(response.error.is_none());
             assert_eq!(response.args.unwrap(), vec![xconn::Value::Str("retry".into())]);
             session.close().await.unwrap();

@@ -51,7 +51,7 @@ export async function exerciseWebRTC(api, server, variant) {
         .subscribe("to-provider", (event) => {
             localCandidates.push(event.args);
         })
-        .execute();
+        .send();
     let peer;
     const sessions = [];
     const channels = [];
@@ -78,7 +78,7 @@ export async function exerciseWebRTC(api, server, variant) {
         });
         sessions.push(peer);
         check(
-            (await peer.call("echo").arg("browser RTC").execute()).args[0] === "browser RTC",
+            (await peer.call("echo").arg("browser RTC").send()).args[0] === "browser RTC",
             "initial RTC WAMP call failed",
         );
         const serializers =
@@ -96,13 +96,13 @@ export async function exerciseWebRTC(api, server, variant) {
             }
             check(secondaryRejected, "secondary WAMP session accepted RPC streams");
             const large = "rtc".repeat(50000);
-            check((await session.call("echo").arg(large).execute()).args[0] === large, "chunked WAMP RPC failed");
+            check((await session.call("echo").arg(large).send()).args[0] === large, "chunked WAMP RPC failed");
         }
         await exerciseRPCStreams(peer);
-        const largeResult = await peer.call("large_result").execute();
+        const largeResult = await peer.call("large_result").send();
         check(largeResult.args[0] === "rtc".repeat(700000), "multi-megabyte WebRTC response changed");
         check(
-            (await peer.call("echo").arg("after large response").execute()).args[0] === "after large response",
+            (await peer.call("echo").arg("after large response").send()).args[0] === "after large response",
             "large WebRTC response disconnected the session",
         );
         check(localCandidates.length > 0, "browser did not trickle ICE candidates through WAMP");
@@ -116,15 +116,15 @@ export async function exerciseWebRTC(api, server, variant) {
         const second = sessions[1];
         const registration = await second
             .register("browser.rtc.echo", (inv) => new api.Result(inv.args, inv.kwargs))
-            .execute();
-        check((await peer.call("browser.rtc.echo").arg("callee").execute()).args[0] === "callee", "RTC callee failed");
+            .send();
+        check((await peer.call("browser.rtc.echo").arg("callee").send()).args[0] === "callee", "RTC callee failed");
         await registration.unregister();
         const progressive = await second
             .register("browser.rtc.progress", async (inv) => {
                 await inv.sendProgress(["partial"]);
                 return new api.Result(["final"]);
             })
-            .execute();
+            .send();
         const call = await peer.call("browser.rtc.progress").stream();
         const results = [];
         for await (const result of call.results()) results.push(result);
@@ -175,7 +175,7 @@ export async function exerciseWebRTC(api, server, variant) {
         );
         await peer.close();
         check(
-            (await second.call("echo").arg("sibling").execute()).args[0] === "sibling",
+            (await second.call("echo").arg("sibling").send()).args[0] === "sibling",
             "closing RTC session closed siblings",
         );
         await data.writeMessage(new Uint8Array([42]));
@@ -183,7 +183,7 @@ export async function exerciseWebRTC(api, server, variant) {
         await peer.connection.close();
         check(!second.isConnected(), "connection close left WAMP session connected");
         check(
-            (await signaling.call("echo").arg("signaling alive").execute()).args[0] === "signaling alive",
+            (await signaling.call("echo").arg("signaling alive").send()).args[0] === "signaling alive",
             "RTC close closed signaling session",
         );
         return {

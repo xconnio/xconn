@@ -30,7 +30,7 @@ form.addEventListener("submit", async event => {
         session = await connectAnonymous(String(data.get("uri")), String(data.get("realm")));
         disconnect.disabled = false;
         session.onDisconnect(async reason => { disconnect.disabled = true; output.textContent = `Disconnected: ${reason}`; });
-        const result = await session.call(String(data.get("procedure"))).arg("Hello from the browser").execute();
+        const result = await session.call(String(data.get("procedure"))).arg("Hello from the browser").send();
         output.textContent = `Session ${session.details.sessionID}: ${String(result.args)}`;
     } catch (error) { output.textContent = String(error); }
 });

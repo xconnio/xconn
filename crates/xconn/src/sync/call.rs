@@ -15,12 +15,12 @@ impl Call {
         super::session::block_on(self.inner.receive())
     }
 
-    pub fn send(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> std::result::Result<(), Error> {
-        super::session::block_on(self.inner.send(args, kwargs))
+    pub fn write(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> std::result::Result<(), Error> {
+        super::session::block_on(self.inner.write(args, kwargs))
     }
 
-    pub fn finish(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> std::result::Result<(), Error> {
-        super::session::block_on(self.inner.finish(args, kwargs))
+    pub fn end(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> std::result::Result<(), Error> {
+        super::session::block_on(self.inner.end(args, kwargs))
     }
 
     pub fn cancel(&self) {

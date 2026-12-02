@@ -28,7 +28,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Build a call without sending it. Execute the resulting request explicitly.
+    /// Build a call to send explicitly.
     pub fn call(&self, procedure: &str) -> super::requests::CallBuilder<'_> {
         super::requests::CallBuilder {
             session: self,
@@ -107,8 +107,7 @@ impl Session {
         })
     }
 
-    #[doc(hidden)]
-    pub fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
+    pub(crate) fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
         block_on(self.inner.execute_call(request))
     }
 
@@ -116,13 +115,11 @@ impl Session {
         block_on(self.inner.call_stream(request)).map(|inner| CallStream { inner })
     }
 
-    #[doc(hidden)]
-    pub fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
+    pub(crate) fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
         block_on(self.inner.execute_publish(request))
     }
 
-    #[doc(hidden)]
-    pub fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
+    pub(crate) fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
         let handler = request.callback();
         let request = crate::async_::types::RegisterRequest::new(request.procedure(), move |invocation| async move {
             tokio::task::spawn_blocking(move || handler(invocation))
@@ -133,8 +130,7 @@ impl Session {
         block_on(self.inner.execute_register(request))
     }
 
-    #[doc(hidden)]
-    pub fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
+    pub(crate) fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
         let handler = request.callback();
         let request = crate::async_::types::SubscribeRequest::new(request.topic(), move |event| async move {
             let _ = tokio::task::spawn_blocking(move || handler(event)).await;

@@ -89,13 +89,13 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
         let backend = connect().await;
         let registered = backend
             .register("app.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registered.error.is_none());
         let caller = connect().await;
         let payload = xconn::Value::Bytes(xconn::wampproto::messages::types::ByteArray(vec![42; 512 * 1024]));
-        let result = caller.call("app.echo").arg(payload.clone()).execute().await.unwrap();
+        let result = caller.call("app.echo").arg(payload.clone()).send().await.unwrap();
         assert!(result.error.is_none());
         assert_eq!(result.args.unwrap(), vec![payload]);
         caller.close().await.unwrap();

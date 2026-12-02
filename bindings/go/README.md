@@ -52,9 +52,9 @@ defer session.Close()
 
 registration := session.Register("example.echo", func(ctx context.Context, inv *xconn.Invocation) *xconn.Result {
     return xconn.NewResult(inv.Args()...)
-}).Execute()
+}).Send()
 if registration.Err != nil { return registration.Err }
-result := session.Call("example.echo").Arg("hello").ExecuteContext(ctx)
+result := session.Call("example.echo").Arg("hello").SendContext(ctx)
 if result.Err != nil { return result.Err }
 fmt.Println(result.ArgStringOr(0, ""))
 ```
@@ -94,8 +94,7 @@ runtime for WAMP sessions and raw channels. Run the local example with
 `go -C bindings/go run ./examples/webrtc` from the workspace root after building
 `xconn-ffi`. No Pion dependency is required.
 
-Fluent request terminals are `Execute()` and, for calls with a context,
-`ExecuteContext(ctx)`. The former `Do()` / `DoContext(ctx)` names have been removed.
+Use `Send()` or `SendContext(ctx)` on any fluent request builder. The former `Do()` / `DoContext(ctx)` names have been removed.
 See the [shared execution contract](../../docs/fluent-api.md).
 
 Invocation, Event and Result share [strict typed payload accessors](../../docs/payload.md)
@@ -239,5 +238,5 @@ discovery. `Session.Expose` accepts direct peers using standard realm-scoped sig
 Use `Stream()` or `StreamContext(ctx)` to receive owned progressive results.
 Configure `StreamOptions{ProgressiveInput: true}` for input chunks, and
 `Results: ResultsFinalOnly` to disable intermediate results independently.
-`Send`, `Finish`, `Receive`, and `Close` manage one RPC. See
+`Write`, `End`, `Receive`, and `Close` manage one RPC. See
 [streaming API and examples](../../docs/streaming.md).

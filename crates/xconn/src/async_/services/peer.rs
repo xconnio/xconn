@@ -256,7 +256,7 @@ mod tests {
         let backend = joined(router).await;
         backend
             .register("app.path", move |_| async move { RpcResult::arg(label) })
-            .execute()
+            .send()
             .await
             .unwrap();
         backend
@@ -302,20 +302,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            peer.session().unwrap().call("app.path").execute().await.unwrap().args,
+            peer.session().unwrap().call("app.path").send().await.unwrap().args,
             Some(vec!["hub".into()])
         );
         let first = joined(&direct_router).await;
         tx.send(first.clone()).await.unwrap();
         until(|| peer.direct().is_some()).await;
         assert_eq!(
-            peer.session().unwrap().call("app.path").execute().await.unwrap().args,
+            peer.session().unwrap().call("app.path").send().await.unwrap().args,
             Some(vec!["direct".into()])
         );
         first.close().await.unwrap();
         until(|| peer.direct().is_none()).await;
         assert_eq!(
-            peer.session().unwrap().call("app.path").execute().await.unwrap().args,
+            peer.session().unwrap().call("app.path").send().await.unwrap().args,
             Some(vec!["hub".into()])
         );
         tx.send(joined(&direct_router).await).await.unwrap();
@@ -381,7 +381,7 @@ mod tests {
             RetryPolicy::default(),
         )
         .unwrap();
-        let path = || async { peer.session().unwrap().call("app.path").execute().await.unwrap().args };
+        let path = || async { peer.session().unwrap().call("app.path").send().await.unwrap().args };
         until(|| peer.direct().is_some()).await;
         assert_eq!(path().await, Some(vec!["direct".into()]));
 

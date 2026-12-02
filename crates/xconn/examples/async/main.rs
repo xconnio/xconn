@@ -12,14 +12,14 @@ async fn main() {
     }
 
     let register_request = session.register("io.xconn.echo", registration_handler);
-    match register_request.execute().await {
+    match register_request.send().await {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }
 
     let call_request = session.call("io.xconn.echo").arg(1).kwarg("name", "John");
 
-    let response = call_request.execute().await.unwrap();
+    let response = call_request.send().await.unwrap();
     println!("args={:?}, kwargs={:?}", response.args, response.kwargs);
 
     // Each input gets a progress reply; the final input also gets a final result.
@@ -46,7 +46,7 @@ async fn main() {
         })
         .await
         .unwrap();
-    call.finish(vec!["last".into()], Default::default()).await.unwrap();
+    call.end(vec!["last".into()], Default::default()).await.unwrap();
     while let Some(result) = call.receive().await.unwrap() {
         println!("progress={}, args={:?}", result.is_progress(), result.args);
     }
@@ -56,7 +56,7 @@ async fn main() {
     }
 
     let subscribe_request = session.subscribe("io.xconn.event", event_handler);
-    match subscribe_request.execute().await {
+    match subscribe_request.send().await {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }
@@ -66,7 +66,7 @@ async fn main() {
         .arg("hey there!")
         .option("acknowledge", true);
 
-    match publish_request.execute().await {
+    match publish_request.send().await {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }

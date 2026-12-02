@@ -186,9 +186,9 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     let kwargs = request_kwargs(&f)?;
 
                     if f.get("finish") == Some(&Value::Bool(true)) {
-                        call.finish(args, kwargs).await
+                        call.end(args, kwargs).await
                     } else {
-                        call.send(args, kwargs).await
+                        call.write(args, kwargs).await
                     }
                     .map_err(|error| error.to_string())?;
                     plain(Value::Null)
@@ -366,20 +366,28 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     ))
                 }
                 "call" => {
-                    let response = s.session.execute_call(request(&f)?).await.map_err(|e| e.to_string())?;
-                    plain(object_value([
-                        ("args", response.args.map(Value::List).unwrap_or(Value::Null)),
-                        ("kwargs", response.kwargs.map(Value::Dict).unwrap_or(Value::Null)),
-                        ("details", Value::Dict(response.details)),
-                        ("error", wamp_error(response.error)),
-                    ]))
+                    let mut request = s.session.call(&string_field(&f, "uri")?).options(request_options(&f)?);
+                    if f.get("args").is_some_and(|value| !matches!(value, Value::Null)) {
+                        request = request.args(request_args(&f)?);
+                    }
+                    if f.get("kwargs").is_some_and(|value| !matches!(value, Value::Null)) {
+                        request = request.kwargs(request_kwargs(&f)?);
+                    }
+                    let response = request.send().await.map_err(|e| e.to_string())?;
+                    plain(call_response(response))
                 }
                 "publish" => {
-                    let response = s
+                    let mut request = s
                         .session
-                        .execute_publish(request(&f)?)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        .publish(&string_field(&f, "uri")?)
+                        .options(request_options(&f)?);
+                    if f.get("args").is_some_and(|value| !matches!(value, Value::Null)) {
+                        request = request.args(request_args(&f)?);
+                    }
+                    if f.get("kwargs").is_some_and(|value| !matches!(value, Value::Null)) {
+                        request = request.kwargs(request_kwargs(&f)?);
+                    }
+                    let response = request.send().await.map_err(|e| e.to_string())?;
                     plain(object_value([("error", wamp_error(response.and_then(|r| r.error)))]))
                 }
                 "register" => {
@@ -518,7 +526,7 @@ mod compensation_tests {
     use super::*;
     use crate::{cancel, ready, runtime, submit};
     use xconn::{
-        CallRequest, JSONSerializerSpec,
+        JSONSerializerSpec,
         async_::router::{RealmConfig, Router},
         wampproto::authenticators::anonymous::AnonymousAuthenticator,
     };
@@ -557,11 +565,8 @@ mod compensation_tests {
             cancel(operation);
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 loop {
-                    let result = tokio::time::timeout(
-                        std::time::Duration::from_millis(20),
-                        caller.execute_call(CallRequest::new("orphan")),
-                    )
-                    .await;
+                    let result =
+                        tokio::time::timeout(std::time::Duration::from_millis(20), caller.call("orphan").send()).await;
 
                     if let Ok(Ok(result)) = result
                         && result.error.is_some_and(|e| e.uri == "wamp.error.no_such_procedure")

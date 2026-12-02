@@ -68,7 +68,7 @@ func TestCall(t *testing.T) {
 		t.Run("With"+name, func(t *testing.T) {
 			session, _ := connectedLocalSessions(t, spec.Serializer())
 			t.Run("CallNoProc", func(t *testing.T) {
-				callResponse := session.Call("foo.bar").Execute()
+				callResponse := session.Call("foo.bar").Send()
 				require.Error(t, callResponse.Err)
 
 				var er *xconn.Error
@@ -86,14 +86,14 @@ func TestRegisterCall(t *testing.T) {
 			regResp := callee.Register("io.xconn.test",
 				func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 					return xconn.NewResult("hello")
-				}).Execute()
+				}).Send()
 			require.NoError(t, regResp.Err)
 			var wg sync.WaitGroup
 			for i := 0; i < 16; i++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					callResponse := caller.Call("io.xconn.test").Execute()
+					callResponse := caller.Call("io.xconn.test").Send()
 					require.NoError(t, callResponse.Err)
 					require.NotNil(t, callResponse)
 					require.Equal(t, "hello", callResponse.ArgStringOr(0, ""))
@@ -103,7 +103,7 @@ func TestRegisterCall(t *testing.T) {
 
 			require.NoError(t, regResp.Unregister())
 
-			callResp := caller.Call("io.xconn.test").Execute()
+			callResp := caller.Call("io.xconn.test").Send()
 			require.EqualError(t, callResp.Err, "wamp.error.no_such_procedure")
 		})
 	})
@@ -118,12 +118,12 @@ func TestPublishSubscribe(t *testing.T) {
 			subResp := subscriber.Subscribe("foo.bar",
 				func(event *xconn.Event) {
 					eventCh <- event
-				}).Execute()
+				}).Send()
 			require.NoError(t, subResp.Err)
 
 			for i := 0; i < 16; i++ {
 				go func() {
-					pubResp := publisher.Publish("foo.bar").ExcludeMe(false).Execute()
+					pubResp := publisher.Publish("foo.bar").ExcludeMe(false).Send()
 					require.NoError(t, pubResp.Err)
 				}()
 			}
@@ -135,7 +135,7 @@ func TestPublishSubscribe(t *testing.T) {
 
 			require.NoError(t, subResp.Unsubscribe())
 
-			pubResp := publisher.Publish("foo.bar").Execute()
+			pubResp := publisher.Publish("foo.bar").Send()
 			require.NoError(t, pubResp.Err)
 
 			select {
@@ -161,7 +161,7 @@ func TestProgressiveCallResults(t *testing.T) {
 
 					// Return final result
 					return xconn.NewResult("done")
-				}).Execute()
+				}).Send()
 			require.NoError(t, registerResponse.Err)
 
 			t.Run("ProgressiveCall", func(t *testing.T) {
@@ -174,7 +174,7 @@ func TestProgressiveCallResults(t *testing.T) {
 						// Collect received progress
 						progressUpdates = append(progressUpdates, progress)
 					}).
-					Execute()
+					Send()
 				require.NoError(t, callResponse.Err)
 
 				// Verify progressive updates received correctly
@@ -202,7 +202,7 @@ func TestProgressiveCallInvocation(t *testing.T) {
 					}
 
 					return xconn.NewResult("done")
-				}).Execute()
+				}).Send()
 			require.NoError(t, registerResponse.Err)
 
 			t.Run("ProgressiveCall", func(t *testing.T) {
@@ -220,7 +220,7 @@ func TestProgressiveCallInvocation(t *testing.T) {
 						} else {
 							return xconn.NewProgress(chunkIndex)
 						}
-					}).Execute()
+					}).Send()
 				require.NoError(t, callResponse.Err)
 
 				// Verify progressive updates received correctly
@@ -251,7 +251,7 @@ func TestCallProgressiveProgress(t *testing.T) {
 					}
 
 					return xconn.NewResult(progress)
-				}).Execute()
+				}).Send()
 
 			require.NoError(t, registerResponse.Err)
 
@@ -275,7 +275,7 @@ func TestCallProgressiveProgress(t *testing.T) {
 					ProgressReceiver(func(result *xconn.Result) {
 						progress, _ := util.AsInt(result.Args[0])
 						receivedProgressBack = append(receivedProgressBack, progress)
-					}).Execute()
+					}).Send()
 
 				require.NoError(t, callResponse.Err)
 
@@ -311,10 +311,10 @@ func TestInMemorySession(t *testing.T) {
 				func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 					return xconn.NewResult("hello")
 				},
-			).Execute()
+			).Send()
 			require.NoError(t, response.Err)
 
-			cResponse := session.Call(procedure).Execute()
+			cResponse := session.Call(procedure).Send()
 			require.NoError(t, cResponse.Err)
 
 			require.Equal(t, realmName, session.Details().Realm())
@@ -430,7 +430,7 @@ func TestPerformance(t *testing.T) {
 		func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(invocation.Args()...)
 		},
-	).Execute()
+	).Send()
 	require.NoError(t, response.Err)
 
 	var wg sync.WaitGroup
@@ -439,7 +439,7 @@ func TestPerformance(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			caller.Call("io.xconn.proto").Arg(data).Option("x_payload_raw", true).Execute()
+			caller.Call("io.xconn.proto").Arg(data).Option("x_payload_raw", true).Send()
 		}()
 	}
 

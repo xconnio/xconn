@@ -15,8 +15,8 @@ def test_nested_tuple_payloads_cross_the_native_boundary(serializer):
         router.add_realm("realm1")
         listener = router.listen()
         with Client(serializer=serializer()).connect(f"ws://{listener.address}", "realm1") as session:
-            session.register("tuples", lambda invocation: Result(invocation.args, {"nested": (1, (2, 3))})).execute()
-            result = session.call("tuples").arg(("first", ("second",))).execute()
+            session.register("tuples", lambda invocation: Result(invocation.args, {"nested": (1, (2, 3))})).send()
+            result = session.call("tuples").arg(("first", ("second",))).send()
             assert result.args == [["first", ["second"]]]
             assert result.kwargs == {"nested": [1, [2, 3]]}
 

@@ -131,8 +131,8 @@ func TestRPCStreamUploadUsesTheOrdinaryArgumentIndex(t *testing.T) {
 			return api.NewResultError("app.read_failed", err.Error())
 		}
 		return api.NewResult(name, bytes.Equal(body, payload))
-	}).ExecuteContext(ctx).Err)
-	result := caller.Call("app.upload").Arg("report.pdf").Arg(api.ReadStream(source)).ExecuteContext(ctx)
+	}).SendContext(ctx).Err)
+	result := caller.Call("app.upload").Arg("report.pdf").Arg(api.ReadStream(source)).SendContext(ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "report.pdf", result.ArgStringOr(0, ""))
 	require.Equal(t, true, result.Args[1])
@@ -145,8 +145,8 @@ func TestRPCStreamDownloadSurvivesTheFinalResult(t *testing.T) {
 	source := &streamFile{Reader: bytes.NewReader(payload)}
 	require.NoError(t, backend.Register("app.download", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult("report.pdf", api.ReadStream(source))
-	}).ExecuteContext(ctx).Err)
-	result := caller.Call("app.download").ExecuteContext(ctx)
+	}).SendContext(ctx).Err)
+	result := caller.Call("app.download").SendContext(ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "report.pdf", result.ArgStringOr(0, ""))
 	_, err := result.ArgStream(0)
@@ -181,8 +181,8 @@ func TestRPCStreamShellIsBidirectional(t *testing.T) {
 			}
 		}()
 		return api.NewResult(api.DuplexStream(endpoint))
-	}).ExecuteContext(ctx).Err)
-	result := caller.Call("app.shell").ExecuteContext(ctx)
+	}).SendContext(ctx).Err)
+	result := caller.Call("app.shell").SendContext(ctx)
 	require.NoError(t, result.Err)
 	lifetime := <-handlerContext
 	require.NoError(t, lifetime.Err(), "the shell context must survive the RPC reply")
@@ -215,7 +215,7 @@ func TestRPCStreamRejectedCallClosesTheTransferredSource(t *testing.T) {
 		"private.upload": "wamp.error.authorization_failed",
 	} {
 		source := &streamFile{Reader: bytes.NewReader([]byte("upload"))}
-		result := caller.Call(procedure).Arg(api.ReadStream(source)).ExecuteContext(ctx)
+		result := caller.Call(procedure).Arg(api.ReadStream(source)).SendContext(ctx)
 		require.ErrorContains(t, result.Err, expected)
 		require.EqualValues(t, 1, source.closed.Load())
 	}
@@ -249,10 +249,10 @@ func TestRPCStreamDownloadCancellationClosesTheSource(t *testing.T) {
 	source := &blockingStreamFile{closed: make(chan struct{})}
 	require.NoError(t, backend.Register("app.download", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult(api.ReadStream(source))
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	lifetime, cancel := context.WithCancel(ctx)
 	defer cancel()
-	result := caller.Call("app.download").ExecuteContext(lifetime)
+	result := caller.Call("app.download").SendContext(lifetime)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -279,8 +279,8 @@ func TestRPCStreamsCrossWebTransportAndQUIC(t *testing.T) {
 			return api.NewResultError("app.read_failed", err.Error())
 		}
 		return api.NewResult(api.ReadStream(io.NopCloser(bytes.NewReader(body))))
-	}).ExecuteContext(ctx).Err)
-	result := caller.Call("app.echo").Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).ExecuteContext(ctx)
+	}).SendContext(ctx).Err)
+	result := caller.Call("app.echo").Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -308,12 +308,12 @@ func TestRPCStreamUnsupportedCarrierKeepsOrdinaryRPCWorking(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	require.NoError(t, session.Register("app.echo", func(_ context.Context, inv *api.Invocation) *api.Result {
 		return api.NewResult(inv.Args()...)
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	source := &streamFile{Reader: bytes.NewReader([]byte("data"))}
-	result := session.Call("app.echo").Arg(api.ReadStream(source)).ExecuteContext(ctx)
+	result := session.Call("app.echo").Arg(api.ReadStream(source)).SendContext(ctx)
 	require.ErrorContains(t, result.Err, "transport does not support RPC streams")
 	require.EqualValues(t, 1, source.closed.Load())
-	result = session.Call("app.echo").Arg("ordinary").ExecuteContext(ctx)
+	result = session.Call("app.echo").Arg("ordinary").SendContext(ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "ordinary", result.ArgStringOr(0, ""))
 }
@@ -334,12 +334,12 @@ func TestRPCStreamsOverYamux(t *testing.T) {
 					return api.NewResultError("app.read_failed", err.Error())
 				}
 				return api.NewResult(api.ReadStream(io.NopCloser(bytes.NewReader(body))))
-			}).ExecuteContext(ctx).Err)
+			}).SendContext(ctx).Err)
 			require.NoError(t, backend.Register("app.ping", func(context.Context, *api.Invocation) *api.Result {
 				return api.NewResult("pong")
-			}).ExecuteContext(ctx).Err)
+			}).SendContext(ctx).Err)
 			result := caller.Call("app.echo").Arg("name").
-				Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).ExecuteContext(ctx)
+				Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(ctx)
 			require.NoError(t, result.Err)
 			stream, err := result.ArgStream(0)
 			require.NoError(t, err)
@@ -350,7 +350,7 @@ func TestRPCStreamsOverYamux(t *testing.T) {
 			// A paused file reader must not block the WAMP control stream.
 			pingContext, stop := context.WithTimeout(ctx, 2*time.Second)
 			defer stop()
-			ping := caller.Call("app.ping").ExecuteContext(pingContext)
+			ping := caller.Call("app.ping").SendContext(pingContext)
 			require.NoError(t, ping.Err)
 			require.Equal(t, "pong", ping.ArgStringOr(0, ""))
 			body, err := io.ReadAll(stream)
@@ -368,8 +368,8 @@ func TestRPCStreamConnectionDeadlineCanBeReset(t *testing.T) {
 			t.Cleanup(func() { _ = process.Close() })
 			require.NoError(t, backend.Register("app.deadline", func(context.Context, *api.Invocation) *api.Result {
 				return api.NewResult(api.DuplexStream(endpoint))
-			}).ExecuteContext(ctx).Err)
-			result := caller.Call("app.deadline").ExecuteContext(ctx)
+			}).SendContext(ctx).Err)
+			result := caller.Call("app.deadline").SendContext(ctx)
 			require.NoError(t, result.Err)
 			stream, err := result.ArgStream(0)
 			require.NoError(t, err)
@@ -417,9 +417,9 @@ func TestRPCStreamsPreserveMultiplePositionalStreams(t *testing.T) {
 				}
 				return api.NewResult(api.ReadStream(io.NopCloser(bytes.NewReader(payloads[0]))),
 					inv.ArgStringOr(1, ""), api.ReadStream(io.NopCloser(bytes.NewReader(payloads[1]))))
-			}).ExecuteContext(ctx).Err)
+			}).SendContext(ctx).Err)
 			result := caller.Call("app.multiple").Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payloads[0])))).
-				Arg("metadata").Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payloads[1])))).ExecuteContext(ctx)
+				Arg("metadata").Arg(api.ReadStream(io.NopCloser(bytes.NewReader(payloads[1])))).SendContext(ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, "metadata", result.ArgStringOr(1, ""))
 			for position, index := range []int{0, 2} {
@@ -467,16 +467,16 @@ func TestRPCStreamsRemainBoundToThePrimaryQUICSession(t *testing.T) {
 			return api.NewResultError("app.read_failed", readErr.Error())
 		}
 		return api.NewResult(string(body))
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	source := &streamFile{Reader: bytes.NewReader([]byte("input"))}
-	result := secondary.Call("app.upload").Arg(api.ReadStream(source)).ExecuteContext(ctx)
+	result := secondary.Call("app.upload").Arg(api.ReadStream(source)).SendContext(ctx)
 	require.ErrorContains(t, result.Err, "transport does not support RPC streams")
 	require.EqualValues(t, 1, source.closed.Load())
 	caller, err := api.ConnectInMemory(router, "streams")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = caller.Close() })
 	result = caller.Call("app.upload").
-		Arg(api.ReadStream(io.NopCloser(bytes.NewBufferString("input")))).ExecuteContext(ctx)
+		Arg(api.ReadStream(io.NopCloser(bytes.NewBufferString("input")))).SendContext(ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "input", result.ArgStringOr(0, ""))
 }

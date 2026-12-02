@@ -21,13 +21,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     local
         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-        .execute()
+        .send()
         .await?;
     local
         .register("large_result", |_inv| async move {
             RpcResult::new(vec![xconn::Value::Str("rtc".repeat(700_000))], Default::default())
         })
-        .execute()
+        .send()
         .await?;
     #[cfg(feature = "rpc-streams")]
     {
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             })
-            .execute()
+            .send()
             .await?;
         let backend = local.clone();
         local
@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             })
-            .execute()
+            .send()
             .await?;
     }
     let server = Server::websocket(router.clone(), "127.0.0.1:0".parse()?).await?;
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     upstream
         .register("app.path", |_| async { RpcResult::arg("routed") })
-        .execute()
+        .send()
         .await?;
     let edge = Router::new();
     edge.add_realm("edge", RealmConfig::default())?;
@@ -117,13 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     backend
         .register("app.path", |_| async { RpcResult::arg("direct") })
-        .execute()
+        .send()
         .await?;
     backend
         .register("app.streams", |_| async {
             RpcResult::arg(cfg!(feature = "rpc-streams"))
         })
-        .execute()
+        .send()
         .await?;
     #[cfg(feature = "rpc-streams")]
     {
@@ -144,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             })
-            .execute()
+            .send()
             .await?;
     }
     let endpoint = xconn_webrtc::peer::Endpoint::expose(

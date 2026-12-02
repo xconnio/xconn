@@ -18,8 +18,8 @@ async def test_pubsub():
         assert event.args == args
         assert event.kwargs is None
 
-    args_subscription = await client1.subscribe("io.xconn.pubsub.args", event_handler_with_args).execute()
-    await client2.publish("io.xconn.pubsub.args").args(*(args or [])).options(**{"acknowledge": True} or {}).execute()
+    args_subscription = await client1.subscribe("io.xconn.pubsub.args", event_handler_with_args).send()
+    await client2.publish("io.xconn.pubsub.args").args(*(args or [])).options(**{"acknowledge": True} or {}).send()
     await args_subscription.unsubscribe()
 
     kwargs = {"foo": "bar", "baz": {"k": "v"}}
@@ -28,13 +28,8 @@ async def test_pubsub():
         assert event.args == []
         assert event.kwargs == kwargs
 
-    subscription = await client1.subscribe("io.xconn.pubsub.kwargs", event_handler_with_kwargs).execute()
-    await (
-        client2.publish("io.xconn.pubsub.kwargs")
-        .kwargs(**kwargs or {})
-        .options(**{"acknowledge": True} or {})
-        .execute()
-    )
+    subscription = await client1.subscribe("io.xconn.pubsub.kwargs", event_handler_with_kwargs).send()
+    await client2.publish("io.xconn.pubsub.kwargs").kwargs(**kwargs or {}).options(**{"acknowledge": True} or {}).send()
 
     await subscription.unsubscribe()
 
@@ -56,7 +51,7 @@ async def test_pubsub_with_various_data(serializer: serializers.Serializer):
         calculated_checksum = hashlib.sha256(payload).digest()
         assert calculated_checksum == checksum, f"Checksum mismatch! got {calculated_checksum}, expected {checksum}"
 
-    await client1.subscribe("io.xconn.pubsub.event_handler", event_handler).execute()
+    await client1.subscribe("io.xconn.pubsub.event_handler", event_handler).send()
 
     async def send_payload(size_bytes: int):
         payload = os.urandom(size_bytes)
@@ -65,7 +60,7 @@ async def test_pubsub_with_various_data(serializer: serializers.Serializer):
         await (
             client2.publish("io.xconn.pubsub.event_handler")
             .kwargs(**{"payload": payload, "checksum": checksum} or {})
-            .execute()
+            .send()
         )
 
     # test call with different payload sizes

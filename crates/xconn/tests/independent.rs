@@ -20,7 +20,7 @@ use xconn::{
         router::{RealmConfig, Router},
         server::Server,
         session::Session,
-        types::{RegisterRequest, SubscribeRequest},
+        types::SubscribeRequest,
     },
     *,
 };
@@ -107,13 +107,10 @@ async fn go_server() -> (tokio::process::Child, HashMap<String, String>) {
 }
 
 async fn call(session: &Session, procedure: &str, args: Vec<Value>) -> RpcResult {
-    let result = tokio::time::timeout(
-        Duration::from_secs(4),
-        session.execute_call(CallRequest::new(procedure).args(args)),
-    )
-    .await
-    .expect("RPC timeout")
-    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(4), session.call(procedure).args(args).send())
+        .await
+        .expect("RPC timeout")
+        .unwrap();
     assert!(result.error.is_none(), "{procedure}: {:?}", result.error);
     result
 }
@@ -150,15 +147,14 @@ async fn original_go_authentication_and_payload_matrix() {
                     );
                     assert_eq!(session.details().auth_role(), "trusted");
                     let response = session
-                        .execute_call(
-                            CallRequest::new("suite.payload")
-                                .arg("hello")
-                                .arg(Value::List(vec![Value::Bool(true), Value::Int(42)]))
-                                .kwarg(
-                                    "nested",
-                                    Value::Dict(HashMap::from([("unicode".into(), Value::Str("مرحبا 🦀".into()))])),
-                                ),
+                        .call("suite.payload")
+                        .arg("hello")
+                        .arg(Value::List(vec![Value::Bool(true), Value::Int(42)]))
+                        .kwarg(
+                            "nested",
+                            Value::Dict(HashMap::from([("unicode".into(), Value::Str("مرحبا 🦀".into()))])),
                         )
+                        .send()
                         .await
                         .unwrap();
                     assert!(response.error.is_none());
@@ -211,12 +207,7 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                let error = session
-                    .execute_call(CallRequest::new("suite.error"))
-                    .await
-                    .unwrap()
-                    .error
-                    .unwrap();
+                let error = session.call("suite.error").send().await.unwrap().error.unwrap();
                 assert_eq!(error.uri, "example.failure");
                 assert_eq!(error.args, Some(vec![Value::Str("detail".into())]));
                 assert_eq!(error.kwargs.unwrap()["reason"], Value::Str("test".into()));
@@ -241,12 +232,11 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                     .unwrap();
                 assert!(
                     session
-                        .execute_publish(
-                            PublishRequest::new("suite.to-go")
-                                .arg("event")
-                                .kwarg("token", "value")
-                                .option("acknowledge", true)
-                        )
+                        .publish("suite.to-go")
+                        .arg("event")
+                        .kwarg("token", "value")
+                        .option("acknowledge", true)
+                        .send()
                         .await
                         .unwrap()
                         .unwrap()
@@ -442,14 +432,16 @@ impl ServerAuthenticator for Policy {
 
 async fn install_services(session: &Session) {
     let reply = session
-        .execute_register(RegisterRequest::new("suite.payload", |inv| async move {
-            RpcResult::new(inv.args, inv.kwargs)
-        }))
+        .register(
+            "suite.payload",
+            |inv| async move { RpcResult::new(inv.args, inv.kwargs) },
+        )
+        .send()
         .await
         .unwrap();
     assert!(reply.error.is_none());
     session
-        .execute_register(RegisterRequest::new("suite.error", |_| async {
+        .register("suite.error", |_| async {
             RpcResult {
                 args: Some(vec![]),
                 kwargs: Some(HashMap::new()),
@@ -460,7 +452,8 @@ async fn install_services(session: &Session) {
                     kwargs: Some(HashMap::from([("reason".into(), Value::Str("test".into()))])),
                 }),
             }
-        }))
+        })
+        .send()
         .await
         .unwrap();
     session
@@ -515,39 +508,39 @@ async fn install_services(session: &Session) {
         .unwrap();
     let published = session.clone();
     session
-        .execute_register(RegisterRequest::new("suite.publish", move |inv| {
+        .register("suite.publish", move |inv| {
             let session = published.clone();
             async move {
                 session
-                    .execute_publish(
-                        PublishRequest::new("suite.events.item")
-                            .args(inv.args)
-                            .kwargs(inv.kwargs)
-                            .option("acknowledge", true),
-                    )
+                    .publish("suite.events.item")
+                    .args(inv.args)
+                    .kwargs(inv.kwargs)
+                    .option("acknowledge", true)
+                    .send()
                     .await
                     .unwrap();
                 RpcResult::default()
             }
-        }))
+        })
+        .send()
         .await
         .unwrap();
     let published = session.clone();
     session
-        .execute_subscribe(SubscribeRequest::new("suite.to-go", move |event| {
+        .subscribe("suite.to-go", move |event| {
             let session = published.clone();
             async move {
                 session
-                    .execute_publish(
-                        PublishRequest::new("suite.from-go")
-                            .args(event.args)
-                            .kwargs(event.kwargs)
-                            .option("acknowledge", true),
-                    )
+                    .publish("suite.from-go")
+                    .args(event.args)
+                    .kwargs(event.kwargs)
+                    .option("acknowledge", true)
+                    .send()
                     .await
                     .unwrap();
             }
-        }))
+        })
+        .send()
         .await
         .unwrap();
     let states = Arc::new(Mutex::new(HashMap::<String, String>::new()));
@@ -569,7 +562,7 @@ async fn install_services(session: &Session) {
         .await
         .unwrap();
     session
-        .execute_register(RegisterRequest::new("suite.state", move |inv| {
+        .register("suite.state", move |inv| {
             let states = states.clone();
             async move {
                 let Some(Value::Str(token)) = inv.args.first() else {
@@ -578,7 +571,8 @@ async fn install_services(session: &Session) {
                 let value = states.lock().unwrap().get(token).cloned().unwrap_or_default();
                 RpcResult::arg(value)
             }
-        }))
+        })
+        .send()
         .await
         .unwrap();
 }

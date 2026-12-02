@@ -9,14 +9,14 @@ fn main() {
     }
 
     let register_request = session.register("io.xconn.echo", registration_handler);
-    match register_request.execute() {
+    match register_request.send() {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }
 
     let call_request = session.call("io.xconn.echo").arg(1).kwarg("name", "John");
 
-    match call_request.execute() {
+    match call_request.send() {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }
@@ -40,7 +40,7 @@ fn main() {
             ..Default::default()
         })
         .unwrap();
-    call.finish(vec!["last".into()], Default::default()).unwrap();
+    call.end(vec!["last".into()], Default::default()).unwrap();
     while let Some(result) = call.receive().unwrap() {
         println!("progress={}, args={:?}", result.is_progress(), result.args);
     }
@@ -50,7 +50,7 @@ fn main() {
     }
 
     let subscribe_request = session.subscribe("io.xconn.event", event_handler);
-    match subscribe_request.execute() {
+    match subscribe_request.send() {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }
@@ -60,7 +60,7 @@ fn main() {
         .arg("hey there!")
         .option("acknowledge", true);
 
-    match publish_request.execute() {
+    match publish_request.send() {
         Ok(response) => println!("{response:?}"),
         Err(e) => println!("{e}"),
     }

@@ -26,7 +26,7 @@ void main() {
         final registration = await session.register("dart.stream.duplex", (inv) async {
           await inv.sendProgress(inv.args, null);
           return inv.details["progress"] == true ? null : Result.create(["done"]);
-        }).execute();
+        }).send();
         addTearDown(registration.unregister);
         final call = await session.call("dart.stream.duplex").arg("first").stream(progressiveInput: true);
         addTearDown(call.close);
@@ -35,14 +35,14 @@ void main() {
         expect(first.args, ["first"]);
         final receiving = call.receive();
         await expectLater(call.receive(), throwsStateError);
-        await call.send(["second"]);
+        await call.write(["second"]);
         expect((await receiving)!.args, ["second"]);
-        await call.finish(["last"]);
+        await call.end(["last"]);
         final results = await call.results().toList();
         expect(results.map((result) => result.progress), [true, false]);
         expect(results.last.args, ["done"]);
         expect(await call.receive(), isNull);
-        await expectLater(call.send([]), throwsStateError);
+        await expectLater(call.write([]), throwsStateError);
       });
     }
     for (final progressiveInput in [false, true]) {
@@ -56,7 +56,7 @@ void main() {
               await invocation.sendProgress(["partial"], null);
             }
             return invocation.details["progress"] == true ? null : Result.create(["final"]);
-          }).execute();
+          }).send();
           final call = await session
               .call("dart.modes")
               .option("receive_progress", !progressiveResults)
@@ -66,7 +66,7 @@ void main() {
             if (progressiveResults) {
               expect((await call.receive())!.progress, isTrue);
             }
-            await call.finish();
+            await call.end();
           }
           if (progressiveResults) {
             expect((await call.receive())!.progress, isTrue);
@@ -82,8 +82,8 @@ void main() {
     test("null on a non-progressive invocation returns empty success", () async {
       final session = await Client().connect(uri, "realm");
       addTearDown(session.close);
-      await session.register("dart.empty", (_) async => null).execute();
-      final result = await session.call("dart.empty").execute().timeout(const Duration(seconds: 2));
+      await session.register("dart.empty", (_) async => null).send();
+      final result = await session.call("dart.empty").send().timeout(const Duration(seconds: 2));
       expect(result.args, isEmpty);
       expect(result.kwargs, isEmpty);
     });
@@ -99,7 +99,7 @@ void main() {
         expect(invocation.cancelled, isTrue);
         cancelled.complete();
         return null;
-      }).execute();
+      }).send();
       final call = await session.call("dart.cancelled").stream();
       await started.future.timeout(const Duration(seconds: 2));
       await call.close();
@@ -111,7 +111,7 @@ void main() {
       addTearDown(session.close);
       await session.register("dart.stream.fail", (_) async {
         throw ApplicationError("example.failure", args: ["detail"]);
-      }).execute();
+      }).send();
       final call = await session.call("dart.stream.fail").stream();
       await expectLater(
         call.receive(),
@@ -124,7 +124,7 @@ void main() {
         await inv.sendProgress(["started"], null);
         await release.future;
         return null;
-      }).execute();
+      }).send();
       final waiting = await session.call("dart.stream.wait").stream();
       await for (final frame in waiting.results()) {
         expect(frame.args, ["started"]);
@@ -135,7 +135,7 @@ void main() {
       final timed = await session.call("dart.stream.wait").stream(timeout: const Duration(milliseconds: 30));
       await timed.receive();
       await expectLater(timed.receive(), throwsA(isA<Object>()));
-      expect((await session.call("echo").arg("healthy").execute()).args, ["healthy"]);
+      expect((await session.call("echo").arg("healthy").send()).args, ["healthy"]);
     });
   });
 }

@@ -10,9 +10,9 @@ def _await_request(request, method):
         raise RuntimeError("Request is not attached to a session")
 
     if not inspect.iscoroutinefunction(getattr(request._session, method)):
-        raise TypeError("Use execute() for a blocking session; await requires AsyncSession")
+        raise TypeError("Use send() for a blocking session; await requires AsyncSession")
 
-    return request.execute().__await__()
+    return request.send().__await__()
 
 
 class CallRequest:
@@ -97,7 +97,7 @@ class CallRequest:
             raise RuntimeError("CallRequest is not attached to a session")
 
         if self._progress_receiver is not None or self._progress_sender is not None:
-            raise ValueError("streaming calls use send/finish/receive instead of callbacks")
+            raise ValueError("streaming calls use write/end/receive instead of callbacks")
 
         if not isinstance(progressive_input, bool):
             raise TypeError("progressive_input must be a boolean")
@@ -124,7 +124,7 @@ class CallRequest:
 
         return Call(self._session._request("stream_open", **fields)["handle"])
 
-    def execute(self):
+    def send(self):
         if self._session is None:
             raise RuntimeError("CallRequest is not attached to a session")
 
@@ -159,7 +159,7 @@ class RegisterRequest:
     def invoke(self, val: str) -> RegisterRequest:
         return self.option("invoke", val)
 
-    def execute(self):
+    def send(self):
         if self._session is None:
             raise RuntimeError("RegisterRequest is not attached to a session")
 
@@ -225,7 +225,7 @@ class PublishRequest:
         self._options.update(options)
         return self
 
-    def execute(self):
+    def send(self):
         if self._session is None:
             raise RuntimeError("PublishRequest is not attached to a session")
 
@@ -257,7 +257,7 @@ class SubscribeRequest:
     def match(self, val: str) -> SubscribeRequest:
         return self.option("match", val)
 
-    def execute(self):
+    def send(self):
         if self._session is None:
             raise RuntimeError("SubscribeRequest is not attached to a session")
 

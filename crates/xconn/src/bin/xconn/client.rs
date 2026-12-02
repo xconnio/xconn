@@ -224,7 +224,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                     .args(payload.args)
                     .kwargs(payload.kwargs)
                     .options(args.options.iter().cloned().collect())
-                    .execute()
+                    .send()
                     .await?;
                 if let Some(error) = response.error {
                     return Err(error.uri.into());
@@ -241,7 +241,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                     .kwargs(payload.kwargs)
                     .options(args.options.iter().cloned().collect())
                     .option("acknowledge", !no_ack);
-                if let Some(response) = request.execute().await?
+                if let Some(response) = request.send().await?
                     && let Some(error) = response.error
                 {
                     return Err(error.uri.into());
@@ -257,7 +257,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                     }
                     async move { RpcResult::new(invocation.args, invocation.kwargs) }
                 })
-                .execute()
+                .send()
                 .await?;
             if let Some(error) = response.error {
                 return Err(error.uri.into());
@@ -278,7 +278,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                     }
                     ready(())
                 })
-                .execute()
+                .send()
                 .await?;
             if let Some(error) = response.error {
                 return Err(error.uri.into());

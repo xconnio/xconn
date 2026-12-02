@@ -38,29 +38,29 @@ export async function publicApi(uri: string, base: BaseSession): Promise<void> {
     const session: Session = await client.connect(uri, "realm");
     const reg: Registration = await session
         .register("procedure", async (inv: Invocation): Promise<Result> => new Result(inv.args, inv.kwargs))
-        .execute();
+        .send();
     const sub: Subscription = await session
         .subscribe("topic", (event: Event) => {
             console.log(event.args);
         })
-        .execute();
+        .send();
     const result: Result = await session
         .call("procedure")
         .args(1)
         .kwargs({ enabled: true })
         .options({ timeout: 1000 })
-        .execute();
+        .send();
     await session
         .publish("topic")
         .args(...(result.args ?? []))
         .kwargs(result.kwargs)
         .options({ acknowledge: true })
-        .execute();
+        .send();
     const streamOptions: StreamOptions = { progressiveInput: true, bufferSize: 16 };
     const call: Call = await session.call("procedure").arg("first").stream(streamOptions);
     try {
-        await call.send(["second"], { enabled: true });
-        await call.finish();
+        await call.write(["second"], { enabled: true });
+        await call.end();
         for await (const frame of call.results()) console.log(frame.progress, frame.args);
         const finished: Result | null = await call.receive();
         console.log(finished);
@@ -77,16 +77,16 @@ export async function publicApi(uri: string, base: BaseSession): Promise<void> {
     session.isConnected();
     void session.details.sessionID;
     await session.close();
-    await session.call("procedure").args(1, 2).kwargs({ enabled: true }).timeout(1000).execute();
+    await session.call("procedure").args(1, 2).kwargs({ enabled: true }).timeout(1000).send();
     await session
         .register("procedure", (inv) => new Result(inv.args))
         .invoke("single")
-        .execute();
+        .send();
     await session
         .subscribe("topic", (event) => console.log(event.args))
         .match("exact")
-        .execute();
-    await session.publish("topic").args("hello").acknowledge().execute();
+        .send();
+    await session.publish("topic").args("hello").acknowledge().send();
     new Session(base);
     new WebSocketBaseSession(
         new WebSocket(uri),
@@ -121,7 +121,7 @@ export async function transportApi(signaling: Session, url: string, realm: strin
     const transport = await WebTransportConnection.connect(url);
     try {
         const session = await transport.openSession(realm);
-        await session.call("echo").arg("WebTransport").execute();
+        await session.call("echo").arg("WebTransport").send();
         await session.close();
         const stream = await transport.openStream();
         await stream.write(new Uint8Array([1]));
@@ -137,7 +137,7 @@ export async function transportApi(signaling: Session, url: string, realm: strin
         localCandidatesTopic: "to-provider",
     });
     try {
-        await peer.call("echo").arg("WebRTC").execute();
+        await peer.call("echo").arg("WebRTC").send();
         const raw = await peer.connection.openChannel("files");
         await raw.writeMessage(new Uint8Array([1]));
         await raw.readMessage();

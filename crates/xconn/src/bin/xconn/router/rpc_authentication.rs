@@ -109,7 +109,7 @@ impl AsyncAuthenticator for RpcAuthentication {
             .session
             .call(uri)
             .args(args)
-            .execute()
+            .send()
             .await
             .map_err(|_| Error::new("authentication RPC failed"))?;
         if reply.error.is_some() {

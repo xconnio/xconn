@@ -1,8 +1,8 @@
 // Session-bound request builders share configuration and execution semantics.
 macro_rules! session_request_builders {
     (($($asyncness:tt)*) ($($wait:tt)*)) => {
-        /// A configured call operation. Nothing is sent until `execute`.
-        #[must_use = "Requests do nothing until execute() is called"]
+        /// A configured call operation.
+        #[must_use = "Requests do nothing until sent"]
         pub struct CallBuilder<'a> {
             pub(super) session: &'a super::session::Session,
             pub(super) request: crate::CallRequest,
@@ -39,13 +39,13 @@ macro_rules! session_request_builders {
                 self
             }
 
-            pub $($asyncness)* fn execute(self) -> Result<crate::RpcResult, crate::Error> {
+            pub $($asyncness)* fn send(self) -> Result<crate::RpcResult, crate::Error> {
                 self.session.execute_call(self.request)$($wait)*
             }
         }
 
-        /// A configured publish operation. Nothing is sent until `execute`.
-        #[must_use = "Requests do nothing until execute() is called"]
+        /// A configured publish operation.
+        #[must_use = "Requests do nothing until sent"]
         pub struct PublishBuilder<'a> {
             pub(super) session: &'a super::session::Session,
             pub(super) request: crate::PublishRequest,
@@ -82,13 +82,13 @@ macro_rules! session_request_builders {
                 self
             }
 
-            pub $($asyncness)* fn execute(self) -> Result<Option<crate::PublishResponse>, crate::Error> {
+            pub $($asyncness)* fn send(self) -> Result<Option<crate::PublishResponse>, crate::Error> {
                 self.session.execute_publish(self.request)$($wait)*
             }
         }
 
-        /// A configured register operation. Nothing is sent until `execute`.
-        #[must_use = "Requests do nothing until execute() is called"]
+        /// A configured register operation.
+        #[must_use = "Requests do nothing until sent"]
         pub struct RegisterBuilder<'a> {
             pub(super) session: &'a super::session::Session,
             pub(super) request: super::types::RegisterRequest,
@@ -105,13 +105,13 @@ macro_rules! session_request_builders {
                 self
             }
 
-            pub $($asyncness)* fn execute(self) -> Result<crate::RegisterResponse, crate::Error> {
+            pub $($asyncness)* fn send(self) -> Result<crate::RegisterResponse, crate::Error> {
                 self.session.execute_register(self.request)$($wait)*
             }
         }
 
-        /// A configured subscribe operation. Nothing is sent until `execute`.
-        #[must_use = "Requests do nothing until execute() is called"]
+        /// A configured subscribe operation.
+        #[must_use = "Requests do nothing until sent"]
         pub struct SubscribeBuilder<'a> {
             pub(super) session: &'a super::session::Session,
             pub(super) request: super::types::SubscribeRequest,
@@ -128,7 +128,7 @@ macro_rules! session_request_builders {
                 self
             }
 
-            pub $($asyncness)* fn execute(self) -> Result<crate::SubscribeResponse, crate::Error> {
+            pub $($asyncness)* fn send(self) -> Result<crate::SubscribeResponse, crate::Error> {
                 self.session.execute_subscribe(self.request)$($wait)*
             }
         }

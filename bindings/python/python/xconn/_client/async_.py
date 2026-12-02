@@ -83,7 +83,7 @@ async def _connect_async(app: App, config: ClientConfig, directory: str = "."):
             return Result(args=docs)
 
         options = RegisterOptions(invoke=InvokeOptions.ROUNDROBIN)
-        await session.register(app.schema_procedure, get_schema).options(**options or {}).execute()
+        await session.register(app.schema_procedure, get_schema).options(**options or {}).send()
         print(f"serving schema at procedure {app.schema_procedure}")
 
 
@@ -155,7 +155,7 @@ async def register_async(session: AsyncSession, uri: str, func: callable) -> Reg
 
             return _handle_result(result, meta.response_model, meta.response_args)
 
-    return await session.register(uri, _handle_invocation).options(**meta.register_options or {}).execute()
+    return await session.register(uri, _handle_invocation).options(**meta.register_options or {}).send()
 
 
 async def subscribe_async(session: AsyncSession, topic: str, func: callable) -> Subscription:
@@ -191,4 +191,4 @@ async def subscribe_async(session: AsyncSession, topic: str, func: callable) -> 
                 input_data = {meta.positional_field_name: event}
                 await func(**input_data, **deps, **details)
 
-    return await session.subscribe(topic, _handle_event).options(**meta.subscribe_options or {}).execute()
+    return await session.subscribe(topic, _handle_event).options(**meta.subscribe_options or {}).send()

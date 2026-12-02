@@ -51,8 +51,8 @@ func TestYamuxTLSUsesNormalServerCertificateValidation(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	require.NoError(t, session.Register("app.echo", func(_ context.Context, inv *api.Invocation) *api.Result {
 		return api.NewResult(inv.Args()...)
-	}).ExecuteContext(ctx).Err)
-	result := session.Call("app.echo").Arg("encrypted").ExecuteContext(ctx)
+	}).SendContext(ctx).Err)
+	result := session.Call("app.echo").Arg("encrypted").SendContext(ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "encrypted", result.ArgStringOr(0, ""))
 }
@@ -88,12 +88,12 @@ func TestYamuxTCPAndUnixCarryOrdinaryWAMP(t *testing.T) {
 			t.Cleanup(func() { _ = backend.Close() })
 			require.NoError(t, backend.Register("app.echo", func(_ context.Context, inv *api.Invocation) *api.Result {
 				return api.NewResult(inv.Args()...)
-			}).ExecuteContext(ctx).Err)
+			}).SendContext(ctx).Err)
 			caller, err := api.ConnectCRA(ctx, uri, "example", "bob", "secret")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = caller.Close() })
 			payload := bytes.Repeat([]byte{0, 255, 3, 128}, 128*1024)
-			result := caller.Call("app.echo").Arg(payload).ExecuteContext(ctx)
+			result := caller.Call("app.echo").Arg(payload).SendContext(ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, payload, result.Args[0])
 			require.NoError(t, caller.Close())

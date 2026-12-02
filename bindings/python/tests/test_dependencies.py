@@ -256,7 +256,7 @@ def test_sync_procedure_gets_annotated_dependencies():
         caller = Client().connect(url, router.realm)
         try:
             register_sync(callee, "x.sync.lookup", lookup)
-            result = caller.call("x.sync.lookup").arg("drill").execute()
+            result = caller.call("x.sync.lookup").arg("drill").send()
         finally:
             caller.leave()
             callee.leave()
@@ -279,7 +279,7 @@ async def test_async_procedure_gets_every_kind_of_dependency():
         caller = await AsyncClient().connect(url, router.realm)
         try:
             await register_async(callee, "x.async.lookup", lookup)
-            result = await caller.call("x.async.lookup").arg("drill").kwarg("limit", 5).execute()
+            result = await caller.call("x.async.lookup").arg("drill").kwarg("limit", 5).send()
         finally:
             await caller.leave()
             await callee.leave()

@@ -26,7 +26,7 @@ type StreamOptions struct {
 	BufferSize       int
 }
 
-// Call owns one RPC. Send/Finish and Receive may run concurrently; only one Receive may be pending.
+// Call owns one RPC. Write/End and Receive may run concurrently; only one Receive may be pending.
 // Close unfinished calls to cancel remote work and release their native resources.
 type Call struct {
 	handle    uint64
@@ -72,12 +72,12 @@ func (r *CallRequest) StreamContext(ctx context.Context, options ...StreamOption
 	}
 
 	if r.progressReceiver != nil || r.progressSender != nil {
-		return nil, fmt.Errorf("streaming calls use Send/Finish/Receive instead of callbacks")
+		return nil, fmt.Errorf("streaming calls use Write/End/Receive instead of callbacks")
 	}
 
 	for _, arg := range r.args {
 		if streamSource(arg) != nil {
-			return nil, fmt.Errorf("transport stream arguments currently require ExecuteContext")
+			return nil, fmt.Errorf("transport stream arguments currently require SendContext")
 		}
 	}
 
@@ -154,13 +154,13 @@ func (c *Call) Receive(ctx context.Context) (*Result, error) {
 	return result, nil
 }
 
-// Send sends an intermediate progressive input.
-func (c *Call) Send(ctx context.Context, args []any, kwargs map[string]any) error {
+// Write sends an intermediate progressive input.
+func (c *Call) Write(ctx context.Context, args []any, kwargs map[string]any) error {
 	return c.input(ctx, args, kwargs, false)
 }
 
-// Finish sends the final input; results can continue afterward.
-func (c *Call) Finish(ctx context.Context, args []any, kwargs map[string]any) error {
+// End sends the final input; results can continue afterward.
+func (c *Call) End(ctx context.Context, args []any, kwargs map[string]any) error {
 	return c.input(ctx, args, kwargs, true)
 }
 

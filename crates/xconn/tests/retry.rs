@@ -5,7 +5,6 @@ use xconn::Result as RpcResult;
 use xconn::{
     async_::{
         router::{RealmConfig, Router},
-        types::RegisterRequest,
         webtransport::{Listener, backend},
     },
     *,
@@ -23,9 +22,8 @@ async fn original_go_with_webtransport_retry() {
             .await
             .unwrap();
         local
-            .execute_register(RegisterRequest::new("rust.echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();

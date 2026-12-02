@@ -35,9 +35,9 @@ void main() {
     await exerciseRPCStreams(peer);
     final second = await peer.connection.openSession("realm");
     addTearDown(second.close);
-    expect((await peer.call("echo").arg("rtc").execute()).args, ["rtc"]);
+    expect((await peer.call("echo").arg("rtc").send()).args, ["rtc"]);
     await peer.close();
-    expect((await second.call("echo").arg(42).execute()).args, [42]);
+    expect((await second.call("echo").arg(42).send()).args, [42]);
     final channel = await peer.connection.openChannel("files");
     addTearDown(channel.close);
     final data = Uint8List.fromList(List.generate(150000, (i) => i % 256));
@@ -62,6 +62,6 @@ void main() {
     final remote = await peer.connection.acceptChannel();
     addTearDown(remote.close);
     expect(await remote.readMessage(), "server first".codeUnits);
-    expect((await signaling.call("echo").arg("signaling alive").execute()).args, ["signaling alive"]);
+    expect((await signaling.call("echo").arg("signaling alive").send()).args, ["signaling alive"]);
   }, skip: TransportPeer.binary == null ? "Set XCONN_TRANSPORT_PEER" : false);
 }

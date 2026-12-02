@@ -35,7 +35,7 @@ func run() error {
 		}
 		return xconn.NewResult("done")
 	}).
-		Execute()
+		Send()
 	if registration.Err != nil {
 		return registration.Err
 	}
@@ -48,7 +48,7 @@ func run() error {
 	}
 	defer call.Close()
 	// Two chunks fit in the result buffer; long producers should receive concurrently.
-	if err := call.Finish(ctx, []any{"last"}, nil); err != nil {
+	if err := call.End(ctx, []any{"last"}, nil); err != nil {
 		return err
 	}
 	for {

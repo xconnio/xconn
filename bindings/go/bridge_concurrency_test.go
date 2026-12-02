@@ -34,7 +34,7 @@ func TestBridgeCallerInitializationDoesNotBlockOtherCallers(t *testing.T) {
 			first, second := connect("source"), connect("source")
 			require.NoError(t, target.Register("app.echo", func(context.Context, *api.Invocation) *api.Result {
 				return api.NewResult("ok")
-			}).ExecuteContext(ctx).Err)
+			}).SendContext(ctx).Err)
 			started, release := make(chan struct{}), make(chan struct{})
 			bridge, err := source.Bridge(ctx, api.BridgeConfig{
 				Target: target, Routes: []api.BridgeRoute{{Procedure: "app.echo"}},
@@ -53,17 +53,17 @@ func TestBridgeCallerInitializationDoesNotBlockOtherCallers(t *testing.T) {
 			require.NoError(t, err)
 			defer bridge.Close()
 			if cached {
-				require.NoError(t, second.Call("app.echo").ExecuteContext(ctx).Err)
+				require.NoError(t, second.Call("app.echo").SendContext(ctx).Err)
 			}
 			finished := make(chan *api.Result, 1)
-			go func() { finished <- first.Call("app.echo").ExecuteContext(ctx) }()
+			go func() { finished <- first.Call("app.echo").SendContext(ctx) }()
 			select {
 			case <-started:
 			case <-ctx.Done():
 				t.Fatal("first caller never reached its factory")
 			}
 			independent, stop := context.WithTimeout(ctx, time.Second)
-			reply := second.Call("app.echo").ExecuteContext(independent)
+			reply := second.Call("app.echo").SendContext(independent)
 			stop()
 			close(release)
 			require.NoError(t, reply.Err, "a different caller must progress while the first factory is blocked")
