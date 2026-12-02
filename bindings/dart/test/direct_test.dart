@@ -16,6 +16,7 @@ Future<void> _waitFor(Session session, ConnectionPath path) async {
 }
 
 void main() {
+  final skip = TransportPeer.binary == null ? "Set XCONN_TRANSPORT_PEER" : false;
   test("routed sessions report their path without a direct manager", () async {
     final server = await TransportPeer.start();
     addTearDown(server.close);
@@ -25,7 +26,7 @@ void main() {
     expect((await session.call("app.path").send()).args, ["routed"]);
     await session.close();
     expect(await session.path(), ConnectionPath.closed);
-  });
+  }, skip: skip);
 
   test("calls move to the direct path once it is negotiated", () async {
     final server = await TransportPeer.start();
@@ -42,7 +43,7 @@ void main() {
     final progress = <Object?>[];
     final result = await session.callProgress("app.path", (result) => progress.add(result.args));
     expect(result.args, ["direct"]);
-  });
+  }, skip: skip);
 
   test("streams offered for a direct call stay on the direct path", () async {
     final server = await TransportPeer.start();
@@ -72,7 +73,7 @@ void main() {
     }
     expect(echoed.takeBytes(), data);
     await completion;
-  });
+  }, skip: skip);
 
   test("a direct manager that cannot start leaves the session routed", () async {
     final server = await TransportPeer.start();
@@ -94,7 +95,7 @@ void main() {
     expect(await session.directError(), isNotNull);
     expect(await session.path(), ConnectionPath.routed);
     expect((await session.call("app.path").send()).args, ["routed"]);
-  });
+  }, skip: skip);
 
   test("closing the session stops the direct manager", () async {
     final server = await TransportPeer.start();
@@ -106,5 +107,5 @@ void main() {
     await session.close();
     expect(await session.path(), ConnectionPath.closed);
     await expectLater(session.call("app.path").send(), throwsA(anything));
-  });
+  }, skip: skip);
 }
