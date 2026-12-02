@@ -92,6 +92,55 @@ async fn duplex_inputs_and_final_result_are_independent() {
 }
 
 #[tokio::test]
+async fn dropping_end_waiter_keeps_input_closed_and_results_available() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (router, callee, caller) = sessions().await;
+        let release = Arc::new(tokio::sync::Notify::new());
+        let callee_release = release.clone();
+        callee
+            .register("echo", move |inv| {
+                let release = callee_release.clone();
+                async move {
+                    if inv.details.get("progress") == Some(&Value::Bool(true)) {
+                        return RpcResult::no_result();
+                    }
+                    release.notified().await;
+                    RpcResult::new(inv.args, inv.kwargs)
+                }
+            })
+            .execute()
+            .await
+            .unwrap();
+        let call = caller
+            .call("echo")
+            .stream_with(StreamOptions {
+                progressive_input: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // The worker cannot run during this poll on the current-thread runtime.
+        let mut end = Box::pin(call.finish(vec![Value::Int(42)], HashMap::new()));
+        assert!(futures_util::poll!(&mut end).is_pending());
+        drop(end);
+
+        let error = call.send(vec![], HashMap::new()).await.unwrap_err();
+        assert_eq!(error.to_string(), "progressive input is disabled or already finished");
+        release.notify_one();
+        let result = call.receive().await.unwrap().unwrap();
+        assert!(!result.is_progress());
+        assert_eq!(result.arg_int(0).unwrap(), 42);
+        assert!(call.receive().await.unwrap().is_none());
+        callee.leave().await.unwrap();
+        caller.leave().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn stream_errors_overflow_and_deadlines_do_not_break_the_session() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (router, callee, caller) = sessions().await;

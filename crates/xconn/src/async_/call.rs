@@ -160,13 +160,12 @@ impl Call {
             })
             .await
             .map_err(|_| Error::new("call is finished"))?;
-        response.await.map_err(|_| Error::new("call is finished"))??;
-
+        // The worker owns the final input even if the acknowledgment waiter is dropped.
         if !more {
             self.inner.input_finished.store(true, Ordering::Release);
         }
 
-        Ok(())
+        response.await.map_err(|_| Error::new("call is finished"))?
     }
 
     /// Request killnowait cancellation and wake any receiver. Idempotent.
