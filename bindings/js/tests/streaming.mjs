@@ -22,7 +22,14 @@ export async function exerciseStreaming(api, uri) {
                 return inv.details.progress ? undefined : api.Result.create("done");
             })
             .send();
-        const call = await session.call("js.stream.duplex").arg("first").stream({ progressiveInput: true });
+        const request = session.call("js.stream.duplex").arg("first");
+        const call = await request.stream({ progressiveInput: true });
+        await rejects(() => request.stream(), "already started");
+        await rejects(() => request.send(), "already started");
+        await rejects(() => request, "already started");
+        const sentRequest = session.call("echo").arg("done");
+        await sentRequest.send();
+        await rejects(() => sentRequest.stream(), "already started");
         const first = await call.receive();
         check(first.progress && first.args[0] === "first", "initial input was lost");
         const receiving = call.receive();

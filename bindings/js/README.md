@@ -20,7 +20,7 @@ try {
         .register("com.example.echo", invocation => new Result(invocation.args, invocation.kwargs))
         .send();
 
-    const result = await session.call("com.example.echo").arg("hello").send();
+    const result = await session.call("com.example.echo").arg("hello");
     console.log(result.argString(0));
 
     const subscription = await session
@@ -38,7 +38,7 @@ try {
 ```
 
 `call`, `register`, `subscribe` and `publish` create inert request builders.
-`send()` sends the operation and returns a Promise. There are no parallel
+Await the request directly or call `send()` to get a Promise. There are no parallel
 `callRequest`/`registerRequest`/`subscribeRequest`/`publishRequest` entry points.
 This is a fresh fluent API, not a drop-in replacement for positional xconn-js
 session methods. Common connect/authentication helpers retain their names.

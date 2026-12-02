@@ -1,5 +1,27 @@
-//! Session-bound fluent requests with an explicit send method.
+//! Session-bound requests that can be awaited directly or sent explicitly.
+
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+
 crate::common::requests::session_request_builders!((async) (.await));
+
+macro_rules! awaitable_request {
+    ($builder:ident, $output:ty) => {
+        impl<'a> IntoFuture for $builder<'a> {
+            type Output = Result<$output, crate::Error>;
+            type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(self.send())
+            }
+        }
+    };
+}
+
+awaitable_request!(CallBuilder, crate::RpcResult);
+awaitable_request!(PublishBuilder, Option<crate::PublishResponse>);
+awaitable_request!(RegisterBuilder, crate::RegisterResponse);
+awaitable_request!(SubscribeBuilder, crate::SubscribeResponse);
 
 impl CallBuilder<'_> {
     /// Send a call, retrying `wamp.error.no_such_procedure` with capped backoff.

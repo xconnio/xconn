@@ -25,9 +25,9 @@ async fn async_requests_execute_rpc_and_pubsub() {
         // Building the registration has not installed it on the router.
         let missing = b.call("echo").send().await.unwrap();
         assert!(missing.error.is_some());
-        let registration = registration.option("invoke", "single").send().await.unwrap();
+        let registration = registration.option("invoke", "single").await.unwrap();
         assert!(registration.error.is_none());
-        let reply = b.call("echo").arg("hello").kwarg("enabled", true).send().await.unwrap();
+        let reply = b.call("echo").arg("hello").kwarg("enabled", true).await.unwrap();
         assert_eq!(reply.args.unwrap(), vec![Value::from("hello")]);
         assert_eq!(reply.kwargs.unwrap()["enabled"], Value::Bool(true));
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -39,13 +39,12 @@ async fn async_requests_execute_rpc_and_pubsub() {
                 }
             })
             .option("match", "exact")
-            .send()
             .await
             .unwrap();
         assert!(subscription.error.is_none());
         let publication = b.publish("events").arg(7).option("acknowledge", true);
         assert!(receiver.try_recv().is_err());
-        assert!(publication.send().await.unwrap().unwrap().error.is_none());
+        assert!(publication.await.unwrap().unwrap().error.is_none());
         assert_eq!(receiver.recv().await.unwrap().args, vec![Value::Int(7)]);
         a.unsubscribe(subscription.subscription_id).await.unwrap();
         a.unregister(registration.registration_id).await.unwrap();

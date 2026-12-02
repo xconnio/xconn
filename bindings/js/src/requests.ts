@@ -23,14 +23,50 @@ export interface RequestOperations {
     subscribe(topic: string, handler: EventHandler, options: Dictionary): Promise<Subscription>;
 }
 
-/** Configure an operation, then call send(). */
-abstract class Request<T> {
+/** Configure an operation, then await it or call send(). */
+abstract class Request<T> implements PromiseLike<T> {
     protected readonly requestOptions: Dictionary = {};
+    private completion?: Promise<T>;
+    private streaming = false;
 
     protected abstract run(): Promise<T>;
 
     send(): Promise<T> {
-        return this.run();
+        if (this.streaming) {
+            return Promise.reject(new Error("Request already started with stream()"));
+        }
+        if (this.completion) {
+            return this.completion;
+        }
+
+        let resolve!: (value: Promise<T>) => void;
+        let reject!: (reason: unknown) => void;
+        const completion = new Promise<T>((onfulfilled, onrejected) => {
+            resolve = onfulfilled;
+            reject = onrejected;
+        });
+        // A synchronous transport hook can call send() again during dispatch.
+        this.completion = completion;
+        try {
+            resolve(this.run());
+        } catch (error) {
+            reject(error);
+        }
+        return completion;
+    }
+
+    protected startStream(): void {
+        if (this.streaming || this.completion) {
+            throw new Error("Request already started");
+        }
+        this.streaming = true;
+    }
+
+    then<TResult1 = T, TResult2 = never>(
+        onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): Promise<TResult1 | TResult2> {
+        return this.send().then(onfulfilled, onrejected);
     }
 
     option(key: string, value: unknown): this {
@@ -99,6 +135,7 @@ export class CallRequest extends OutgoingRequest<Result> {
             throw new Error("streaming calls use receive() instead of callbacks");
         }
 
+        this.startStream();
         return this.operations.stream(
             this.procedure,
             this.arguments,

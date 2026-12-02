@@ -21,7 +21,7 @@ export class Discovery {
         if (control.timeout !== undefined) request.timeout(control.timeout);
         if (control.signal !== undefined) request.signal(control.signal);
         if (control.onProgress !== undefined) request.onProgress(control.onProgress);
-        const result = await request.send();
+        const result = await request;
         return result.arg(0);
     }
 
