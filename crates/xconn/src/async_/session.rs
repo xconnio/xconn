@@ -339,7 +339,7 @@ fn spawn_callback(future: impl Future<Output = ()> + Send + 'static) {
 }
 
 impl Session {
-    /// Build a call to send explicitly.
+    /// Build a call to await directly or send explicitly.
     pub fn call(&self, procedure: &str) -> super::requests::CallBuilder<'_> {
         super::requests::CallBuilder {
             session: self,

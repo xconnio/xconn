@@ -146,26 +146,31 @@ export async function exercise(api, variant, uri) {
                     return new Result(inv.args, inv.kwargs);
                 })
                 .invoke("single");
-            const fluentRegistration = await pendingRegistration.send();
+            const [fluentRegistration, sameRegistration] = await Promise.all([
+                pendingRegistration,
+                pendingRegistration.send(),
+            ]);
+            check(fluentRegistration === sameRegistration, "builder registered more than once");
             const request = caller.call(`${procedure}.fluent`).args("fluent").kwarg("enabled", true);
-            check(fluentCalls === 0, "builder sent a call before execute");
-            const fluentResult = await request.send();
+            check(fluentCalls === 0, "builder sent a call before it was awaited");
+            const [fluentResult, sameResult] = await Promise.all([request, request.send(), request]);
+            check(
+                fluentResult === sameResult && (await request) === fluentResult,
+                "builder returned different results",
+            );
             check(
                 fluentCalls === 1 && fluentResult.args[0] === "fluent" && fluentResult.kwargs.enabled === true,
                 "fluent call lost payload",
             );
             const fluentEvent = deferred();
-            const fluentSubscription = await callee
-                .subscribe(`${topic}.fluent`, fluentEvent.resolve)
-                .match("exact")
-                .send();
+            const fluentSubscription = await callee.subscribe(`${topic}.fluent`, fluentEvent.resolve).match("exact");
             const publication = caller.publish(`${topic}.fluent`).args("event").acknowledge();
-            await publication.send();
+            await publication;
             check((await fluentEvent.promise).args[0] === "event", "fluent publication lost event");
             await fluentSubscription.unsubscribe();
             await fluentRegistration.unregister();
             await rejects(
-                () => caller.call(`${procedure}.missing`).send(),
+                () => caller.call(`${procedure}.missing`),
                 (error) => error instanceof ApplicationError,
                 "fluent remote error",
             );

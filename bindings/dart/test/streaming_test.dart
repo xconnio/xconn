@@ -28,8 +28,15 @@ void main() {
           return inv.details["progress"] == true ? null : Result.create(["done"]);
         }).send();
         addTearDown(registration.unregister);
-        final call = await session.call("dart.stream.duplex").arg("first").stream(progressiveInput: true);
+        final request = session.call("dart.stream.duplex").arg("first");
+        final call = await request.stream(progressiveInput: true);
         addTearDown(call.close);
+        expect(request.stream, throwsStateError);
+        await expectLater(request.send(), throwsStateError);
+        await expectLater(request, throwsStateError);
+        final sent = session.call("echo").arg("done");
+        await sent.send();
+        expect(sent.stream, throwsStateError);
         final first = (await call.receive())!;
         expect(first.progress, isTrue);
         expect(first.args, ["first"]);

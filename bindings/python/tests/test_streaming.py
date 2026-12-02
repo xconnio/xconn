@@ -38,6 +38,32 @@ def test_blocking_stream_duplex_and_completion(serializer):
             session.call("sum").stream(buffer_size=0)
 
 
+def test_async_call_builder_runs_one_rpc():
+    async def scenario():
+        async with AsyncRouter("realm") as router, await router.connect() as session:
+            calls = 0
+
+            async def echo(inv):
+                nonlocal calls
+                calls += 1
+                return Result.create(*inv.args)
+
+            await session.register("stream.once", echo)
+            request = session.call("stream.once").arg("stream")
+            async with await request.stream() as call:
+                for run in (request.stream(), request.send(), request):
+                    with pytest.raises(RuntimeError, match="already started"):
+                        await run
+                assert (await call.receive()).args == ["stream"]
+            sent = session.call("stream.once").arg("send")
+            assert (await sent).args == ["send"]
+            with pytest.raises(RuntimeError, match="already started"):
+                await sent.stream()
+            assert calls == 2
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_async_stream_cancellation_errors_and_timeout():
     async def scenario():
         async with AsyncRouter("realm") as router, await router.connect() as session:

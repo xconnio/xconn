@@ -17,7 +17,19 @@ the [streaming API](streaming.md) for progressive input, results and cancellatio
 | Rust blocking | `session.call("echo").arg("hello").send()?` |
 | Rust async | `session.call("echo").arg("hello").send().await?` |
 
-Python async and Dart also support directly awaiting a builder.
+Async Rust, Python, JavaScript and Dart clients can also await any of the four
+builders directly. For example, use `session.call("echo").arg("hello").await?`
+in Rust or `await session.call("echo").arg("hello")` in Python, JavaScript and
+Dart. Both forms return the same response and use the same error and
+cancellation behavior.
+
+Rust builders are consumed when sent or awaited. JavaScript, async Python
+and Dart share one execution across calls to `send()` and direct awaits.
+Use a fresh call builder to open a stream if the original builder has already
+started an RPC. A builder used to open a stream cannot send another request.
+Create a fresh builder to retry or send again. In async Python, cancelling a
+waiter also cancels the shared execution. In Go and blocking Python, each
+explicit send starts a new execution.
 
 ## Payload accessor consistency
 

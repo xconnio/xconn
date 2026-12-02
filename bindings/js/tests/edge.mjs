@@ -111,6 +111,24 @@ export async function exerciseEdges(api, uri) {
     {
         const base = new MemoryBase();
         const session = new Session(base, { closeTimeout: 10 });
+        const publication = session.publish("custom.peer");
+        let reentrantSend;
+        let publications = 0;
+        base.responder = (wire) => {
+            if (wire[0] === 16 && ++publications === 1) reentrantSend = publication.send();
+        };
+        try {
+            const sent = publication.send();
+            check(sent === reentrantSend, "reentrant send did not share the original promise");
+            await sent;
+            check(publications === 1, "reentrant send published twice");
+        } finally {
+            await session.close();
+        }
+    }
+    {
+        const base = new MemoryBase();
+        const session = new Session(base, { closeTimeout: 10 });
         base.responder = (wire) => {
             if (wire[0] === 48) {
                 base.push([50, wire[1], { progress: true }, [1]]);

@@ -6,10 +6,23 @@ part of "session.dart";
 /// A request is one operation, even when its Future has multiple listeners.
 abstract class _Request<T> implements Future<T> {
   Future<T>? _completion;
+  bool _streaming = false;
 
   Future<T> _run();
 
-  Future<T> send() => _completion ??= Future<T>.sync(_run);
+  Future<T> send() {
+    if (_streaming) {
+      return Future<T>.error(StateError("Request already started with stream()"));
+    }
+    return _completion ??= Future<T>.sync(_run);
+  }
+
+  void _startStream() {
+    if (_streaming || _completion != null) {
+      throw StateError("Request already started");
+    }
+    _streaming = true;
+  }
 
   @override
   Stream<T> asStream() => send().asStream();
@@ -103,6 +116,7 @@ class CallRequest extends _Request<Result> {
       throw StateError("streaming calls use write/end/receive instead of callbacks");
     }
 
+    _startStream();
     return sess._openStream(
       this,
       progressiveInput: progressiveInput,

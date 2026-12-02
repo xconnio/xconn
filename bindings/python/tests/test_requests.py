@@ -25,6 +25,8 @@ def test_blocking_fluent_requests_route_and_await_does_not_execute_them():
         result = request.send()
         assert result.arg_str_or(0, "") == "hello"
         assert result.kwarg_bool_or("enabled", False)
+        request.send()
+        assert len(invoked) == 2
         events = queue.Queue()
         subscription = session.subscribe("fluent.events", events.put).match("exact").send()
         session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True).send()
@@ -69,7 +71,9 @@ def test_async_fluent_progress_callbacks_and_input_failure():
                 await inv.send_progress("step")
                 return Result.create(*(inv.args or []), **(inv.kwargs or {}))
 
-            registration = await session.register("fluent.echo", echo)
+            register = session.register("fluent.echo", echo)
+            registration, same_registration = await asyncio.gather(register, register.send())
+            assert registration is same_registration
             updates = []
 
             class Receiver:
@@ -77,12 +81,18 @@ def test_async_fluent_progress_callbacks_and_input_failure():
                     await asyncio.sleep(0)
                     updates.extend(result.args)
 
-            result = await session.call("fluent.echo").arg("done").on_progress(Receiver())
+            call = session.call("fluent.echo").arg("done").on_progress(Receiver())
+            result, same_result = await asyncio.gather(call, asyncio.create_task(call.send()))
+            assert result is same_result
+            assert await call.send() is result
             assert result.args == ["done"]
             assert updates == ["step"]
             event = asyncio.get_running_loop().create_future()
-            subscription = await session.subscribe("fluent.events", event.set_result)
-            await session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True)
+            subscribe = session.subscribe("fluent.events", event.set_result)
+            subscription, same_subscription = await asyncio.gather(subscribe, subscribe.send())
+            assert subscription is same_subscription
+            publish = session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True)
+            await asyncio.gather(publish, publish.send())
             assert (await asyncio.wait_for(event, 3)).args == [42]
             await subscription.unsubscribe()
             await registration.unregister()
@@ -137,12 +147,16 @@ def test_async_progress_input_task_is_finished_when_call_is_cancelled():
                 finally:
                     stopped.set()
 
-            task = asyncio.create_task(session.call("fluent.cancel").on_input(produce).send())
+            call = session.call("fluent.cancel").on_input(produce)
+            task = asyncio.create_task(call.send())
+            other_waiter = asyncio.ensure_future(call)
             try:
                 await asyncio.wait_for(producing.wait(), 3)
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
+                with pytest.raises(asyncio.CancelledError):
+                    await other_waiter
                 assert stopped.is_set()
             finally:
                 release.set()

@@ -1,24 +1,50 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Callable
 from typing import Any
 
 
-def _await_request(request, method):
-    if request._session is None:
-        raise RuntimeError("Request is not attached to a session")
+class _Request:
+    _execute_method: str
 
-    if not inspect.iscoroutinefunction(getattr(request._session, method)):
-        raise TypeError("Use send() for a blocking session; await requires AsyncSession")
+    def __init__(self, session):
+        self._session = session
+        self._completion: asyncio.Task | None = None
+        self._streaming = False
 
-    return request.send().__await__()
+    def _executor(self):
+        if self._session is None:
+            raise RuntimeError(f"{type(self).__name__} is not attached to a session")
+        return getattr(self._session, self._execute_method)
+
+    async def _complete(self, execute):
+        if self._streaming:
+            raise RuntimeError("Request already started with stream()")
+        if self._completion is None:
+            self._completion = asyncio.create_task(execute(self))
+        return await self._completion
+
+    def send(self):
+        execute = self._executor()
+        if inspect.iscoroutinefunction(execute):
+            return self._complete(execute)
+        return execute(self)
+
+    def __await__(self):
+        execute = self._executor()
+        if not inspect.iscoroutinefunction(execute):
+            raise TypeError("Use send() for a blocking session; await requires AsyncSession")
+        return self._complete(execute).__await__()
 
 
-class CallRequest:
+class CallRequest(_Request):
+    _execute_method = "_execute_call"
+
     def __init__(self, procedure: str, session=None):
         self.procedure = procedure
-        self._session = session
+        super().__init__(session)
         self._args: list[Any] | None = None
         self._kwargs: dict[str, Any] | None = None
         self._options: dict[str, Any] = {}
@@ -91,7 +117,7 @@ class CallRequest:
 
     def stream(self, *, progressive_input=False, progressive_results=True, buffer_size=32, timeout=None):
         """Open an RPC with independently configurable progressive input and results."""
-        from .call import Call, open_async
+        from .call import Call
 
         if self._session is None:
             raise RuntimeError("CallRequest is not attached to a session")
@@ -120,25 +146,26 @@ class CallRequest:
         )
 
         if inspect.iscoroutinefunction(self._session._request):
-            return open_async(self._session, fields)
+            return self._open_stream(fields)
 
         return Call(self._session._request("stream_open", **fields)["handle"])
 
-    def send(self):
-        if self._session is None:
-            raise RuntimeError("CallRequest is not attached to a session")
+    async def _open_stream(self, fields):
+        from .call import open_async
 
-        return self._session._execute_call(self)
+        if self._streaming or self._completion is not None:
+            raise RuntimeError("Request already started")
+        self._streaming = True
+        return await open_async(self._session, fields)
 
-    def __await__(self):
-        return _await_request(self, "_execute_call")
 
+class RegisterRequest(_Request):
+    _execute_method = "_execute_register"
 
-class RegisterRequest:
     def __init__(self, procedure: str, handler: Callable, session=None):
         self.procedure = procedure
         self.handler = handler
-        self._session = session
+        super().__init__(session)
         self._options: dict[str, Any] = {}
 
     @property
@@ -159,20 +186,13 @@ class RegisterRequest:
     def invoke(self, val: str) -> RegisterRequest:
         return self.option("invoke", val)
 
-    def send(self):
-        if self._session is None:
-            raise RuntimeError("RegisterRequest is not attached to a session")
 
-        return self._session._execute_register(self)
+class PublishRequest(_Request):
+    _execute_method = "_execute_publish"
 
-    def __await__(self):
-        return _await_request(self, "_execute_register")
-
-
-class PublishRequest:
     def __init__(self, topic: str, session=None):
         self.topic = topic
-        self._session = session
+        super().__init__(session)
         self._args: list[Any] | None = None
         self._kwargs: dict[str, Any] | None = None
         self._options: dict[str, Any] = {}
@@ -225,21 +245,14 @@ class PublishRequest:
         self._options.update(options)
         return self
 
-    def send(self):
-        if self._session is None:
-            raise RuntimeError("PublishRequest is not attached to a session")
 
-        return self._session._execute_publish(self)
+class SubscribeRequest(_Request):
+    _execute_method = "_execute_subscribe"
 
-    def __await__(self):
-        return _await_request(self, "_execute_publish")
-
-
-class SubscribeRequest:
     def __init__(self, topic: str, handler: Callable, session=None):
         self.topic = topic
         self.handler = handler
-        self._session = session
+        super().__init__(session)
         self._options: dict[str, Any] = {}
 
     @property
@@ -256,12 +269,3 @@ class SubscribeRequest:
 
     def match(self, val: str) -> SubscribeRequest:
         return self.option("match", val)
-
-    def send(self):
-        if self._session is None:
-            raise RuntimeError("SubscribeRequest is not attached to a session")
-
-        return self._session._execute_subscribe(self)
-
-    def __await__(self):
-        return _await_request(self, "_execute_subscribe")
