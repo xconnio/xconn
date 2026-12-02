@@ -22,7 +22,7 @@ if err != nil {
 result := session.Call("app.upload").
     Arg("report.pdf").
     Arg(xconn.ReadStream(file)).
-    ExecuteContext(ctx)
+    SendContext(ctx)
 return result.Err
 ```
 
@@ -46,7 +46,7 @@ session.Register("app.upload", func(ctx context.Context, inv *xconn.Invocation) 
         return xconn.NewResultError("app.upload_failed", err.Error())
     }
     return xconn.NewResult()
-}).ExecuteContext(ctx)
+}).SendContext(ctx)
 ```
 
 ## Download
@@ -56,7 +56,7 @@ file under its application policy. It transfers ownership of that file to XConn;
 it must not defer closing it inside the handler.
 
 ```go
-result := session.Call("app.download").Arg("report.pdf").ExecuteContext(ctx)
+result := session.Call("app.download").Arg("report.pdf").SendContext(ctx)
 if result.Err != nil {
     return result.Err
 }
@@ -176,7 +176,7 @@ implement this RPC stream carrier.
   its stream capability. Secondary sessions retain ordinary WAMP support and reject
   stream offers explicitly.
 - Only top-level positional arguments/results are supported, through Go's
-  `Execute`/`ExecuteContext` API. Keyword and nested streams, byte streams combined
+  `Send`/`SendContext` API. Keyword and nested streams, byte streams combined
   with progressive RPC, and automatic direct-peer selection are subsequent work.
 - Plain WebSocket/RawSocket sessions have no byte-stream carrier in this slice.
   Yamux provides a stream-capable Unix/TCP alternative. Other language bindings
@@ -191,7 +191,7 @@ implement this RPC stream carrier.
 A received result exposes the stream at its positional argument index:
 
 ```typescript
-const result = await session.call("app.download").arg("report.pdf").execute();
+const result = await session.call("app.download").arg("report.pdf").send();
 const stream = await result.argStream(1);
 try {
     for (;;) {

@@ -16,11 +16,11 @@ type RegisterRequest struct {
 	options   map[string]any
 }
 
-func (r *RegisterRequest) Execute() RegisterResponse {
-	return r.ExecuteContext(context.Background())
+func (r *RegisterRequest) Send() RegisterResponse {
+	return r.SendContext(context.Background())
 }
 
-func (r *RegisterRequest) ExecuteContext(ctx context.Context) RegisterResponse {
+func (r *RegisterRequest) SendContext(ctx context.Context) RegisterResponse {
 	return r.session.register(ctx, r.procedure, r.handler, r.options)
 }
 
@@ -72,11 +72,11 @@ type CallRequest struct {
 	progressSender   ProgressSender
 }
 
-func (c *CallRequest) Execute() *Result {
-	return c.ExecuteContext(context.Background())
+func (c *CallRequest) Send() *Result {
+	return c.SendContext(context.Background())
 }
 
-func (c *CallRequest) ExecuteContext(ctx context.Context) *Result {
+func (c *CallRequest) SendContext(ctx context.Context) *Result {
 	session, err := c.selectSession(ctx)
 	if err != nil {
 		for _, arg := range c.args {
@@ -157,11 +157,11 @@ type SubscribeRequest struct {
 	options map[string]any
 }
 
-func (r *SubscribeRequest) Execute() SubscribeResponse {
-	return r.ExecuteContext(context.Background())
+func (r *SubscribeRequest) Send() SubscribeResponse {
+	return r.SendContext(context.Background())
 }
 
-func (r *SubscribeRequest) ExecuteContext(ctx context.Context) SubscribeResponse {
+func (r *SubscribeRequest) SendContext(ctx context.Context) SubscribeResponse {
 	return r.session.subscribe(ctx, r.topic, r.handler, r.options)
 }
 
@@ -201,11 +201,11 @@ type PublishRequest struct {
 	options map[string]any
 }
 
-func (p *PublishRequest) Execute() PublishResponse {
-	return p.ExecuteContext(context.Background())
+func (p *PublishRequest) Send() PublishResponse {
+	return p.SendContext(context.Background())
 }
 
-func (p *PublishRequest) ExecuteContext(ctx context.Context) PublishResponse {
+func (p *PublishRequest) SendContext(ctx context.Context) PublishResponse {
 	return p.session.publish(ctx, p.topic, p.args, p.kwargs, p.options)
 }
 

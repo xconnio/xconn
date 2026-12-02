@@ -20,7 +20,7 @@ async fn received_result_can_be_returned_from_a_handler() {
             .unwrap();
         callee
             .register("inner", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-            .execute()
+            .send()
             .await
             .unwrap();
         let upstream = callee.clone();
@@ -32,29 +32,29 @@ async fn received_result_can_be_returned_from_a_handler() {
                         .call("inner")
                         .args(inv.args)
                         .kwargs(inv.kwargs)
-                        .execute()
+                        .send()
                         .await
                         .unwrap()
                 }
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         let result: RpcResult = caller
             .call("outer")
             .arg("hello")
             .kwarg("enabled", true)
-            .execute()
+            .send()
             .await
             .unwrap();
         assert_eq!(result.arg_str(0).unwrap(), "hello");
         assert!(result.kwarg_bool("enabled").unwrap());
         callee
             .register("failed", |_| async { RpcResult::error("example.failure") })
-            .execute()
+            .send()
             .await
             .unwrap();
-        let error = caller.call("failed").execute().await.unwrap().error.unwrap();
+        let error = caller.call("failed").send().await.unwrap().error.unwrap();
         assert_eq!(error.uri, "example.failure");
         callee.leave().await.unwrap();
         caller.leave().await.unwrap();

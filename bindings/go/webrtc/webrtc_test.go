@@ -61,7 +61,7 @@ func newFixture(t *testing.T, policy auth.ServerAuthenticator) *fixture {
 	t.Cleanup(func() { require.NoError(t, provider.Close()) })
 	require.NoError(t, callee.Register("echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 		return &xconn.Result{Args: inv.Args(), Kwargs: inv.Kwargs()}
-	}).Execute().Err)
+	}).Send().Err)
 	return &fixture{router: router, provider: provider, callee: callee, signaling: signaling, ctx: ctx}
 }
 
@@ -88,7 +88,7 @@ func TestWAMPSessionsAndRawChannels(t *testing.T) {
 		t.Run(spec.SubProtocol(), func(t *testing.T) {
 			f := newFixture(t, nil)
 			session := connect(t, f, f.config(spec))
-			result := session.Call("echo").Arg("hello").Kwarg("enabled", true).ExecuteContext(f.ctx)
+			result := session.Call("echo").Arg("hello").Kwarg("enabled", true).SendContext(f.ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, "hello", result.ArgStringOr(0, ""))
 			another, err := session.OpenSessionContext(f.ctx, "realm", &rtc.OpenSessionConfig{
@@ -97,9 +97,9 @@ func TestWAMPSessionsAndRawChannels(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = another.Close() })
 			publication := make(chan *xconn.Event, 1)
-			subscription := another.Subscribe("events", func(event *xconn.Event) { publication <- event }).Execute()
+			subscription := another.Subscribe("events", func(event *xconn.Event) { publication <- event }).Send()
 			require.NoError(t, subscription.Err)
-			require.NoError(t, session.Publish("events").Arg("event").Option("acknowledge", true).Execute().Err)
+			require.NoError(t, session.Publish("events").Arg("event").Option("acknowledge", true).Send().Err)
 			select {
 			case event := <-publication:
 				require.Equal(t, "event", event.ArgStringOr(0, ""))
@@ -173,7 +173,7 @@ func TestWAMPSessionsAndRawChannels(t *testing.T) {
 			require.Equal(t, "provider opened", string(data))
 
 			require.NoError(t, session.Close())
-			require.NoError(t, another.Call("echo").Arg("sibling alive").ExecuteContext(f.ctx).Err)
+			require.NoError(t, another.Call("echo").Arg("sibling alive").SendContext(f.ctx).Err)
 			require.NoError(t, incoming.Send([]byte("raw alive")))
 			data, err = outgoing.ReadPacketContext(f.ctx)
 			require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestAuthenticationAndProgressiveResults(t *testing.T) {
 			return xconn.NewResultError("wamp.error.runtime_error", err.Error())
 		}
 		return xconn.NewResult("done")
-	}).Execute()
+	}).Send()
 	require.NoError(t, registration.Err)
 	crypto, err := auth.NewCryptoSignAuthenticator(
 		"alice", "1111111111111111111111111111111111111111111111111111111111111111", nil,
@@ -230,7 +230,7 @@ func TestAuthenticationAndProgressiveResults(t *testing.T) {
 			updates := make(chan string, 1)
 			result := session.Call("progress").ProgressReceiver(func(result *xconn.Result) {
 				updates <- result.ArgStringOr(0, "")
-			}).Execute()
+			}).Send()
 			require.NoError(t, result.Err)
 			require.Equal(t, "done", result.ArgStringOr(0, ""))
 			require.Equal(t, "working", <-updates)
@@ -302,7 +302,7 @@ func TestConnectionTimeoutCancellationAndRetry(t *testing.T) {
 		case <-ctx.Done():
 		}
 		return xconn.NewResult("released")
-	}).Execute()
+	}).Send()
 	require.NoError(t, registration.Err)
 	config := f.config(nil)
 	config.ProcedureWebRTCOffer = "hang"
@@ -324,10 +324,10 @@ func TestConnectionTimeoutCancellationAndRetry(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-failed, context.Canceled)
 	session := connect(t, f, f.config(nil))
-	require.NoError(t, session.Call("echo").Arg("retried").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").Arg("retried").SendContext(f.ctx).Err)
 	_, err = session.OpenSessionContext(f.ctx, "missing", nil)
 	require.Error(t, err)
-	require.NoError(t, session.Call("echo").Arg("still connected").ExecuteContext(f.ctx).Err)
+	require.NoError(t, session.Call("echo").Arg("still connected").SendContext(f.ctx).Err)
 
 	acceptContext, stop := context.WithTimeout(f.ctx, 10*time.Millisecond)
 	_, err = f.provider.AcceptChannel(acceptContext)
@@ -371,7 +371,7 @@ func TestCustomSerializerCallbacksRemainAvailableAfterWebRTCJoin(t *testing.T) {
 	serializer := &countedSerializer{Serializer: &serializers.JSONSerializer{}}
 	spec := xconn.NewSerializerSpec(xconn.JSONWebsocketProtocol, serializer, xconn.JSONSerializerID)
 	session := connect(t, f, f.config(spec))
-	result := session.Call("echo").Arg("custom codec").ExecuteContext(f.ctx)
+	result := session.Call("echo").Arg("custom codec").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "custom codec", result.ArgStringOr(0, ""))
 	require.Positive(t, serializer.encoded.Load())

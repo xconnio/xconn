@@ -19,12 +19,12 @@ async def test_rpc():
         assert inv.args == args
         assert inv.kwargs is None
 
-    args_registration = await client1.register("io.xconn.rpc.args", inv_handler_with_args).execute()
-    await client2.call("io.xconn.rpc.args").args(*(args or [])).execute()
+    args_registration = await client1.register("io.xconn.rpc.args", inv_handler_with_args).send()
+    await client2.call("io.xconn.rpc.args").args(*(args or [])).send()
     await args_registration.unregister()
 
     with pytest.raises(ApplicationError, match="wamp.error.no_such_procedure"):
-        await client2.call("io.xconn.rpc.args").args(*(args or [])).execute()
+        await client2.call("io.xconn.rpc.args").args(*(args or [])).send()
 
     kwargs = {"foo": "bar", "baz": {"k": "v"}}
 
@@ -32,8 +32,8 @@ async def test_rpc():
         assert inv.args == []
         assert inv.kwargs == kwargs
 
-    registration = await client1.register("io.xconn.rpc.kwargs", inv_handler_with_kwargs).execute()
-    await client2.call("io.xconn.rpc.kwargs").kwargs(**kwargs or {}).execute()
+    registration = await client1.register("io.xconn.rpc.kwargs", inv_handler_with_kwargs).send()
+    await client2.call("io.xconn.rpc.kwargs").kwargs(**kwargs or {}).send()
 
     await registration.unregister()
 
@@ -55,17 +55,13 @@ async def test_rpc_with_various_data(serializer: serializers.Serializer):
         calculated_checksum = hashlib.sha256(payload).digest()
         assert calculated_checksum == checksum, f"Checksum mismatch! got {calculated_checksum}, expected {checksum}"
 
-    await client1.register("io.xconn.rpc.inv_handler", inv_handler).execute()
+    await client1.register("io.xconn.rpc.inv_handler", inv_handler).send()
 
     async def send_payload(size_bytes: int):
         payload = os.urandom(size_bytes)
         checksum = hashlib.sha256(payload).digest()
 
-        await (
-            client2.call("io.xconn.rpc.inv_handler")
-            .kwargs(**{"payload": payload, "checksum": checksum} or {})
-            .execute()
-        )
+        await client2.call("io.xconn.rpc.inv_handler").kwargs(**{"payload": payload, "checksum": checksum} or {}).send()
 
     # test call with different payload sizes
     sizes = [1024 * n for n in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1023]]

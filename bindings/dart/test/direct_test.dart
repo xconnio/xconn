@@ -22,7 +22,7 @@ void main() {
     final session = await Client().connect(server.addresses["ws"] as String, "edge");
     expect(await session.path(), ConnectionPath.routed);
     expect(await session.directError(), isNull);
-    expect((await session.call("app.path").execute()).args, ["routed"]);
+    expect((await session.call("app.path").send()).args, ["routed"]);
     await session.close();
     expect(await session.path(), ConnectionPath.closed);
   });
@@ -37,7 +37,7 @@ void main() {
 
     await _waitFor(session, ConnectionPath.direct);
     expect(await session.directError(), isNull);
-    expect((await session.call("app.path").execute()).args, ["direct"]);
+    expect((await session.call("app.path").send()).args, ["direct"]);
 
     final progress = <Object?>[];
     final result = await session.callProgress("app.path", (result) => progress.add(result.args));
@@ -53,12 +53,12 @@ void main() {
     addTearDown(session.close);
     await _waitFor(session, ConnectionPath.direct);
 
-    if ((await session.call("app.streams").execute()).args.first != true) {
+    if ((await session.call("app.streams").send()).args.first != true) {
       markTestSkipped("transport_peer was built without rpc-streams");
       return;
     }
     final offered = await session.offerStream(procedure: "rpc.upload");
-    final completion = session.call("rpc.upload").arg(null).arg(offered.reference).execute();
+    final completion = session.call("rpc.upload").arg(null).arg(offered.reference).send();
     final data = Uint8List.fromList(List.generate(70000, (i) => i % 251));
     await offered.stream.writeAll(data);
     await offered.stream.writeEof();
@@ -93,7 +93,7 @@ void main() {
     }
     expect(await session.directError(), isNotNull);
     expect(await session.path(), ConnectionPath.routed);
-    expect((await session.call("app.path").execute()).args, ["routed"]);
+    expect((await session.call("app.path").send()).args, ["routed"]);
   });
 
   test("closing the session stops the direct manager", () async {
@@ -105,6 +105,6 @@ void main() {
     await _waitFor(session, ConnectionPath.direct);
     await session.close();
     expect(await session.path(), ConnectionPath.closed);
-    await expectLater(session.call("app.path").execute(), throwsA(anything));
+    await expectLater(session.call("app.path").send(), throwsA(anything));
   });
 }

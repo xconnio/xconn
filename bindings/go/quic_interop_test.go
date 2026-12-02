@@ -40,7 +40,7 @@ func TestQUICOriginalGoInterop(t *testing.T) {
 		for _, codec := range []string{"json", "cbor", "msgpack"} {
 			session, err := connection.OpenSession(ctx, "realm", &xconn.Client{Serializer: codec})
 			require.NoError(t, err)
-			result := session.Call("echo").Arg(codec).ExecuteContext(ctx)
+			result := session.Call("echo").Arg(codec).SendContext(ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, codec, result.ArgStringOr(0, ""))
 			stream, err := connection.OpenStream(ctx)
@@ -67,7 +67,7 @@ func TestQUICOriginalGoInterop(t *testing.T) {
 		defer callee.Close()
 		require.NoError(t, callee.Register("rust.echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(inv.Args()...)
-		}).ExecuteContext(ctx).Err)
+		}).SendContext(ctx).Err)
 		listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
 		require.NoError(t, err)
 		defer listener.Close()

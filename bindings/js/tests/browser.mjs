@@ -124,7 +124,7 @@ export async function exercise(api, variant, uri) {
                     "invalid session ID",
                 );
                 check(session.details.realm === "realm", "realm changed");
-                const result = await session.call("echo").args("public API").execute();
+                const result = await session.call("echo").args("public API").send();
                 check(result instanceof Result && result.args[0] === "public API", "authenticated RPC failed");
                 authenticatedRpcRoundTrips++;
             } finally {
@@ -146,10 +146,10 @@ export async function exercise(api, variant, uri) {
                     return new Result(inv.args, inv.kwargs);
                 })
                 .invoke("single");
-            const fluentRegistration = await pendingRegistration.execute();
+            const fluentRegistration = await pendingRegistration.send();
             const request = caller.call(`${procedure}.fluent`).args("fluent").kwarg("enabled", true);
             check(fluentCalls === 0, "builder sent a call before execute");
-            const fluentResult = await request.execute();
+            const fluentResult = await request.send();
             check(
                 fluentCalls === 1 && fluentResult.args[0] === "fluent" && fluentResult.kwargs.enabled === true,
                 "fluent call lost payload",
@@ -158,27 +158,27 @@ export async function exercise(api, variant, uri) {
             const fluentSubscription = await callee
                 .subscribe(`${topic}.fluent`, fluentEvent.resolve)
                 .match("exact")
-                .execute();
+                .send();
             const publication = caller.publish(`${topic}.fluent`).args("event").acknowledge();
-            await publication.execute();
+            await publication.send();
             check((await fluentEvent.promise).args[0] === "event", "fluent publication lost event");
             await fluentSubscription.unsubscribe();
             await fluentRegistration.unregister();
             await rejects(
-                () => caller.call(`${procedure}.missing`).execute(),
+                () => caller.call(`${procedure}.missing`).send(),
                 (error) => error instanceof ApplicationError,
                 "fluent remote error",
             );
             // Reentrant handlers must not block reception of their nested call result.
             const registration = await callee
                 .register(procedure, async (inv) => {
-                    await callee.call("echo").args("nested").execute();
+                    await callee.call("echo").args("nested").send();
                     return new Result(inv.args, inv.kwargs);
                 })
-                .execute();
+                .send();
             const results = await Promise.all(
                 Array.from({ length: 12 }, (_, index) =>
-                    caller.call(procedure).args(index).kwargs({ enabled: true }).execute(),
+                    caller.call(procedure).args(index).kwargs({ enabled: true }).send(),
                 ),
             );
             check(
@@ -186,7 +186,7 @@ export async function exercise(api, variant, uri) {
                 "concurrent calls changed",
             );
             await rejects(
-                () => callee.register(procedure, () => new Result()).execute(),
+                () => callee.register(procedure, () => new Result()).send(),
                 (error) => error instanceof ApplicationError,
                 "duplicate registration",
             );
@@ -198,19 +198,19 @@ export async function exercise(api, variant, uri) {
                     firstCount++;
                     first.resolve(event);
                 })
-                .execute();
-            const b = await callee.subscribe(topic, (event) => second.resolve(event)).execute();
+                .send();
+            const b = await callee.subscribe(topic, (event) => second.resolve(event)).send();
             check(a.subscriptionID === b.subscriptionID, "router should share subscription IDs");
-            await caller.publish(topic).args("event").kwargs({}).options({ acknowledge: true }).execute();
+            await caller.publish(topic).args("event").kwargs({}).options({ acknowledge: true }).send();
             check(
                 (await first.promise).args[0] === "event" && (await second.promise).args[0] === "event",
                 "event lost",
             );
             await a.unsubscribe();
             const remaining = deferred();
-            const c = await callee.subscribe(topic, (event) => remaining.resolve(event)).execute();
+            const c = await callee.subscribe(topic, (event) => remaining.resolve(event)).send();
             check(
-                (await caller.publish(topic).args("remaining").execute()) === null,
+                (await caller.publish(topic).args("remaining").send()) === null,
                 "unacknowledged publish return changed",
             );
             check(
@@ -223,9 +223,9 @@ export async function exercise(api, variant, uri) {
                 .register(`${procedure}.error`, () => {
                     throw new ApplicationError("com.example.failure", { args: ["reason"], kwargs: { code: 7 } });
                 })
-                .execute();
+                .send();
             await rejects(
-                () => caller.call(`${procedure}.error`).execute(),
+                () => caller.call(`${procedure}.error`).send(),
                 (error) =>
                     error instanceof ApplicationError &&
                     error.message === "com.example.failure" &&
@@ -240,10 +240,10 @@ export async function exercise(api, variant, uri) {
                     await inv.sendProgress([2]);
                     return Result.create("done");
                 })
-                .execute();
+                .send();
             const updates = [];
             const result = await caller.callProgress(`${procedure}.progress`, async (value) => {
-                await caller.call("echo").args("progress callback").execute();
+                await caller.call("echo").args("progress callback").send();
                 updates.push(value.args[0]);
             });
             check(result.args[0] === "done" && updates.join() === "1,2", "progressive results lost or reordered");
@@ -269,9 +269,9 @@ export async function exercise(api, variant, uri) {
                     cancelled.resolve();
                     return new Result();
                 })
-                .execute();
+                .send();
             const controller = new AbortController();
-            const pending = caller.call(`${procedure}.wait`).signal(controller.signal).execute();
+            const pending = caller.call(`${procedure}.wait`).signal(controller.signal).send();
             const cancelledCall = rejects(
                 () => pending,
                 (error) => error.name === "AbortError",
@@ -284,14 +284,11 @@ export async function exercise(api, variant, uri) {
             await blocked.unregister();
             await registration.unregister();
             await rejects(
-                () => caller.call(procedure).execute(),
+                () => caller.call(procedure).send(),
                 (error) => error instanceof ApplicationError && error.message === "wamp.error.no_such_procedure",
                 "unregistered call",
             );
-            check(
-                (await caller.call("echo").args("healthy").execute()).args[0] === "healthy",
-                "session became unusable",
-            );
+            check((await caller.call("echo").args("healthy").send()).args[0] === "healthy", "session became unusable");
             let disconnected = 0;
             caller.onDisconnect(async () => {
                 disconnected++;

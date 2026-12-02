@@ -4,7 +4,6 @@ use xconn::{
     sync::{
         client::Client,
         router::{RealmConfig, Router},
-        types::RegisterRequest,
     },
     *,
 };
@@ -23,11 +22,12 @@ fn blocking_api_uses_shared_runtime() {
         .unwrap();
     let b = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
     let registration = a
-        .execute_register(RegisterRequest::new("echo", |inv| RpcResult::new(inv.args, inv.kwargs)))
+        .register("echo", |inv| RpcResult::new(inv.args, inv.kwargs))
+        .send()
         .unwrap();
     assert!(registration.error.is_none());
     assert_eq!(
-        b.execute_call(CallRequest::new("echo").arg(42)).unwrap().args.unwrap(),
+        b.call("echo").arg(42).send().unwrap().args.unwrap(),
         vec![Value::Int(42)]
     );
     assert!(a.unregister(registration.registration_id).unwrap().is_none());

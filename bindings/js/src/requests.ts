@@ -1,15 +1,35 @@
 import type { Call, StreamOptions } from "./call.js";
-import type { Session } from "./session.js";
 import type { Dictionary } from "./message.js";
 import type { CallControl, EventHandler, InvocationHandler, Registration, Result, Subscription } from "./types.js";
 
-/** Configuration is local; only execute() sends an operation. */
+export interface RequestOperations {
+    call(
+        procedure: string,
+        args: unknown[],
+        kwargs: Dictionary,
+        options: Dictionary,
+        control: CallControl,
+    ): Promise<Result>;
+    stream(
+        procedure: string,
+        args: unknown[],
+        kwargs: Dictionary,
+        options: Dictionary,
+        control: CallControl,
+        stream: StreamOptions,
+    ): Promise<Call>;
+    publish(topic: string, args: unknown[], kwargs: Dictionary, options: Dictionary): Promise<void | null>;
+    register(procedure: string, handler: InvocationHandler, options: Dictionary): Promise<Registration>;
+    subscribe(topic: string, handler: EventHandler, options: Dictionary): Promise<Subscription>;
+}
+
+/** Configure an operation, then call send(). */
 abstract class Request<T> {
     protected readonly requestOptions: Dictionary = {};
 
     protected abstract run(): Promise<T>;
 
-    execute(): Promise<T> {
+    send(): Promise<T> {
         return this.run();
     }
 
@@ -53,7 +73,7 @@ export class CallRequest extends OutgoingRequest<Result> {
     private readonly control: CallControl = {};
 
     constructor(
-        private readonly session: Session,
+        private readonly operations: Pick<RequestOperations, "call" | "stream">,
         private readonly procedure: string,
     ) {
         super();
@@ -79,7 +99,7 @@ export class CallRequest extends OutgoingRequest<Result> {
             throw new Error("streaming calls use receive() instead of callbacks");
         }
 
-        return this.session.openStream(
+        return this.operations.stream(
             this.procedure,
             this.arguments,
             this.keywordArguments,
@@ -90,7 +110,7 @@ export class CallRequest extends OutgoingRequest<Result> {
     }
 
     protected run(): Promise<Result> {
-        return this.session.executeCall(
+        return this.operations.call(
             this.procedure,
             this.arguments,
             this.keywordArguments,
@@ -102,7 +122,7 @@ export class CallRequest extends OutgoingRequest<Result> {
 
 export class PublishRequest extends OutgoingRequest<void | null> {
     constructor(
-        private readonly session: Session,
+        private readonly operations: Pick<RequestOperations, "publish">,
         private readonly topic: string,
     ) {
         super();
@@ -117,13 +137,13 @@ export class PublishRequest extends OutgoingRequest<void | null> {
     }
 
     protected run(): Promise<void | null> {
-        return this.session.executePublish(this.topic, this.arguments, this.keywordArguments, this.requestOptions);
+        return this.operations.publish(this.topic, this.arguments, this.keywordArguments, this.requestOptions);
     }
 }
 
 export class RegisterRequest extends Request<Registration> {
     constructor(
-        private readonly session: Session,
+        private readonly operations: Pick<RequestOperations, "register">,
         private readonly procedure: string,
         private readonly handler: InvocationHandler,
     ) {
@@ -139,13 +159,13 @@ export class RegisterRequest extends Request<Registration> {
     }
 
     protected run(): Promise<Registration> {
-        return this.session.executeRegister(this.procedure, this.handler, this.requestOptions);
+        return this.operations.register(this.procedure, this.handler, this.requestOptions);
     }
 }
 
 export class SubscribeRequest extends Request<Subscription> {
     constructor(
-        private readonly session: Session,
+        private readonly operations: Pick<RequestOperations, "subscribe">,
         private readonly topic: string,
         private readonly handler: EventHandler,
     ) {
@@ -157,6 +177,6 @@ export class SubscribeRequest extends Request<Subscription> {
     }
 
     protected run(): Promise<Subscription> {
-        return this.session.executeSubscribe(this.topic, this.handler, this.requestOptions);
+        return this.operations.subscribe(this.topic, this.handler, this.requestOptions);
     }
 }

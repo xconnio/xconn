@@ -10,7 +10,7 @@ export async function exerciseRPCStreams(session) {
         invalid = true;
     }
     check(invalid, "invalid stream reference was accepted");
-    const result = await session.call("rpc.stream").execute();
+    const result = await session.call("rpc.stream").send();
     const stream = await result.argStream(1);
     try {
         const data = Uint8Array.from({ length: 70000 }, (_, index) => index % 256);
@@ -36,7 +36,7 @@ export async function exerciseRPCStreams(session) {
         await stream.close();
     }
     const offered = await session.offerStream();
-    const call = session.call("rpc.upload").arg(null).arg(offered.reference).execute();
+    const call = session.call("rpc.upload").arg(null).arg(offered.reference).send();
     try {
         await offered.stream.write(new Uint8Array([0, 255, 42]));
         await offered.stream.writeEof();

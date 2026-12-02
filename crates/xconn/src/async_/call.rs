@@ -130,11 +130,11 @@ impl Call {
         Ok(Some(value))
     }
 
-    pub async fn send(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Completion {
+    pub async fn write(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Completion {
         self.submit(args, kwargs, true).await
     }
 
-    pub async fn finish(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Completion {
+    pub async fn end(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Completion {
         self.submit(args, kwargs, false).await
     }
 

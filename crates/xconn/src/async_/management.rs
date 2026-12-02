@@ -3,7 +3,6 @@
 use super::{
     router::{Permission, RealmConfig, Router},
     session::Session,
-    types::RegisterRequest,
 };
 use crate::{Error, JSONSerializerSpec, RpcResult, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -72,10 +71,11 @@ impl Management {
         let router = self.router.clone();
         let reply = self
             .session
-            .execute_register(RegisterRequest::new(LIST_REALMS, move |_| {
+            .register(LIST_REALMS, move |_| {
                 let router = router.clone();
                 async move { RpcResult::arg(Value::List(router.realm_names().into_iter().map(Value::Str).collect())) }
-            }))
+            })
+            .send()
             .await?;
         if let Some(error) = reply.error {
             return Err(Error::new(error.uri));
@@ -84,7 +84,7 @@ impl Management {
         let router = self.router.clone();
         let reply = self
             .session
-            .execute_register(RegisterRequest::new(LIST_SESSIONS, move |inv| {
+            .register(LIST_SESSIONS, move |inv| {
                 let router = router.clone();
                 async move {
                     let Some(Value::Str(realm)) = inv.args.first() else {
@@ -133,7 +133,8 @@ impl Management {
                         ]),
                     )
                 }
-            }))
+            })
+            .send()
             .await?;
         if let Some(error) = reply.error {
             return Err(Error::new(error.uri));
@@ -143,7 +144,7 @@ impl Management {
         let own_id = self.session.details().id();
         let reply = self
             .session
-            .execute_register(RegisterRequest::new(KILL_SESSION, move |inv| {
+            .register(KILL_SESSION, move |inv| {
                 let router = router.clone();
                 async move {
                     let (realm, id) = match inv.args.as_slice() {
@@ -173,7 +174,8 @@ impl Management {
                         Err(_) => RpcResult::error("wamp.error.not_found"),
                     }
                 }
-            }))
+            })
+            .send()
             .await?;
         if let Some(error) = reply.error {
             return Err(Error::new(error.uri));
@@ -183,7 +185,7 @@ impl Management {
             let router = self.router.clone();
             let reply = self
                 .session
-                .execute_register(RegisterRequest::new(CREATE_REALM, move |inv| {
+                .register(CREATE_REALM, move |inv| {
                     let router = router.clone();
                     let realm_config = realm_config.clone();
                     async move {
@@ -201,7 +203,8 @@ impl Management {
                             Err(_) => RpcResult::error("wamp.error.already_exists"),
                         }
                     }
-                }))
+                })
+                .send()
                 .await?;
             if let Some(error) = reply.error {
                 return Err(Error::new(error.uri));
@@ -210,7 +213,7 @@ impl Management {
             let router = self.router.clone();
             let reply = self
                 .session
-                .execute_register(RegisterRequest::new(REMOVE_REALM, move |inv| {
+                .register(REMOVE_REALM, move |inv| {
                     let router = router.clone();
                     async move {
                         let [Value::Str(name)] = inv.args.as_slice() else {
@@ -224,7 +227,8 @@ impl Management {
                             Err(_) => RpcResult::error("wamp.error.no_such_realm"),
                         }
                     }
-                }))
+                })
+                .send()
                 .await?;
             if let Some(error) = reply.error {
                 return Err(Error::new(error.uri));

@@ -61,11 +61,11 @@ def test_python_blocking_caller_go_callee(go_peer, serializer, transport):
             assert first.kwargs == {"marker": "initial"}
             with ThreadPoolExecutor() as pool:
                 receiving = pool.submit(call.receive)
-                call.send("second", marker="middle")
+                call.write("second", marker="middle")
                 middle = receiving.result(timeout=5)
                 assert middle.progress and middle.args == ["second"]
                 assert middle.kwargs == {"marker": "middle"}
-            call.finish("last", marker="final")
+            call.end("last", marker="final")
             frames = list(call.results())
             assert [frame.args for frame in frames] == [["last"], ["done"]]
             assert [frame.progress for frame in frames] == [True, False]
@@ -89,7 +89,7 @@ def test_python_blocking_caller_go_callee(go_peer, serializer, transport):
                     call.receive()
                 assert call.receive() is None
             deadline = time.monotonic() + 3
-            while not session.call("go.cancelled").arg(token).execute().args[0]:
+            while not session.call("go.cancelled").arg(token).send().args[0]:
                 assert time.monotonic() < deadline, "Go handler did not observe cancellation"
                 time.sleep(0.01)
 
@@ -119,10 +119,10 @@ def test_go_caller_python_async_callee(go_peer, serializer, transport):
                 finally:
                     cancelled.add(token)
 
-            await session.register("python.duplex", duplex).execute()
-            await session.register("python.fail", fail).execute()
-            await session.register("python.wait", wait).execute()
-            await session.register("python.cancelled", lambda inv: Result.create(inv.args[0] in cancelled)).execute()
+            await session.register("python.duplex", duplex).send()
+            await session.register("python.fail", fail).send()
+            await session.register("python.wait", wait).send()
+            await session.register("python.cancelled", lambda inv: Result.create(inv.args[0] in cancelled)).send()
             process = await asyncio.create_subprocess_exec(
                 binary,
                 "-test.run=^TestStreamingInteropPeer$",
@@ -157,11 +157,11 @@ def test_python_async_caller_go_callee(go_peer, serializer):
             async with await session.call("go.duplex").arg("first").stream(progressive_input=True) as call:
                 assert (await call.receive()).args == ["first"]
                 receiving = asyncio.create_task(call.receive())
-                await call.send("second", marker="middle")
+                await call.write("second", marker="middle")
                 middle = await receiving
                 assert middle.progress and middle.args == ["second"]
                 assert middle.kwargs == {"marker": "middle"}
-                await call.finish("last", marker="final")
+                await call.end("last", marker="final")
                 frames = [frame async for frame in call.results()]
                 assert [frame.args for frame in frames] == [["last"], ["done"]]
                 assert [frame.progress for frame in frames] == [True, False]
@@ -176,11 +176,11 @@ def test_python_async_caller_go_callee(go_peer, serializer):
                 assert await call.receive() is None
 
             async def wait_for_cancel():
-                while not (await session.call("go.cancelled").arg("task-cancel").execute()).args[0]:
+                while not (await session.call("go.cancelled").arg("task-cancel").send()).args[0]:
                     await asyncio.sleep(0.01)
 
             await asyncio.wait_for(wait_for_cancel(), 3)
             # The session still carries ordinary traffic after cancelling a pending native receive.
-            assert (await session.call("go.cancelled").arg("unknown").execute()).args == [False]
+            assert (await session.call("go.cancelled").arg("unknown").send()).args == [False]
 
     asyncio.run(asyncio.wait_for(scenario(), 10))

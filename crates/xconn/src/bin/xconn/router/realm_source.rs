@@ -15,7 +15,7 @@ use std::{
 };
 use xconn::{
     Error, JSONSerializerSpec, Result as RpcResult, Value,
-    async_::{management, router::Router, session::Session, types::RegisterRequest},
+    async_::{management, router::Router, session::Session},
 };
 
 pub struct RealmSource {
@@ -69,7 +69,7 @@ impl RealmSource {
         for (uri, remove) in [(config.add, false), (config.remove, true)] {
             let state = state.clone();
             let reply = session
-                .execute_register(RegisterRequest::new(uri, move |inv| {
+                .register(&uri, move |inv| {
                     let state = state.clone();
                     async move {
                         let [Value::Str(name), Value::Str(authid)] = inv.args.as_slice() else {
@@ -98,7 +98,8 @@ impl RealmSource {
                             Err(uri) => RpcResult::error(uri),
                         }
                     }
-                }))
+                })
+                .send()
                 .await?;
             if let Some(error) = reply.error {
                 let _ = session.leave().await;
@@ -116,7 +117,7 @@ impl RealmSource {
         let reply = self
             .session
             .call(&self.list)
-            .execute_when_available(Duration::from_secs(30))
+            .send_when_available(Duration::from_secs(30))
             .await?;
         if let Some(error) = reply.error {
             return Err(Error::application(error).into());

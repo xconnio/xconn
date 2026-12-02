@@ -14,7 +14,7 @@ import "package:xconn/xconn.dart";
 Future<void> main() async {
   final session = await connectAnonymous("ws://127.0.0.1:8080/ws", "realm1");
   try {
-    print((await session.call("example.echo").arg("hello").execute()).args);
+    print((await session.call("example.echo").arg("hello").send()).args);
   } finally {
     await session.close();
   }
@@ -23,7 +23,7 @@ Future<void> main() async {
 
 Dart has no Router, Server or in-memory router session helpers. Use a Rust/Go or
 external WAMP router. Client operations use fluent `call`/`register`/`subscribe`/`publish`
-builders and `execute()`. Progressive calls/results and application callbacks are
+builders and `send()`. Progressive calls/results and application callbacks are
 supported. Custom `BaseSession` implementations and the `Peer`-backed `PeerBaseSession`
 adapter remain available. Import custom authenticator interfaces from
 `package:xconn/auth.dart`, serializers from `package:xconn/serializers.dart`,
@@ -103,8 +103,8 @@ Flutter Android and iOS builds use the matching downloaded ARM64 library. Apple 
 device runtime validation remains separate from archive/bundling checks. Browser clients use the JavaScript binding.
 Forced isolate termination still does not guarantee finalizer cleanup.
 
-Fluent requests use `execute()`, for example:
-`await session.call('echo').arg('hello').execute()`.
+Await a fluent request with `await session.call('echo').arg('hello')` or
+call `send()` explicitly.
 The former `do_()` alias has been removed. See the
 [shared execution contract](https://github.com/xconnio/xconn/blob/main/docs/fluent-api.md).
 
@@ -131,8 +131,8 @@ try {
 }
 ```
 
-Enable input chunks with `stream(progressiveInput: true)`, then `send(args, kwargs)`
-and `finish(args, kwargs)`. Consume results concurrently for long producers.
+Enable input chunks with `stream(progressiveInput: true)`, then `write(args, kwargs)`
+and `end(args, kwargs)`. Consume results concurrently for long producers.
 
 ## QUIC
 
@@ -143,7 +143,7 @@ final connection = await QUICConnection.connect('host:443', serverName: 'host');
 try {
   final session = await connection.openSession('realm');
   try {
-    print((await session.call('echo').arg('hello').execute()).args);
+    print((await session.call('echo').arg('hello').send()).args);
   } finally {
     await session.close();
   }
@@ -181,7 +181,7 @@ try {
     localCandidatesTopic: 'to-provider',
   ));
   try {
-    print((await peer.call('echo').arg('hello').execute()).args);
+    print((await peer.call('echo').arg('hello').send()).args);
     final channel = await peer.connection.openChannel('files');
     try {
       await channel.writeMessage(Uint8List.fromList([1, 2, 3]));

@@ -57,11 +57,11 @@ func TestLegacyClientAPI(t *testing.T) {
 			) *xconn.Result {
 				return &xconn.Result{Args: inv.Args(), Kwargs: inv.Kwargs()}
 			}).
-				Execute()
+				Send()
 			if registration.Err != nil {
 				t.Fatal(registration.Err)
 			}
-			result := caller.Call("legacy.echo").Arg("hello").Kwarg("count", 7).ExecuteContext(ctx)
+			result := caller.Call("legacy.echo").Arg("hello").Kwarg("count", 7).SendContext(ctx)
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
@@ -71,7 +71,7 @@ func TestLegacyClientAPI(t *testing.T) {
 			if err = registration.Unregister(); err != nil {
 				t.Fatal(err)
 			}
-			result = caller.Call("legacy.echo").Execute()
+			result = caller.Call("legacy.echo").Send()
 			var application *xconn.Error
 			if !errors.As(result.Err, &application) || application.URI != missingProcedureURI {
 				t.Fatal(result.Err)
@@ -80,11 +80,11 @@ func TestLegacyClientAPI(t *testing.T) {
 				t.Fatal(result.Err)
 			}
 			events := make(chan *xconn.Event, 1)
-			subscription := callee.Subscribe("legacy.events", func(event *xconn.Event) { events <- event }).Execute()
+			subscription := callee.Subscribe("legacy.events", func(event *xconn.Event) { events <- event }).Send()
 			if subscription.Err != nil {
 				t.Fatal(subscription.Err)
 			}
-			published := caller.Publish("legacy.events").Args("event").Acknowledge(true).ExcludeMe(false).Execute()
+			published := caller.Publish("legacy.events").Args("event").Acknowledge(true).ExcludeMe(false).Send()
 			if published.Err != nil {
 				t.Fatal(published.Err)
 			}
@@ -139,14 +139,14 @@ func TestLegacyProgressiveCalls(t *testing.T) {
 			return xconn.NewResultError("example.progress_error", err.Error())
 		}
 		return xconn.NewResult("done")
-	}).Execute()
+	}).Send()
 	if registration.Err != nil {
 		t.Fatal(registration.Err)
 	}
 	var progress []int64
 	result := caller.Call("progress").
 		ProgressReceiver(func(result *xconn.Result) { progress = append(progress, result.ArgInt64Or(0, 0)) }).
-		ExecuteContext(ctx)
+		SendContext(ctx)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -161,7 +161,7 @@ func TestLegacyProgressiveCalls(t *testing.T) {
 			return xconn.NewResultError(xconn.ErrNoResult)
 		}
 		return xconn.NewResult(inv.Args()...)
-	}).Execute()
+	}).Send()
 	if registration.Err != nil {
 		t.Fatal(registration.Err)
 	}
@@ -172,7 +172,7 @@ func TestLegacyProgressiveCalls(t *testing.T) {
 			return xconn.NewProgress(count)
 		}
 		return xconn.NewFinalProgress("last")
-	}).ExecuteContext(ctx)
+	}).SendContext(ctx)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}

@@ -32,21 +32,21 @@ def test_original_sync_api_and_lifecycle():
                 registration = (
                     callee.register("legacy.echo", lambda inv: Result(inv.args, inv.kwargs))
                     .options(**RegisterOptions(invoke=InvokeOptions.SINGLE) or {})
-                    .execute()
+                    .send()
                 )
                 result = (
                     caller.call("legacy.echo")
                     .args(1)
                     .kwargs(**{"name": "value"} or {})
                     .options(**CallOptions(timeout=1000) or {})
-                    .execute()
+                    .send()
                 )
                 assert result.args == [1]
                 assert result.kwargs == {"name": "value"}
                 assert callee.details.realm == "legacy"
                 registration.unregister()
                 with pytest.raises(ApplicationError) as raised:
-                    caller.call("legacy.echo").execute()
+                    caller.call("legacy.echo").send()
                 assert raised.value.message == "wamp.error.no_such_procedure"
                 assert str(raised.value) == "wamp.error.no_such_procedure"
         assert connected == [True]
@@ -69,8 +69,8 @@ def test_original_async_names_callbacks_and_result_types():
             client = AsyncClient(auth.AnonymousAuthenticator("alice"), serializers.CBORSerializer())
             session = await client.connect(f"ws://{listener.address}", "legacy", connected, disconnected)
             assert isinstance(session, AsyncSession)
-            registration = await session.register("legacy.echo", lambda inv: Result(inv.args, inv.kwargs)).execute()
-            result = await session.call("legacy.echo").args("async").execute()
+            registration = await session.register("legacy.echo", lambda inv: Result(inv.args, inv.kwargs)).send()
+            result = await session.call("legacy.echo").args("async").send()
             assert result.args == ["async"]
             await registration.unregister()
             await session.leave()
@@ -102,14 +102,14 @@ def test_legacy_ping_and_nullable_payloads(transport):
             f"{scheme}://{listener.address}", "legacy"
         ) as session:
             assert 0 <= session.ping() < 1
-            session.register("echo", lambda inv: Result(inv.args, inv.kwargs)).execute()
+            session.register("echo", lambda inv: Result(inv.args, inv.kwargs)).send()
             for args, kwargs, expected_args in [(None, None, None), ([], None, []), (None, {}, []), ([], {}, [])]:
                 request = session.call("echo")
                 if args is not None:
                     request.args(*args)
                 if kwargs is not None:
                     request.kwargs(**kwargs)
-                result = request.execute()
+                result = request.send()
                 assert result.args == expected_args
                 assert result.kwargs == kwargs
 
@@ -132,8 +132,8 @@ def test_custom_serializer_callbacks_are_retained():
     with Router("legacy") as router:
         listener = router.listen()
         with Client(serializer=serializer).connect(f"ws://{listener.address}", "legacy") as session:
-            session.register("echo", lambda inv: Result(inv.args)).execute()
-            assert session.call("echo").args("custom").execute().args == ["custom"]
+            session.register("echo", lambda inv: Result(inv.args)).send()
+            assert session.call("echo").args("custom").send().args == ["custom"]
         assert serializer.encoded and serializer.decoded
         assert all(kind is str for kind in serializer.decoded)
 
@@ -207,8 +207,8 @@ def test_original_base_session_transport_adapter(asynchronous):
                 base = AsyncBaseSession(transport, details, serializers.CBORSerializer())
                 session = AsyncSession(base)
                 try:
-                    await session.register("peer.echo", lambda inv: Result(inv.args, inv.kwargs)).execute()
-                    assert (await session.call("peer.echo").args("async peer").execute()).args == ["async peer"]
+                    await session.register("peer.echo", lambda inv: Result(inv.args, inv.kwargs)).send()
+                    assert (await session.call("peer.echo").args("async peer").send()).args == ["async peer"]
                 finally:
                     await session.close()
                     await session.close()
@@ -220,8 +220,8 @@ def test_original_base_session_transport_adapter(asynchronous):
             base = BaseSession(transport, details, serializers.CBORSerializer())
             session = Session(base)
             try:
-                session.register("peer.echo", lambda inv: Result(inv.args, inv.kwargs)).execute()
-                assert session.call("peer.echo").args("sync peer").execute().args == ["sync peer"]
+                session.register("peer.echo", lambda inv: Result(inv.args, inv.kwargs)).send()
+                assert session.call("peer.echo").args("sync peer").send().args == ["sync peer"]
             finally:
                 session.close()
                 session.close()

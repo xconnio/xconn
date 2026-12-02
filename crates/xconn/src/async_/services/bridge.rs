@@ -286,9 +286,9 @@ impl Forwarder {
             let args = args.unwrap_or_default();
             let kwargs = context.payload_kwargs().clone().unwrap_or_default();
             let result = if more {
-                call.rpc.send(args, kwargs).await
+                call.rpc.write(args, kwargs).await
             } else {
-                call.rpc.finish(args, kwargs).await
+                call.rpc.end(args, kwargs).await
             };
             drop(state);
             if result.is_ok() {

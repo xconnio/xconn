@@ -82,7 +82,7 @@ def _connect_sync(app: App, config: ClientConfig, directory: str = "."):
             return Result(args=docs)
 
         options = RegisterOptions(invoke=InvokeOptions.ROUNDROBIN)
-        session.register(app.schema_procedure, get_schema).options(**options or {}).execute()
+        session.register(app.schema_procedure, get_schema).options(**options or {}).send()
         print(f"serving schema at procedure {app.schema_procedure}")
 
 
@@ -145,7 +145,7 @@ def register_sync(session: Session, uri: str, func: callable):
 
             return _handle_result(result, meta.response_model, meta.response_args)
 
-    session.register(uri, _handle_invocation).options(**meta.register_options or {}).execute()
+    session.register(uri, _handle_invocation).options(**meta.register_options or {}).send()
     print(f"Registered procedure {uri}")
 
 
@@ -182,5 +182,5 @@ def subscribe_sync(session: Session, topic: str, func: callable):
                 input_data = {meta.positional_field_name: event}
                 func(**input_data, **deps, **details)
 
-    session.subscribe(topic, _handle_event).options(**meta.subscribe_options or {}).execute()
+    session.subscribe(topic, _handle_event).options(**meta.subscribe_options or {}).send()
     print(f"Subscribed topic {topic}")

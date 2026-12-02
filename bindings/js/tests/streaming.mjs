@@ -21,15 +21,15 @@ export async function exerciseStreaming(api, uri) {
                 await inv.sendProgress(inv.args);
                 return inv.details.progress ? undefined : api.Result.create("done");
             })
-            .execute();
+            .send();
         const call = await session.call("js.stream.duplex").arg("first").stream({ progressiveInput: true });
         const first = await call.receive();
         check(first.progress && first.args[0] === "first", "initial input was lost");
         const receiving = call.receive();
         await rejects(() => call.receive(), "pending");
-        await call.send(["second"]);
+        await call.write(["second"]);
         check((await receiving).args[0] === "second", "duplex send blocked on receive");
-        await call.finish(["last"]);
+        await call.end(["last"]);
         const frames = [];
         for await (const frame of call.results()) frames.push(frame);
         check(
@@ -37,7 +37,7 @@ export async function exerciseStreaming(api, uri) {
             "final result not delivered exactly once",
         );
         check(frames[1].args[0] === "done" && (await call.receive()) === null, "completion was lost");
-        await rejects(() => call.send([]), "finished");
+        await rejects(() => call.write([]), "finished");
 
         for (const progressiveInput of [false, true]) {
             for (const progressiveResults of [false, true]) {
@@ -51,14 +51,14 @@ export async function exerciseStreaming(api, uri) {
                         if (progressiveResults) await invocation.sendProgress(["partial"]);
                         return invocation.details.progress ? undefined : api.Result.create("final");
                     })
-                    .execute();
+                    .send();
                 const stream = await session.call(procedure).option("receive_progress", !progressiveResults).stream({
                     progressiveInput,
                     progressiveResults,
                 });
                 if (progressiveInput) {
                     if (progressiveResults) check((await stream.receive()).progress, "first progress missing");
-                    await stream.finish();
+                    await stream.end();
                 }
                 if (progressiveResults) check((await stream.receive()).progress, "progress missing");
                 const result = await stream.receive();
@@ -71,7 +71,7 @@ export async function exerciseStreaming(api, uri) {
             .register("js.stream.fail", () => {
                 throw new api.ApplicationError("example.failure", { args: ["detail"], kwargs: { enabled: true } });
             })
-            .execute();
+            .send();
         const failed = await session.call("js.stream.fail").stream();
         const error = await rejects(() => failed.receive(), "example.failure");
         check(error instanceof api.ApplicationError && error.args[0] === "detail", "application error payload lost");
@@ -85,7 +85,7 @@ export async function exerciseStreaming(api, uri) {
                     else inv.signal.addEventListener("abort", resolve, { once: true });
                 });
             })
-            .execute();
+            .send();
         const waiting = await session.call("js.stream.wait").stream();
         for await (const frame of waiting) {
             check(frame.args[0] === "started", "unexpected progress");
@@ -107,17 +107,14 @@ export async function exerciseStreaming(api, uri) {
                 floodSent();
                 return api.Result.create("done");
             })
-            .execute();
+            .send();
         const flood = await session.call("js.stream.flood").stream({ bufferSize: 1 });
         await sent;
         // An ordinary call is a barrier after the flood handler sends its frames.
-        await session.call("echo").arg("healthy").execute();
+        await session.call("echo").arg("healthy").send();
         await flood.receive();
         await rejects(() => flood.receive(), "overflow");
-        check(
-            (await session.call("echo").arg("healthy").execute()).args[0] === "healthy",
-            "stream failure broke session",
-        );
+        check((await session.call("echo").arg("healthy").send()).args[0] === "healthy", "stream failure broke session");
         await rejects(() => session.call("echo").stream({ bufferSize: 0 }), "buffer");
         await rejects(
             () =>

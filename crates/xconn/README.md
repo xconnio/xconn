@@ -12,7 +12,7 @@ use xconn::async_::client::connect_anonymous;
 #[tokio::main]
 async fn main() -> Result<(), xconn::Error> {
     let session = connect_anonymous("ws://localhost:8080/ws", "realm1").await?;
-    let result = session.call("example.echo").arg("hello").execute().await?;
+    let result = session.call("example.echo").arg("hello").send().await?;
     println!("{:?}", result.args);
     session.leave().await
 }
@@ -32,8 +32,8 @@ let session = router.connect_internal(
 ).await?;
 session.register("example.echo", |invocation| async move {
     RpcResult::new(invocation.args, invocation.kwargs)
-}).execute().await?;
-let result = session.call("example.echo").arg("hello").execute().await?;
+}).send().await?;
+let result = session.call("example.echo").arg("hello").send().await?;
 assert!(result.error.is_none());
 session.leave().await?;
 router.close();
@@ -193,7 +193,7 @@ For Bash completion with a Cargo-installed CLI, add
 
 ### Procedure readiness
 
-Use `session.call(uri).execute_when_available(timeout).await` when a service
+Use `session.call(uri).send_when_available(timeout).await` when a service
 may register its procedure after the caller connects. The helper retries only
 `wamp.error.no_such_procedure`, with capped exponential backoff. A callee can
 return the same error, so use the helper only for calls that are safe to repeat.

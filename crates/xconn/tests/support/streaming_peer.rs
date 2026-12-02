@@ -62,13 +62,13 @@ async fn verify_browser(session: Session) -> Outcome<()> {
         )
         .await
     });
-    call.send(
+    call.write(
         vec!["second".into()],
         HashMap::from([("marker".into(), "middle".into())]),
     )
     .await?;
     receiving.await.map_err(|error| Error::new(error.to_string()))??;
-    call.finish(vec!["last".into()], HashMap::from([("marker".into(), "final".into())]))
+    call.end(vec!["last".into()], HashMap::from([("marker".into(), "final".into())]))
         .await?;
     receive(
         &call,
@@ -126,7 +126,7 @@ async fn verify_browser(session: Session) -> Outcome<()> {
         )?;
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let state = session.call("js.peer.cancelled").arg(token).execute().await?;
+                let state = session.call("js.peer.cancelled").arg(token).send().await?;
                 if state.arg_bool(0).unwrap_or(false) {
                     return Ok::<(), Error>(());
                 }
@@ -198,7 +198,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let state = cancelled.clone();
             async move { RpcResult::arg(state.lock().unwrap().contains(inv.arg_str(0).unwrap())) }
         })
-        .execute()
+        .send()
         .await?;
     let caller = session.clone();
     session
@@ -219,7 +219,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
             }
         })
-        .execute()
+        .send()
         .await?;
     let bytes = Codec::Json.encode(&HashMap::from([("ws", format!("ws://{}", server.local_addr))]))?;
     let mut stdout = tokio::io::stdout();

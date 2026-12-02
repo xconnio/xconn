@@ -37,11 +37,11 @@ void main() {
             session.onDisconnect(() {
               disconnected++;
             });
-            expect((await session.call("echo").args(["Dart"]).execute()).args, ["Dart"]);
+            expect((await session.call("echo").args(["Dart"]).send()).args, ["Dart"]);
             final registration = await session
                 .register("dart.echo", (inv) async => Result(args: inv.args, kwargs: inv.kwargs))
-                .execute();
-            expect((await session.call("dart.echo").args([42]).kwargs({"answer": true}).execute()).kwargs, {
+                .send();
+            expect((await session.call("dart.echo").args([42]).kwargs({"answer": true}).send()).kwargs, {
               "answer": true,
             });
             if (serializer is! JSONSerializer) {
@@ -49,23 +49,23 @@ void main() {
                 Uint8List.fromList([0, 255]),
                 int.parse("9007199254740993"),
               ];
-              expect((await session.call("dart.echo").args(payload).execute()).args, payload);
+              expect((await session.call("dart.echo").args(payload).send()).args, payload);
             }
             await registration.unregister();
             await expectLater(
-              session.call("dart.echo").execute(),
+              session.call("dart.echo").send(),
               throwsA(isA<ApplicationError>().having((error) => error.message, "URI", "wamp.error.no_such_procedure")),
             );
             final first = Completer<Event>();
             final second = Completer<Event>();
-            final a = await session.subscribe("dart.events", first.complete).execute();
-            final b = await session.subscribe("dart.events", second.complete).execute();
+            final a = await session.subscribe("dart.events", first.complete).send();
+            final b = await session.subscribe("dart.events", second.complete).send();
             expect(a.subscriptionID, b.subscriptionID);
             await a.unsubscribe();
             await session.publish("dart.events").args(["hello"]).options({
               "acknowledge": true,
               "exclude_me": false,
-            }).execute();
+            }).send();
             expect((await second.future.timeout(const Duration(seconds: 2))).args, ["hello"]);
             expect(first.isCompleted, isFalse);
             await b.unsubscribe();
@@ -85,7 +85,7 @@ void main() {
                 await inv.sendProgress([n], null);
               }
               return Result(args: ["done"]);
-            }).execute();
+            }).send();
             final updates = <int>[];
             final result = await session.callProgress("dart.progress", (result) {
               updates.add(result.args.first as int);
@@ -97,7 +97,7 @@ void main() {
             await session.register("dart.input", (inv) async {
               inputs.add(inv.args.first as int);
               return inv.details["progress"] == true ? null : Result(args: ["complete"]);
-            }).execute();
+            }).send();
             var n = 0;
             final inputResult = await session.callProgressive("dart.input", () {
               n++;
@@ -109,7 +109,7 @@ void main() {
             await session.register("dart.duplex", (inv) async {
               await inv.sendProgress(inv.args, null);
               return inv.details["progress"] == true ? null : Result(args: ["complete"]);
-            }).execute();
+            }).send();
             n = 0;
             updates.clear();
             final duplex = await session.callProgressiveProgress(
@@ -136,10 +136,10 @@ void main() {
           calls++;
           return Result.create(inv.args);
         });
-        final registrations = await Future.wait([register.execute(), register.then((value) => value)]);
+        final registrations = await Future.wait([register.send(), register.then((value) => value)]);
         expect(identical(registrations[0], registrations[1]), isTrue);
         final call = session.call("dart.fluent").arg("hello");
-        final results = await Future.wait([call.execute(), call.asStream().single, call.then((value) => value)]);
+        final results = await Future.wait([call.send(), call.asStream().single, call.then((value) => value)]);
         expect(results.map((result) => result.args), everyElement(["hello"]));
         expect(calls, 1);
         final received = Completer<Event>();
@@ -148,14 +148,14 @@ void main() {
           events++;
           received.complete(event);
         });
-        final subscriptions = await Future.wait([subscribe.execute(), subscribe.then((value) => value)]);
+        final subscriptions = await Future.wait([subscribe.send(), subscribe.then((value) => value)]);
         expect(identical(subscriptions[0], subscriptions[1]), isTrue);
         final publish = session
             .publish("dart.fluent.events")
             .arg("event")
             .option("acknowledge", true)
             .option("exclude_me", false);
-        await Future.wait([publish.execute(), publish.whenComplete(() {})]);
+        await Future.wait([publish.send(), publish.whenComplete(() {})]);
         expect((await received.future.timeout(const Duration(seconds: 2))).args, ["event"]);
         expect(events, 1);
         await subscriptions.first.unsubscribe();
@@ -168,7 +168,7 @@ void main() {
         await session.register("dart.fluent.progress", (inv) async {
           await inv.sendProgress([1], null);
           return Result(args: ["done"]);
-        }).execute();
+        }).send();
         final started = Completer<void>();
         final release = Completer<void>();
         var completed = false;
@@ -178,7 +178,7 @@ void main() {
               started.complete();
               await release.future;
             })
-            .execute()
+            .send()
             .then((result) {
               completed = true;
               return result;
@@ -189,10 +189,10 @@ void main() {
         expect((await call).args, ["done"]);
         final failure = StateError("progress callback failed");
         await expectLater(
-          session.call("dart.fluent.progress").onProgress((result) async => throw failure).execute(),
+          session.call("dart.fluent.progress").onProgress((result) async => throw failure).send(),
           throwsA(same(failure)),
         );
-        expect((await session.call("echo").args(["still connected"]).execute()).args, ["still connected"]);
+        expect((await session.call("echo").args(["still connected"]).send()).args, ["still connected"]);
       });
 
       test("existing authentication interfaces across every Rust codec", () async {
@@ -209,7 +209,7 @@ void main() {
                 config: ClientConfig(serializer: serializer, authenticator: auth),
               ).connect(addresses[transport] as String, "realm");
               try {
-                expect((await session.call("echo").args([auth.authMethod]).execute()).args, [auth.authMethod]);
+                expect((await session.call("echo").args([auth.authMethod]).send()).args, [auth.authMethod]);
               } finally {
                 await session.close();
               }
@@ -232,8 +232,8 @@ void main() {
           started.complete();
           await release.future;
           return Result(args: ["ready"]);
-        }).execute();
-        final call = session.call("dart.wait").execute();
+        }).send();
+        final call = session.call("dart.wait").send();
         await started.future;
         var ticks = 0;
         final timer = Timer.periodic(const Duration(milliseconds: 1), (_) {
@@ -252,7 +252,7 @@ void main() {
 Future<String> isolatedEcho(String uri) => Isolate.run(() async {
   final session = await connectAnonymous(uri, "realm");
   try {
-    return (await session.call("echo").args(["isolated"]).execute()).args.first as String;
+    return (await session.call("echo").args(["isolated"]).send()).args.first as String;
   } finally {
     await session.close();
   }

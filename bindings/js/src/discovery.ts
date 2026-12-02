@@ -17,7 +17,11 @@ export class Discovery {
     ) {}
 
     private async request(action: string, args: unknown[], control: CallControl): Promise<unknown> {
-        const result = await this.session.executeCall(`${this.prefix}.${action}`, args, {}, {}, control);
+        const request = this.session.call(`${this.prefix}.${action}`).args(...args);
+        if (control.timeout !== undefined) request.timeout(control.timeout);
+        if (control.signal !== undefined) request.signal(control.signal);
+        if (control.onProgress !== undefined) request.onProgress(control.onProgress);
+        const result = await request.send();
         return result.arg(0);
     }
 

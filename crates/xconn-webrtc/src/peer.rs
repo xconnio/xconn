@@ -73,7 +73,7 @@ pub async fn connect_once(
     spec: Box<dyn SerializerSpec>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<WebRTCSession, Error> {
-    let capability = hub.call(RESOLVE).execute().await?;
+    let capability = hub.call(RESOLVE).send().await?;
     if let Some(error) = capability.error {
         return Err(Error::application(error));
     }
@@ -144,7 +144,7 @@ impl Endpoint {
             .register(RESOLVE, move |_| async move {
                 RpcResult::args(vec![Value::Str("webrtc".into()), Value::Int(id)])
             })
-            .execute()
+            .send()
             .await?;
         if let Some(error) = registered.error {
             provider.close().await;

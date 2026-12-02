@@ -72,7 +72,7 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
             .call("app.transfer")
             .arg("name")
             .arg(reference)
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(result.error.is_none());
@@ -172,11 +172,11 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
         assert_eq!(chunks.recv().await, Some("start".into()));
 
         let (reference, input) = caller.offer_stream().await.unwrap();
-        call.send(vec!["middle".into(), reference], HashMap::new())
+        call.write(vec!["middle".into(), reference], HashMap::new())
             .await
             .unwrap();
         opening.notified().await;
-        call.finish(vec!["end".into()], HashMap::new()).await.unwrap();
+        call.end(vec!["end".into()], HashMap::new()).await.unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), chunks.recv())
                 .await

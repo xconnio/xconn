@@ -97,11 +97,11 @@ func TestLegacyAuthenticationAndSerializerInterfaces(t *testing.T) {
 		registration := session.Register("echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(inv.Args()...)
 		}).
-			Execute()
+			Send()
 		if registration.Err != nil {
 			t.Fatal(registration.Err)
 		}
-		result := session.Call("echo").Arg("callback").ExecuteContext(ctx)
+		result := session.Call("echo").Arg("callback").SendContext(ctx)
 		if result.Err != nil {
 			t.Fatal(result.Err)
 		}
@@ -155,13 +155,13 @@ func TestLegacyCustomBaseSession(t *testing.T) {
 	handler := func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult(inv.Args()...)
 	}
-	registration := session.Register("custom.peer", handler).Execute()
+	registration := session.Register("custom.peer", handler).Send()
 	if registration.Err != nil {
 		t.Fatal(registration.Err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := session.Call("custom.peer").Arg("host peer").ExecuteContext(ctx)
+	result := session.Call("custom.peer").Arg("host peer").SendContext(ctx)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
@@ -190,7 +190,7 @@ func TestLegacyManagementConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	result := session.Call("io.xconn.mgmt.realm.list").Execute()
+	result := session.Call("io.xconn.mgmt.realm.list").Send()
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}

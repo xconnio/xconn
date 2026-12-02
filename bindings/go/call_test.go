@@ -29,7 +29,7 @@ func TestStreamDuplexAndCompletion(t *testing.T) {
 				}
 				return xconn.NewResult("done")
 			}).
-				Execute()
+				Send()
 			require.NoError(t, registration.Err)
 			call, err := caller.Call("stream.duplex").
 				Arg("initial").
@@ -43,10 +43,10 @@ func TestStreamDuplexAndCompletion(t *testing.T) {
 			received := make(chan *xconn.Result, 1)
 			failures := make(chan error, 1)
 			go func() { result, receiveErr := call.Receive(ctx); received <- result; failures <- receiveErr }()
-			require.NoError(t, call.Send(ctx, []any{"second"}, nil))
+			require.NoError(t, call.Write(ctx, []any{"second"}, nil))
 			require.NoError(t, <-failures)
 			require.Equal(t, "second", (<-received).ArgStringOr(0, ""))
-			require.NoError(t, call.Finish(ctx, []any{"last"}, nil))
+			require.NoError(t, call.End(ctx, []any{"last"}, nil))
 			last, err := call.Receive(ctx)
 			require.NoError(t, err)
 			require.True(t, last.Progress())
@@ -56,7 +56,7 @@ func TestStreamDuplexAndCompletion(t *testing.T) {
 			require.Equal(t, "done", result.ArgStringOr(0, ""))
 			_, err = call.Receive(ctx)
 			require.ErrorIs(t, err, io.EOF)
-			require.Error(t, call.Send(ctx, nil, nil))
+			require.Error(t, call.Write(ctx, nil, nil))
 		})
 	})
 }
@@ -70,7 +70,7 @@ func TestStreamOptionsErrorsAndDeadline(t *testing.T) {
 	registration := callee.Register("stream.fail", func(_ context.Context, _ *xconn.Invocation) *xconn.Result {
 		return xconn.NewResultError("example.failure", "detail")
 	}).
-		Execute()
+		Send()
 	require.NoError(t, registration.Err)
 	call, err := caller.Call("stream.fail").Stream()
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestStreamOptionsErrorsAndDeadline(t *testing.T) {
 		<-ctx.Done()
 		return xconn.NewResultError(xconn.ErrNoResult)
 	}).
-		Execute()
+		Send()
 	require.NoError(t, registration.Err)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
@@ -134,7 +134,7 @@ func TestStreamInputAndResultProgressAreIndependent(t *testing.T) {
 					}
 					return xconn.NewResult("final")
 				}).
-					Execute()
+					Send()
 				require.NoError(t, registered.Err)
 
 				call, err := caller.Call("stream.modes").Option("receive_progress", !wantsResults).StreamContext(ctx,
@@ -148,7 +148,7 @@ func TestStreamInputAndResultProgressAreIndependent(t *testing.T) {
 						require.NoError(t, receiveErr)
 						require.True(t, result.Progress())
 					}
-					require.NoError(t, call.Finish(ctx, nil, nil))
+					require.NoError(t, call.End(ctx, nil, nil))
 				}
 
 				if wantsResults {

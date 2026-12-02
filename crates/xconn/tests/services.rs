@@ -8,9 +8,8 @@ use xconn::async_::{
         bridge::{Bridge, BridgeRoute},
         discovery::{DiscoveryClient, DiscoveryService, Endpoint},
     },
-    types::RegisterRequest,
 };
-use xconn::{CBORSerializerSpec, CallRequest, JSONSerializerSpec, Result as RpcResult, Value};
+use xconn::{CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult, Value};
 
 #[tokio::test]
 async fn bridge_preserves_errors_payloads_and_releases_registrations() {
@@ -23,15 +22,15 @@ async fn bridge_preserves_errors_payloads_and_releases_registrations() {
         let target = connect("target").await.unwrap();
         let caller = connect("source").await.unwrap();
         target
-            .execute_register(RegisterRequest::new("example.echo", |invocation| async move {
+            .register("example.echo", |invocation| async move {
                 RpcResult::new(invocation.args, invocation.kwargs)
-            }))
+            })
+            .send()
             .await
             .unwrap();
         target
-            .execute_register(RegisterRequest::new("example.failure", |_| async {
-                RpcResult::error("example.failure")
-            }))
+            .register("example.failure", |_| async { RpcResult::error("example.failure") })
+            .send()
             .await
             .unwrap();
         let bridge = Bridge::new(
@@ -43,35 +42,22 @@ async fn bridge_preserves_errors_payloads_and_releases_registrations() {
         .await
         .unwrap();
         let response = caller
-            .execute_call(
-                CallRequest::new("example.echo")
-                    .arg(Value::from(vec![1_u8, 2, 3]))
-                    .kwarg("format", "bytes"),
-            )
+            .call("example.echo")
+            .arg(Value::from(vec![1_u8, 2, 3]))
+            .kwarg("format", "bytes")
+            .send()
             .await
             .unwrap();
         assert_eq!(response.kwargs.unwrap()["format"], Value::Str("bytes".into()));
         assert_eq!(response.args, Some(vec![Value::from(vec![1_u8, 2, 3])]));
         assert!(response.error.is_none());
         assert_eq!(
-            caller
-                .execute_call(CallRequest::new("example.failure"))
-                .await
-                .unwrap()
-                .error
-                .unwrap()
-                .uri,
+            caller.call("example.failure").send().await.unwrap().error.unwrap().uri,
             "example.failure"
         );
         bridge.close().await.unwrap();
         assert_eq!(
-            caller
-                .execute_call(CallRequest::new("example.echo"))
-                .await
-                .unwrap()
-                .error
-                .unwrap()
-                .uri,
+            caller.call("example.echo").send().await.unwrap().error.unwrap().uri,
             "wamp.error.no_such_procedure"
         );
         assert!(target.connected());
@@ -155,9 +141,8 @@ async fn a_partial_bridge_start_rolls_back_only_its_own_registrations() {
             .await
             .unwrap();
         target
-            .execute_register(RegisterRequest::new("reserved", |_| async {
-                RpcResult::arg("original")
-            }))
+            .register("reserved", |_| async { RpcResult::arg("original") })
+            .send()
             .await
             .unwrap();
         let result = Bridge::new(
@@ -169,7 +154,7 @@ async fn a_partial_bridge_start_rolls_back_only_its_own_registrations() {
         .await;
         assert!(result.is_err());
         loop {
-            let response = caller.execute_call(CallRequest::new("forwarded")).await.unwrap();
+            let response = caller.call("forwarded").send().await.unwrap();
             if response
                 .error
                 .is_some_and(|error| error.uri == "wamp.error.no_such_procedure")
@@ -178,7 +163,7 @@ async fn a_partial_bridge_start_rolls_back_only_its_own_registrations() {
             }
             tokio::task::yield_now().await;
         }
-        let response = caller.execute_call(CallRequest::new("reserved")).await.unwrap();
+        let response = caller.call("reserved").send().await.unwrap();
         assert_eq!(response.args, Some(vec![Value::Str("original".into())]));
         assert!(source.connected());
         router.close();
@@ -199,11 +184,10 @@ async fn malformed_discovery_responses_do_not_cross_the_native_boundary() {
         .connect_internal("lab", "client", "trusted", Box::new(JSONSerializerSpec))
         .await
         .unwrap();
-    host.execute_register(RegisterRequest::new("broken.list", |_| async {
-        RpcResult::arg("not an endpoint list")
-    }))
-    .await
-    .unwrap();
+    host.register("broken.list", |_| async { RpcResult::arg("not an endpoint list") })
+        .send()
+        .await
+        .unwrap();
     let client = DiscoveryClient::new(session, "broken").unwrap();
     let error = client.request("list", Vec::new()).await.unwrap_err();
     assert!(error.to_string().contains("invalid endpoint list"));
@@ -267,12 +251,10 @@ async fn bridge_forwards_progressive_inputs_and_independent_results() {
                 })
                 .await
                 .unwrap();
-            call.send(vec![Value::Str("second".into())], HashMap::new())
+            call.write(vec![Value::Str("second".into())], HashMap::new())
                 .await
                 .unwrap();
-            call.finish(vec![Value::Str("last".into())], HashMap::new())
-                .await
-                .unwrap();
+            call.end(vec![Value::Str("last".into())], HashMap::new()).await.unwrap();
             let mut updates = 0;
             let mut final_results = 0;
             while let Some(result) = call.receive().await.unwrap() {
@@ -423,10 +405,11 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
         let invocations = Arc::new(AtomicUsize::new(0));
         let observed = invocations.clone();
         target
-            .execute_register(RegisterRequest::new("early", move |_| {
+            .register("early", move |_| {
                 observed.fetch_add(1, Ordering::SeqCst);
                 async { RpcResult::arg("done") }
-            }))
+            })
+            .send()
             .await
             .unwrap();
         let bridge = Bridge::new(source, target.clone(), vec![BridgeRoute::exact("early")], None)
@@ -444,8 +427,8 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
         blocked.notified().await;
         // The backend has completed, but the source dealer has not received its
         // final reply. Continuations can still be dispatched to the bridge.
-        call.send(vec!["queued".into()], HashMap::new()).await.unwrap();
-        call.finish(vec!["last".into()], HashMap::new()).await.unwrap();
+        call.write(vec!["queued".into()], HashMap::new()).await.unwrap();
+        call.end(vec!["last".into()], HashMap::new()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
         let count = invocations.load(Ordering::SeqCst);
         release.send_replace(true);
@@ -477,10 +460,11 @@ async fn bridge_replaces_a_caller_session_that_ended() {
         let target = connect("target", "service").await.unwrap();
         let caller = connect("source", "alice").await.unwrap();
         target
-            .execute_register(RegisterRequest::new("example.whoami", |invocation| async move {
+            .register("example.whoami", |invocation| async move {
                 let authid = invocation.details.get("caller_authid").cloned().unwrap_or(Value::Null);
                 RpcResult::new(vec![authid], HashMap::new())
-            }))
+            })
+            .send()
             .await
             .unwrap();
         let backend = router.clone();
@@ -500,12 +484,14 @@ async fn bridge_replaces_a_caller_session_that_ended() {
         )
         .await
         .unwrap();
-        let whoami = || caller.execute_call(CallRequest::new("example.whoami"));
+        let whoami = || caller.call("example.whoami").send();
         assert_eq!(whoami().await.unwrap().args, Some(vec![Value::Str("alice".into())]));
 
         // The backend ends alice's session, as one does when what alice may do changes.
         let killed = target
-            .execute_call(CallRequest::new("wamp.session.kill_by_authid").arg("alice"))
+            .call("wamp.session.kill_by_authid")
+            .arg("alice")
+            .send()
             .await
             .unwrap();
         assert!(killed.error.is_none(), "{:?}", killed.error);

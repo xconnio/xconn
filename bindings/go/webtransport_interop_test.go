@@ -48,7 +48,7 @@ func TestWebTransportOriginalGoInterop(t *testing.T) {
 		for _, codec := range []string{"json", "cbor", "msgpack"} {
 			session, err := connection.OpenSession(ctx, "realm", &xconn.Client{Serializer: codec})
 			require.NoError(t, err)
-			response := session.Call("echo").Arg(codec).ExecuteContext(ctx)
+			response := session.Call("echo").Arg(codec).SendContext(ctx)
 			require.NoError(t, response.Err)
 			require.Equal(t, codec, response.ArgStringOr(0, ""))
 			require.NoError(t, session.Close())
@@ -65,7 +65,7 @@ func TestWebTransportOriginalGoInterop(t *testing.T) {
 		defer callee.Close()
 		require.NoError(t, callee.Register("rust.echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(inv.Args()...)
-		}).ExecuteContext(ctx).Err)
+		}).SendContext(ctx).Err)
 		identity, err := xconn.GenerateSelfSignedTLSConfig()
 		require.NoError(t, err)
 		server := xconn.NewServer(router, nil, nil)

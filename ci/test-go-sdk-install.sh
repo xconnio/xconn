@@ -96,11 +96,11 @@ func main() {
 
     registration := session.Register("echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
         return xconn.NewResult(inv.Args()...)
-    }).Execute()
+    }).Send()
     if registration.Err != nil {
         panic(registration.Err)
     }
-    result := session.Call("echo").Arg("installed SDK works").Execute()
+    result := session.Call("echo").Arg("installed SDK works").Send()
     if result.Err != nil {
         panic(result.Err)
     }

@@ -39,10 +39,10 @@ export async function exerciseWebTransport(api, peer, variant) {
             sessions.push(session);
             const large = "x".repeat(200000);
             check(
-                (await session.call("echo").arg(large).execute()).args[0] === large,
+                (await session.call("echo").arg(large).send()).args[0] === large,
                 "fragmented RawSocket payload mismatch",
             );
-            const values = await Promise.all([1, 2, 3].map((v) => session.call("echo").arg(v).execute()));
+            const values = await Promise.all([1, 2, 3].map((v) => session.call("echo").arg(v).send()));
             check(
                 values.every((v, i) => v.args[0] === i + 1),
                 "WebTransport concurrent RPC correlation failed",
@@ -61,9 +61,9 @@ export async function exerciseWebTransport(api, peer, variant) {
         check(secondaryRejected, "secondary WAMP session accepted RPC streams");
         const registration = await callee
             .register("browser.wt.echo", (inv) => new api.Result(inv.args, inv.kwargs))
-            .execute();
+            .send();
         check(
-            (await subscriber.call("browser.wt.echo").arg("callee").execute()).args[0] === "callee",
+            (await subscriber.call("browser.wt.echo").arg("callee").send()).args[0] === "callee",
             "WebTransport callee failed",
         );
         await registration.unregister();
@@ -72,7 +72,7 @@ export async function exerciseWebTransport(api, peer, variant) {
                 await inv.sendProgress(["partial"]);
                 return new api.Result(["final"]);
             })
-            .execute();
+            .send();
         const call = await subscriber.call("browser.wt.progress").stream();
         const results = [];
         for await (const result of call.results()) results.push(result);
@@ -83,7 +83,7 @@ export async function exerciseWebTransport(api, peer, variant) {
         await progressive.unregister();
         await subscriber.close();
         check(
-            (await callee.call("echo").arg("sibling").execute()).args[0] === "sibling",
+            (await callee.call("echo").arg("sibling").send()).args[0] === "sibling",
             "closing a session closed its connection",
         );
         const stream = await connection.openStream();

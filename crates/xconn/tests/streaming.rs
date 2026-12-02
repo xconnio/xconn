@@ -74,15 +74,15 @@ async fn duplex_inputs_and_final_result_are_independent() {
         assert!(call.receive().await.unwrap().unwrap().is_progress());
         let receiver = call.clone();
         let pending = tokio::spawn(async move { receiver.receive().await });
-        call.send(vec![Value::Int(2)], HashMap::new()).await.unwrap();
+        call.write(vec![Value::Int(2)], HashMap::new()).await.unwrap();
         assert_eq!(pending.await.unwrap().unwrap().unwrap().arg_int(0).unwrap(), 3);
-        call.finish(vec![Value::Int(3)], HashMap::new()).await.unwrap();
+        call.end(vec![Value::Int(3)], HashMap::new()).await.unwrap();
         assert_eq!(call.receive().await.unwrap().unwrap().arg_int(0).unwrap(), 6);
         let final_result = call.receive().await.unwrap().unwrap();
         assert!(!final_result.is_progress());
         assert_eq!(final_result.arg_int(0).unwrap(), 6);
         assert!(call.receive().await.unwrap().is_none());
-        assert!(call.finish(vec![], HashMap::new()).await.is_err());
+        assert!(call.end(vec![], HashMap::new()).await.is_err());
         callee.leave().await.unwrap();
         caller.leave().await.unwrap();
         router.close();
@@ -108,7 +108,7 @@ async fn dropping_end_waiter_keeps_input_closed_and_results_available() {
                     RpcResult::new(inv.args, inv.kwargs)
                 }
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         let call = caller
@@ -121,11 +121,11 @@ async fn dropping_end_waiter_keeps_input_closed_and_results_available() {
             .unwrap();
 
         // The worker cannot run during this poll on the current-thread runtime.
-        let mut end = Box::pin(call.finish(vec![Value::Int(42)], HashMap::new()));
+        let mut end = Box::pin(call.end(vec![Value::Int(42)], HashMap::new()));
         assert!(futures_util::poll!(&mut end).is_pending());
         drop(end);
 
-        let error = call.send(vec![], HashMap::new()).await.unwrap_err();
+        let error = call.write(vec![], HashMap::new()).await.unwrap_err();
         assert_eq!(error.to_string(), "progressive input is disabled or already finished");
         release.notify_one();
         let result = call.receive().await.unwrap().unwrap();
@@ -146,12 +146,12 @@ async fn stream_errors_overflow_and_deadlines_do_not_break_the_session() {
         let (router, callee, caller) = sessions().await;
         callee
             .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-            .execute()
+            .send()
             .await
             .unwrap();
         callee
             .register("error", |_| async { RpcResult::error("example.failure") })
-            .execute()
+            .send()
             .await
             .unwrap();
         let call = caller.call("error").stream().await.unwrap();
@@ -159,7 +159,7 @@ async fn stream_errors_overflow_and_deadlines_do_not_break_the_session() {
         assert_eq!(error.uri, "example.failure");
         assert!(call.receive().await.unwrap().is_none());
         let call = caller.call("echo").arg(7).stream().await.unwrap();
-        assert!(call.send(vec![], HashMap::new()).await.is_err());
+        assert!(call.write(vec![], HashMap::new()).await.is_err());
         assert_eq!(call.receive().await.unwrap().unwrap().arg_int(0).unwrap(), 7);
         assert!(call.receive().await.unwrap().is_none());
         let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
@@ -207,10 +207,7 @@ async fn stream_errors_overflow_and_deadlines_do_not_break_the_session() {
             .await
             .unwrap();
         assert!(call.receive().await.unwrap_err().message.contains("timed out"));
-        assert_eq!(
-            caller.call("echo").arg(9).execute().await.unwrap().arg_int(0).unwrap(),
-            9
-        );
+        assert_eq!(caller.call("echo").arg(9).send().await.unwrap().arg_int(0).unwrap(), 9);
         assert!(
             caller
                 .call("echo")
@@ -298,7 +295,7 @@ async fn underlying_reply_queue_reports_overflow_explicitly() {
         let mut call = caller.call_stream(xconn::CallRequest::new("burst")).await.unwrap();
         seen.recv().await.unwrap();
         // Synchronize with the session reader after the burst, without draining the call.
-        assert!(caller.call("missing").execute().await.unwrap().error.is_some());
+        assert!(caller.call("missing").send().await.unwrap().error.is_some());
         loop {
             match call.next().await {
                 Ok(Some(result)) => assert!(result.is_progress()),
@@ -355,7 +352,7 @@ async fn progressive_inputs_and_results_are_independent() {
                     if progressive_results {
                         assert!(call.receive().await.unwrap().unwrap().is_progress());
                     }
-                    call.finish(Vec::new(), HashMap::new()).await.unwrap();
+                    call.end(Vec::new(), HashMap::new()).await.unwrap();
                 }
                 if progressive_results {
                     assert!(call.receive().await.unwrap().unwrap().is_progress());

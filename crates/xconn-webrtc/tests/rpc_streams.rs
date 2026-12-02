@@ -69,7 +69,7 @@ async fn concurrent_joins_agree_with_the_router_on_the_rpc_stream_owner() {
             stream.shutdown().await.unwrap();
             stream
         });
-        let result = owner.call("app.upload").arg(reference).execute().await.unwrap();
+        let result = owner.call("app.upload").arg(reference).send().await.unwrap();
         assert!(result.error.is_none());
         assert_eq!(result.args.unwrap(), vec![true.into()]);
         drop(writer.await.unwrap());

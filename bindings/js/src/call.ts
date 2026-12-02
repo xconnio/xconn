@@ -117,11 +117,11 @@ export class Call implements AsyncIterable<Result> {
         }
     }
 
-    async send(args: unknown[] = [], kwargs: Dictionary = {}): Promise<void> {
+    async write(args: unknown[] = [], kwargs: Dictionary = {}): Promise<void> {
         this.input(args, kwargs, false);
     }
 
-    async finish(args: unknown[] = [], kwargs: Dictionary = {}): Promise<void> {
+    async end(args: unknown[] = [], kwargs: Dictionary = {}): Promise<void> {
         this.input(args, kwargs, true);
     }
 

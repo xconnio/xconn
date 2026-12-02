@@ -7,7 +7,7 @@ provided by Rust/Go or an external WAMP router.
 from xconn import Client
 
 with Client().connect("ws://127.0.0.1:8080/ws", "realm1") as session:
-    result = session.call("example.echo").arg("hello").execute()
+    result = session.call("example.echo").arg("hello").send()
     print(result.args)
 ```
 
@@ -17,7 +17,7 @@ from xconn import AsyncClient
 
 async def main():
     async with await AsyncClient().connect("ws://127.0.0.1:8080/ws", "realm1") as session:
-        result = await session.call("example.echo").arg("hello").execute()
+        result = await session.call("example.echo").arg("hello")
         print(result.args)
 ```
 
@@ -25,9 +25,9 @@ The package includes its own `xconn.auth`, `xconn.serializers` and custom-peer
 message views. Built-in JSON/CBOR/MessagePack codecs and anonymous/ticket/CRA/
 cryptosign authentication execute in Rust. One native PyO3 extension handles all
 operations; no standalone Wampproto Python package is required. Client/session
-operations use fluent `call`/`register`/`subscribe`/`publish` builders with an
-explicit `execute()` terminal. Application callbacks, progress and custom
-transport/codec adapters remain available.
+operations use fluent `call`/`register`/`subscribe`/`publish` builders with a
+`send()` method. Async sessions also support direct awaiting. Application
+callbacks, progress and custom transport/codec adapters remain available.
 
 `App`/`Component` helpers remain optional client composition APIs. Embedded router,
 server, `start_router` and in-memory router conveniences have been removed.
@@ -88,9 +88,9 @@ streaming against a separate Go binding process. Python callbacks execute outsid
 asyncio completions wake the event loop without polling or one waiting native
 thread per operation. Explicitly close sessions.
 
-Fluent requests use `execute()` exclusively: for example,
-`session.call("echo").arg("hello").execute()`, or
-`await session.call("echo").arg("hello").execute()` with AsyncSession.
+Use `send()` with a blocking session:
+`session.call("echo").arg("hello").send()`, or
+`await session.call("echo").arg("hello")` with AsyncSession.
 The former `do()` spelling has been removed. See the
 [shared execution contract](https://github.com/xconnio/xconn/blob/main/docs/fluent-api.md).
 
@@ -112,7 +112,7 @@ with session.call("example.process").arg("input").stream(timeout=30) as call:
 ```
 
 With asyncio, use `async with await ...stream()` and `async for`. Enable input
-chunks with `stream(progressive_input=True)`, then `send(...)` and `finish(...)`.
+chunks with `stream(progressive_input=True)`, then `write(...)` and `end(...)`.
 
 ## QUIC connections
 
@@ -122,7 +122,7 @@ from xconn.quic import QUICConnection
 with QUICConnection.connect("host:443", server_name="host") as connection:
     session = connection.open_session("realm")
     try:
-        print(session.call("echo").arg("hello").execute().args)
+        print(session.call("echo").arg("hello").send().args)
     finally:
         session.close()
 ```
@@ -145,7 +145,7 @@ from xconn.webtransport import AsyncWebTransportConnection
 async with await AsyncWebTransportConnection.connect("https://host:443/wamp") as connection:
     session = await connection.open_session("realm")
     try:
-        print((await session.call("echo").arg("hello").execute()).args)
+        print((await session.call("echo").arg("hello").send()).args)
     finally:
         await session.close()
 ```
@@ -172,7 +172,7 @@ try:
     )
     async with peer.connection as connection:
         try:
-            print((await peer.call("echo").arg("hello").execute()).args)
+            print((await peer.call("echo").arg("hello").send()).args)
             async with await connection.open_channel("files") as channel:
                 await channel.write_message(b"file contents")
         finally:

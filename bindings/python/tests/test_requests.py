@@ -17,17 +17,17 @@ def test_blocking_fluent_requests_route_and_await_does_not_execute_them():
             invoked.append(True)
             return Result.create(*(inv.args or []), **(inv.kwargs or {}))
 
-        registration = session.register("fluent.echo", echo).invoke("single").execute()
+        registration = session.register("fluent.echo", echo).invoke("single").send()
         request = session.call("fluent.echo").arg("hello").kwarg("enabled", True)
         with pytest.raises(TypeError, match="AsyncSession"):
             request.__await__()
         assert not invoked
-        result = request.execute()
+        result = request.send()
         assert result.arg_str_or(0, "") == "hello"
         assert result.kwarg_bool_or("enabled", False)
         events = queue.Queue()
-        subscription = session.subscribe("fluent.events", events.put).match("exact").execute()
-        session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True).execute()
+        subscription = session.subscribe("fluent.events", events.put).match("exact").send()
+        session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True).send()
         assert events.get(timeout=3).args == [42]
         subscription.unsubscribe()
         registration.unregister()
@@ -41,7 +41,7 @@ def test_blocking_progress_input_failure_propagates_and_releases_the_call():
             release.wait(5)
             return Result()
 
-        callee.register("fluent.input", blocked).execute()
+        callee.register("fluent.input", blocked).send()
         count = 0
 
         def produce():
@@ -52,7 +52,7 @@ def test_blocking_progress_input_failure_propagates_and_releases_the_call():
             raise ValueError("input failed")
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(caller.call("fluent.input").on_input(produce).execute)
+            future = pool.submit(caller.call("fluent.input").on_input(produce).send)
             try:
                 with pytest.raises(ValueError, match="input failed"):
                     future.result(timeout=3)
@@ -93,7 +93,7 @@ def test_async_fluent_progress_callbacks_and_input_failure():
                 await release.wait()
                 return Result()
 
-            await session.register("fluent.input", blocked).execute()
+            await session.register("fluent.input", blocked).send()
             count = 0
 
             async def produce():
@@ -105,7 +105,7 @@ def test_async_fluent_progress_callbacks_and_input_failure():
 
             try:
                 with pytest.raises(ValueError, match="async input failed"):
-                    await asyncio.wait_for(session.call("fluent.input").on_input(produce).execute(), 3)
+                    await asyncio.wait_for(session.call("fluent.input").on_input(produce).send(), 3)
             finally:
                 release.set()
 
@@ -123,7 +123,7 @@ def test_async_progress_input_task_is_finished_when_call_is_cancelled():
                 await release.wait()
                 return Result()
 
-            await session.register("fluent.cancel", blocked).execute()
+            await session.register("fluent.cancel", blocked).send()
             count = 0
 
             async def produce():
@@ -137,7 +137,7 @@ def test_async_progress_input_task_is_finished_when_call_is_cancelled():
                 finally:
                     stopped.set()
 
-            task = asyncio.create_task(session.call("fluent.cancel").on_input(produce).execute())
+            task = asyncio.create_task(session.call("fluent.cancel").on_input(produce).send())
             try:
                 await asyncio.wait_for(producing.wait(), 3)
                 task.cancel()

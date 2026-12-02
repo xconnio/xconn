@@ -2,7 +2,7 @@ import { acceptStream, offerStream, type StreamOpener } from "./rpc-streams.js";
 import { Discovery } from "./discovery.js";
 import { Call } from "./call.js";
 import type { StreamOptions } from "./call.js";
-import { CallRequest, PublishRequest, RegisterRequest, SubscribeRequest } from "./requests.js";
+import { CallRequest, PublishRequest, RegisterRequest, SubscribeRequest, type RequestOperations } from "./requests.js";
 import { getNative, rustCall } from "./native.js";
 import { Code, URI } from "./constants.js";
 import { makeMessage, inspectMessage } from "./message.js";
@@ -66,6 +66,14 @@ export class Session {
     private readonly closeTimeout: number;
     private readonly streamOpener?: StreamOpener;
 
+    readonly #requestOperations: RequestOperations = {
+        call: this.#executeCall.bind(this),
+        stream: this.#openStream.bind(this),
+        publish: this.#executePublish.bind(this),
+        register: this.#executeRegister.bind(this),
+        subscribe: this.#executeSubscribe.bind(this),
+    };
+
     constructor(
         private readonly base: BaseSession,
         options: SessionOptions = {},
@@ -94,19 +102,19 @@ export class Session {
     }
 
     call(procedure: string): CallRequest {
-        return new CallRequest(this, procedure);
+        return new CallRequest(this.#requestOperations, procedure);
     }
 
     publish(topic: string): PublishRequest {
-        return new PublishRequest(this, topic);
+        return new PublishRequest(this.#requestOperations, topic);
     }
 
     register(procedure: string, handler: InvocationHandler): RegisterRequest {
-        return new RegisterRequest(this, procedure, handler);
+        return new RegisterRequest(this.#requestOperations, procedure, handler);
     }
 
     subscribe(topic: string, handler: EventHandler): SubscribeRequest {
-        return new SubscribeRequest(this, topic, handler);
+        return new SubscribeRequest(this.#requestOperations, topic, handler);
     }
 
     get details() {
@@ -240,7 +248,7 @@ export class Session {
         });
     }
 
-    async openStream(
+    async #openStream(
         procedure: string,
         args: unknown[] | null | undefined,
         kwargs: Dictionary | null | undefined,
@@ -317,7 +325,7 @@ export class Session {
         return call;
     }
 
-    async executeCall(
+    async #executeCall(
         procedure: string,
         args?: unknown[] | null,
         kwargs?: Dictionary | null,
@@ -354,10 +362,10 @@ export class Session {
         options?: Dictionary | null,
         control: CallControl = {},
     ): Promise<Result> {
-        return this.executeCall(procedure, args, kwargs, options, { ...control, onProgress: receiver });
+        return this.#executeCall(procedure, args, kwargs, options, { ...control, onProgress: receiver });
     }
 
-    async executeRegister(
+    async #executeRegister(
         procedure: string,
         endpoint: InvocationHandler,
         options?: Dictionary | null,
@@ -389,7 +397,7 @@ export class Session {
         }));
     }
 
-    async executePublish(
+    async #executePublish(
         topic: string,
         args?: unknown[] | null,
         kwargs?: Dictionary | null,
@@ -409,7 +417,7 @@ export class Session {
         return null;
     }
 
-    async executeSubscribe(topic: string, endpoint: EventHandler, options?: Dictionary | null): Promise<Subscription> {
+    async #executeSubscribe(topic: string, endpoint: EventHandler, options?: Dictionary | null): Promise<Subscription> {
         return this.subscriptionOperation(() =>
             this.request(Code.SUBSCRIBE, Code.SUBSCRIBED, { topic, options: options ?? {} }, (fields) => {
                 const handle = new Subscription(fields.subscription_id, this);

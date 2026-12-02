@@ -93,12 +93,12 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 		t,
 		second.Register("echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(inv.Args()...)
-		}).ExecuteContext(ctx).Err,
+		}).SendContext(ctx).Err,
 	)
 	require.Equal(
 		t,
 		"hello",
-		session.Call("echo").Arg("hello").ExecuteContext(ctx).ArgStringOr(0, ""),
+		session.Call("echo").Arg("hello").SendContext(ctx).ArgStringOr(0, ""),
 	)
 	outgoing, err := connection.OpenStream(ctx)
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "response", string(data))
 	require.NoError(t, session.Close())
-	require.NoError(t, second.Call("echo").ExecuteContext(ctx).Err)
+	require.NoError(t, second.Call("echo").SendContext(ctx).Err)
 	wrongPath, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
 	_, err = xconn.DialWebTransport(wrongPath, "https://"+listener.Address+"/other", config)

@@ -3,10 +3,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::Result as RpcResult;
 use xconn::{
-    async_::{
-        router::{RealmConfig, Router},
-        types::RegisterRequest,
-    },
+    async_::router::{RealmConfig, Router},
     *,
 };
 
@@ -36,18 +33,12 @@ async fn quic_sessions_and_authenticated_raw_stream() {
             .await
             .unwrap();
         second
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         assert_eq!(
-            first
-                .execute_call(CallRequest::new("echo").arg(7))
-                .await
-                .unwrap()
-                .args
-                .unwrap(),
+            first.call("echo").arg(7).send().await.unwrap().args.unwrap(),
             vec![Value::Int(7)]
         );
         let mut raw = connection.open_raw().await.unwrap();
@@ -93,18 +84,12 @@ async fn webtransport_sessions_and_authenticated_raw_stream() {
             .await
             .unwrap();
         second
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         assert_eq!(
-            first
-                .execute_call(CallRequest::new("echo").arg(9))
-                .await
-                .unwrap()
-                .args
-                .unwrap(),
+            first.call("echo").arg(9).send().await.unwrap().args.unwrap(),
             vec![Value::Int(9)]
         );
         let mut raw = connection.open_raw().await.unwrap();

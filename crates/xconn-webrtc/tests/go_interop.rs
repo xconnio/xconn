@@ -42,10 +42,7 @@ async fn rust_client_to_go_webrtc_provider() {
         )
         .await
         .unwrap();
-        let response = session
-            .execute_call(CallRequest::new("echo").arg("hello over WebRTC"))
-            .await
-            .unwrap();
+        let response = session.call("echo").arg("hello over WebRTC").send().await.unwrap();
         assert!(response.error.is_none());
         assert_eq!(response.args.unwrap(), vec![Value::Str("hello over WebRTC".into())]);
         let another = session
@@ -53,14 +50,7 @@ async fn rust_client_to_go_webrtc_provider() {
             .await
             .unwrap();
         session.close().await.unwrap();
-        assert!(
-            another
-                .execute_call(CallRequest::new("echo").arg(42))
-                .await
-                .unwrap()
-                .error
-                .is_none()
-        );
+        assert!(another.call("echo").arg(42).send().await.unwrap().error.is_none());
         another.close().await.unwrap();
         session.connection.close().await.unwrap();
         signaling.leave().await.unwrap();
@@ -77,7 +67,6 @@ async fn go_client_to_rust_webrtc_provider() {
         use xconn::async_::{
             router::{RealmConfig, Router},
             server::Server,
-            types::RegisterRequest,
         };
         use xconn_webrtc::wamp::Provider;
         let router = Router::new();
@@ -87,9 +76,8 @@ async fn go_client_to_rust_webrtc_provider() {
             .await
             .unwrap();
         local
-            .execute_register(RegisterRequest::new("rust.echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap();
         let provider = Provider::start(

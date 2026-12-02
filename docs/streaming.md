@@ -1,7 +1,7 @@
 # Progressive RPCs in Rust
 
-`execute()` returns the final result. `stream()` starts an RPC and returns an
-owned `Call`. Do not append `execute()` to `stream()`.
+`send()` returns the final result. `stream()` starts an RPC and returns an
+owned `Call`. Do not append `send()` to `stream()`.
 
 ```rust,no_run
 use xconn::StreamOptions;
@@ -12,7 +12,7 @@ let call = session.call("process").arg("first").stream_with(StreamOptions {
     progressive_results: true,
     ..Default::default()
 }).await?;
-call.finish(vec!["last".into()], Default::default()).await?;
+call.end(vec!["last".into()], Default::default()).await?;
 while let Some(result) = call.receive().await? {
     println!("{:?}: progressive={}", result.args, result.is_progress());
 }
@@ -30,10 +30,10 @@ Set `progressive_input: true` to send multiple input chunks. Set
 `progressive_results: false` to request only the final response. The stream
 options override conflicting `progress` and `receive_progress` request options.
 
-The builder's initial arguments are sent immediately. `send` adds an intermediate
-input chunk; `finish` sends the final input chunk. A final input may be empty.
-Results can continue after `finish`. A peer may also return a final result early,
-in which case further sends fail.
+The builder's initial arguments are sent immediately. `write` adds an intermediate
+input chunk; `end` sends the final input chunk. A final input may be empty.
+Results can continue after `end`. A peer may also return a final result early,
+in which case further writes fail.
 
 `receive` delivers requested progressive results and exactly one final result,
 then `None`. `Result::is_progress()` identifies intermediate replies. Application
@@ -75,7 +75,7 @@ Progressive RPCs are separate from multiplexed transport byte streams.
 ## Language bindings
 
 All bindings use `stream()` as the execution terminal, with independent input
-and result controls. Do not append `execute()`. Progressive input is off by
+and result controls. Do not append `send()`. Progressive input is off by
 default; progressive results are on. Final-only streams still receive a terminal
 success or application error.
 

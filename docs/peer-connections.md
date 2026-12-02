@@ -20,7 +20,7 @@ defer session.Close()
 result := session.Call("app.upload").
     Arg("report.pdf").
     Arg(xconn.ReadStream(file)).
-    ExecuteContext(ctx)
+    SendContext(ctx)
 ```
 
 The edge connects to the same hub and realm, then accepts direct connections:
@@ -65,10 +65,10 @@ server authentication policy.
 
 `session.Path()` reports `PathRouted`, `PathDirect`, or `PathClosed`.
 `session.DirectError()` reports the last failed negotiation and clears after success.
-`Call(...).ExecuteContext(...)` and `Call(...).StreamContext(...)` select once at
+`Call(...).SendContext(...)` and `Call(...).StreamContext(...)` select once at
 execution. All arguments, cancellation, progressive chunks and results remain on
 that selected session. Byte-stream arguments retain the existing restriction to
-`Execute`/`ExecuteContext`.
+`Send`/`SendContext`.
 
 ## Dart
 
@@ -79,7 +79,7 @@ final session = await Client(
   config: ClientConfig(authenticator: userAuthenticator, direct: const DirectConfig()),
 ).connect(hubURL, "office-pc");
 
-final result = await session.call("app.echo").arg("hello").execute();
+final result = await session.call("app.echo").arg("hello").send();
 print(await session.path());
 ```
 
@@ -183,7 +183,7 @@ let managed = peer::connect(
     || Ok(Box::new(AnonymousAuthenticator::default())),
 )?;
 let session = managed.session_for("app.echo")?;
-let result = session.call("app.echo").arg("hello").execute().await?;
+let result = session.call("app.echo").arg("hello").send().await?;
 managed.close().await; // hub remains open
 endpoint.close().await;
 ```

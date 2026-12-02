@@ -17,9 +17,9 @@ def test_quic_sessions_streams_and_certificate_validation(transport_peer):
         first = connection.open_session("realm")
         second = connection.open_session("realm")
         try:
-            assert first.call("echo").arg("first").execute().args == ["first"]
+            assert first.call("echo").arg("first").send().args == ["first"]
             first.close()
-            assert second.call("echo").arg("second").execute().args == ["second"]
+            assert second.call("echo").arg("second").send().args == ["second"]
             with connection.open_stream() as stream:
                 stream.write_all(b"hello")
                 stream.write_eof()
@@ -37,7 +37,7 @@ async def test_async_quic_and_cancelled_read(transport_peer):
     ) as connection:
         session = await connection.open_session("realm")
         try:
-            assert (await session.call("echo").arg(42).execute()).args == [42]
+            assert (await session.call("echo").arg(42).send()).args == [42]
             async with await connection.open_stream() as stream:
                 await stream.write_all(b"hi")
                 assert await stream.read() == b"hi"

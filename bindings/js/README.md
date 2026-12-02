@@ -18,17 +18,17 @@ const session = await connectAnonymous("ws://localhost:8080/ws", "realm1");
 try {
     const registration = await session
         .register("com.example.echo", invocation => new Result(invocation.args, invocation.kwargs))
-        .execute();
+        .send();
 
-    const result = await session.call("com.example.echo").arg("hello").execute();
+    const result = await session.call("com.example.echo").arg("hello").send();
     console.log(result.argString(0));
 
     const subscription = await session
         .subscribe("com.example.news", event => console.log(event.argString(0)))
-        .execute();
+        .send();
 
     await session.publish("com.example.news")
-        .arg("Hello").acknowledge().excludeMe(false).execute();
+        .arg("Hello").acknowledge().excludeMe(false).send();
 
     await subscription.unsubscribe();
     await registration.unregister();
@@ -38,7 +38,7 @@ try {
 ```
 
 `call`, `register`, `subscribe` and `publish` create inert request builders.
-`execute()` sends the operation and returns a Promise. There are no parallel
+`send()` sends the operation and returns a Promise. There are no parallel
 `callRequest`/`registerRequest`/`subscribeRequest`/`publishRequest` entry points.
 This is a fresh fluent API, not a drop-in replacement for positional xconn-js
 session methods. Common connect/authentication helpers retain their names.
@@ -89,7 +89,7 @@ try {
 Register handlers may use `await invocation.sendProgress(args, kwargs)` when the
 caller requests progressive results. `invocation.signal` observes cancellation.
 Use `.stream({ progressiveInput: true })` to send additional chunks with
-`call.send(args, kwargs)` and close input with `call.finish(args, kwargs)`. Receive
+`call.write(args, kwargs)` and close input with `call.end(args, kwargs)`. Receive
 results concurrently for long producers. Existing callback helpers remain available.
 
 Connect timeout defaults to 20 seconds and covers WASM initialization, socket
@@ -187,7 +187,7 @@ const connection = await WebTransportConnection.connect("https://router:443/wamp
 try {
     const session = await connection.openSession("realm");
     try {
-        console.log((await session.call("echo").arg("hello").execute()).args);
+        console.log((await session.call("echo").arg("hello").send()).args);
     } finally {
         await session.close();
     }
@@ -218,7 +218,7 @@ try {
         localCandidatesTopic: "to-provider",
     });
     try {
-        console.log((await peer.call("echo").arg("hello").execute()).args);
+        console.log((await peer.call("echo").arg("hello").send()).args);
         const channel = await peer.connection.openChannel("files");
         try {
             await channel.writeMessage(new TextEncoder().encode("file contents"));

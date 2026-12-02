@@ -85,8 +85,8 @@ func TestRPCStreamBridgeUploadAndDownload(t *testing.T) {
 					return api.NewResultError("app.bad_upload")
 				}
 				return api.NewResult(name, api.ReadStream(output))
-			}).ExecuteContext(f.ctx).Err)
-			result := f.caller.Call("app.echo").Arg("report.pdf").Arg(api.ReadStream(input)).ExecuteContext(f.ctx)
+			}).SendContext(f.ctx).Err)
+			result := f.caller.Call("app.echo").Arg("report.pdf").Arg(api.ReadStream(input)).SendContext(f.ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, "report.pdf", result.ArgStringOr(0, ""))
 			stream, err := result.ArgStream(1)
@@ -120,8 +120,8 @@ func TestRPCStreamBridgeBidirectionalResult(t *testing.T) {
 			}
 		}()
 		return api.NewResult(api.DuplexStream(endpoint))
-	}).ExecuteContext(f.ctx).Err)
-	result := f.caller.Call("app.shell").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := f.caller.Call("app.shell").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	lifetime := <-lifetimes
 	require.NoError(t, lifetime.Err(), "the backend context must outlive both RPC replies")
@@ -152,8 +152,8 @@ func TestRPCStreamBridgeCloseStopsTransfersWithoutClosingSharedSessions(t *testi
 	source := &blockingStreamFile{closed: make(chan struct{})}
 	require.NoError(t, f.backend.Register("app.download", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult(api.ReadStream(source))
-	}).ExecuteContext(f.ctx).Err)
-	result := f.caller.Call("app.download").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := f.caller.Call("app.download").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -174,10 +174,10 @@ func TestRPCStreamBridgeCancellationClosesTheBackendSource(t *testing.T) {
 	source := &blockingStreamFile{closed: make(chan struct{})}
 	require.NoError(t, f.backend.Register("app.download", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult(api.ReadStream(source))
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	result := f.caller.Call("app.download").ExecuteContext(ctx)
+	result := f.caller.Call("app.download").SendContext(ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)
@@ -195,8 +195,8 @@ func TestRPCStreamBridgeUnclaimedResultClosesWithTheBridge(t *testing.T) {
 	source := &blockingStreamFile{closed: make(chan struct{})}
 	require.NoError(t, f.backend.Register("app.download", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResult(api.ReadStream(source))
-	}).ExecuteContext(f.ctx).Err)
-	result := f.caller.Call("app.download").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := f.caller.Call("app.download").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	// Deliberately do not open result.ArgStream(0).
 	require.NoError(t, f.bridge.Close())
@@ -207,9 +207,9 @@ func TestRPCStreamBridgePreservesApplicationErrors(t *testing.T) {
 	f := newStreamBridgeFixture(t)
 	require.NoError(t, f.backend.Register("app.upload", func(context.Context, *api.Invocation) *api.Result {
 		return api.NewResultError("app.upload_denied", "read only")
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	source := &streamFile{Reader: bytes.NewReader([]byte("data"))}
-	result := f.caller.Call("app.upload").Arg(api.ReadStream(source)).ExecuteContext(f.ctx)
+	result := f.caller.Call("app.upload").Arg(api.ReadStream(source)).SendContext(f.ctx)
 	var app *api.Error
 	require.ErrorAs(t, result.Err, &app)
 	require.Equal(t, "app.upload_denied", app.URI)
@@ -264,7 +264,7 @@ func TestRPCStreamBridgeCallerLeaveOnlyClosesItsOwnedTarget(t *testing.T) {
 			return api.NewResult(api.ReadStream(first), inv.CallerAuthID(), inv.CallerAuthRole())
 		}
 		return api.NewResult(api.ReadStream(second), inv.CallerAuthID(), inv.CallerAuthRole())
-	}).ExecuteContext(ctx).Err)
+	}).SendContext(ctx).Err)
 	type ownedTarget struct {
 		caller  api.CallerIdentity
 		session *api.Session
@@ -293,7 +293,7 @@ func TestRPCStreamBridgeCallerLeaveOnlyClosesItsOwnedTarget(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bridge.Close() })
 	open := func(caller *api.Session, name string) io.ReadWriteCloser {
-		result := caller.Call("app.download").Arg(name).ExecuteContext(ctx)
+		result := caller.Call("app.download").Arg(name).SendContext(ctx)
 		require.NoError(t, result.Err)
 		require.Equal(t, caller.Details().AuthID(), result.ArgStringOr(1, ""))
 		require.Equal(t, caller.Details().AuthRole(), result.ArgStringOr(2, ""))
@@ -350,13 +350,13 @@ func TestRPCStreamBridgeCancellationStopsAnActiveUpload(t *testing.T) {
 		close(started)
 		_, _ = io.Copy(io.Discard, stream)
 		return api.NewResult()
-	}).ExecuteContext(f.ctx).Err)
+	}).SendContext(f.ctx).Err)
 	source := &blockingStreamFile{closed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	result := make(chan *api.Result, 1)
 	go func() {
-		result <- f.caller.Call("app.upload").Arg(api.ReadStream(source)).ExecuteContext(ctx)
+		result <- f.caller.Call("app.upload").Arg(api.ReadStream(source)).SendContext(ctx)
 	}()
 	select {
 	case <-started:
@@ -405,8 +405,8 @@ func TestRPCStreamBridgeChainPreservesHalfCloseAndLargeReply(t *testing.T) {
 			return api.NewResultError("app.connection_failed", dialErr.Error())
 		}
 		return api.NewResult(api.DuplexStream(connection))
-	}).ExecuteContext(f.ctx).Err)
-	result := f.caller.Call("app.duplex").ExecuteContext(f.ctx)
+	}).SendContext(f.ctx).Err)
+	result := f.caller.Call("app.duplex").SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	stream, err := result.ArgStream(0)
 	require.NoError(t, err)

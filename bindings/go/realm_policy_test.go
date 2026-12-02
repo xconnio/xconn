@@ -70,7 +70,7 @@ func TestAuthorizerCanReplaceItself(t *testing.T) {
 	require.NoError(t, err)
 	defer session.Close()
 	// Replacing the bridge cancels its in-flight authorization; it must not deadlock.
-	_ = session.Publish("policy.replace").Options(map[string]any{"acknowledge": true}).ExecuteContext(ctx)
+	_ = session.Publish("policy.replace").Options(map[string]any{"acknowledge": true}).SendContext(ctx)
 	select {
 	case err = <-replaced:
 		require.NoError(t, err)
@@ -79,6 +79,6 @@ func TestAuthorizerCanReplaceItself(t *testing.T) {
 	}
 	require.NoError(
 		t,
-		session.Publish("policy.replaced").Options(map[string]any{"acknowledge": true}).ExecuteContext(ctx).Err,
+		session.Publish("policy.replaced").Options(map[string]any{"acknowledge": true}).SendContext(ctx).Err,
 	)
 }

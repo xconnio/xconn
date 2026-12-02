@@ -29,9 +29,9 @@ void main() {
     await exerciseRPCStreams(first);
     final second = await connection.openSession("realm");
     addTearDown(second.close);
-    expect((await first.call("echo").arg("hello").execute()).args, ["hello"]);
+    expect((await first.call("echo").arg("hello").send()).args, ["hello"]);
     await first.close();
-    expect((await second.call("echo").arg(42).execute()).args, [42]);
+    expect((await second.call("echo").arg(42).send()).args, [42]);
     final stream = await connection.openStream();
     addTearDown(stream.close);
     await stream.writeAll(Uint8List.fromList([1, 2, 3]));
@@ -53,7 +53,7 @@ void main() {
     addTearDown(connection.close);
     final session = await connection.openSession("realm");
     addTearDown(session.close);
-    expect((await session.call("echo").arg("pinned").execute()).args, ["pinned"]);
+    expect((await session.call("echo").arg("pinned").send()).args, ["pinned"]);
     await expectLater(
       QUICConnection.connect(
         peer.addresses["quic"] as String,

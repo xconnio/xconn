@@ -7,10 +7,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::Result as RpcResult;
-use xconn::{
-    async_::{client::Client, types::RegisterRequest},
-    *,
-};
+use xconn::{async_::client::Client, *};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Files(PathBuf);
 impl Files {
@@ -136,9 +133,8 @@ async fn executable_routes_and_enforces_serializer_policy() {
                     .unwrap();
                 assert!(
                     callee
-                        .execute_register(RegisterRequest::new("echo", |inv| async move {
-                            RpcResult::new(inv.args, inv.kwargs)
-                        }))
+                        .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                        .send()
                         .await
                         .unwrap()
                         .error
@@ -149,11 +145,7 @@ async fn executable_routes_and_enforces_serializer_policy() {
                     .await
                     .unwrap();
                 assert_eq!(
-                    caller
-                        .execute_call(CallRequest::new("echo").arg("binary"))
-                        .await
-                        .unwrap()
-                        .args,
+                    caller.call("echo").arg("binary").send().await.unwrap().args,
                     Some(vec![Value::Str("binary".into())])
                 );
                 assert!(
@@ -390,18 +382,12 @@ async fn role_permissions_are_enforced_by_executable() {
         .await
         .unwrap();
     let response = session
-        .execute_register(RegisterRequest::new("forbidden", |_| async { RpcResult::args(vec![]) }))
+        .register("forbidden", |_| async { RpcResult::args(vec![]) })
+        .send()
         .await
         .unwrap();
     assert_eq!(response.error.unwrap().uri, "wamp.error.authorization_failed");
-    assert!(
-        session
-            .execute_call(CallRequest::new("absent"))
-            .await
-            .unwrap()
-            .error
-            .is_some()
-    );
+    assert!(session.call("absent").send().await.unwrap().error.is_some());
     session.leave().await.unwrap();
     child.kill().await.unwrap();
 }
@@ -424,20 +410,15 @@ async fn unix_listener_routes_and_removes_its_socket() {
         .unwrap();
     assert!(
         session
-            .execute_register(RegisterRequest::new("echo", |inv| async move {
-                RpcResult::new(inv.args, inv.kwargs)
-            }))
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
             .await
             .unwrap()
             .error
             .is_none()
     );
     assert_eq!(
-        session
-            .execute_call(CallRequest::new("echo").arg("unix"))
-            .await
-            .unwrap()
-            .args,
+        session.call("echo").arg("unix").send().await.unwrap().args,
         Some(vec![Value::Str("unix".into())])
     );
     session.leave().await.unwrap();
@@ -519,20 +500,15 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 let session = xconn::async_::session::Session::new(details, peer, JSONSerializerSpec.serializer());
                 assert!(
                     session
-                        .execute_register(RegisterRequest::new("tls.echo", |inv| async move {
-                            RpcResult::new(inv.args, inv.kwargs)
-                        }))
+                        .register("tls.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                        .send()
                         .await
                         .unwrap()
                         .error
                         .is_none()
                 );
                 assert_eq!(
-                    session
-                        .execute_call(CallRequest::new("tls.echo").arg("trusted"))
-                        .await
-                        .unwrap()
-                        .args,
+                    session.call("tls.echo").arg("trusted").send().await.unwrap().args,
                     Some(vec![Value::Str("trusted".into())])
                 );
                 session.leave().await.unwrap();
@@ -591,15 +567,14 @@ async fn websocket_client_uses_native_certificate_roots() {
         .await
         .unwrap();
     session
-        .execute_register(RegisterRequest::new("tls.client.echo", |inv| async move {
-            RpcResult::new(inv.args, inv.kwargs)
-        }))
+        .register(
+            "tls.client.echo",
+            |inv| async move { RpcResult::new(inv.args, inv.kwargs) },
+        )
+        .send()
         .await
         .unwrap();
-    let result = session
-        .execute_call(CallRequest::new("tls.client.echo").arg("trusted"))
-        .await
-        .unwrap();
+    let result = session.call("tls.client.echo").arg("trusted").send().await.unwrap();
     assert_eq!(result.args, Some(vec![Value::Str("trusted".into())]));
     session.leave().await.unwrap();
 }
@@ -624,7 +599,7 @@ async fn assert_rpc_stream(caller: &xconn::async_::session::Session, callee: &xc
         .await
         .unwrap();
     assert!(registered.error.is_none());
-    let result = caller.execute_call(CallRequest::new("stream")).await.unwrap();
+    let result = caller.call("stream").send().await.unwrap();
     let mut stream = caller.open_stream_argument(&result.args.unwrap()[0]).await.unwrap();
     let mut received = Vec::new();
     stream.read_to_end(&mut received).await.unwrap();
@@ -1008,7 +983,7 @@ async fn executable_exposes_management_only_to_authorized_roles() {
             .connect(&url, REALM)
             .await
             .unwrap();
-        let listed = viewer.execute_call(CallRequest::new(LIST_REALMS)).await.unwrap();
+        let listed = viewer.call(LIST_REALMS).send().await.unwrap();
         let realms = listed.args.unwrap();
         let Value::List(realms) = &realms[0] else {
             panic!("expected a realm list");
@@ -1020,8 +995,8 @@ async fn executable_exposes_management_only_to_authorized_roles() {
             .connect(&url, "realm")
             .await
             .unwrap();
-        let kill = || CallRequest::new(KILL_SESSION).arg("realm").arg(user.details().id());
-        let denied = viewer.execute_call(kill()).await.unwrap();
+        let user_id = user.details().id();
+        let denied = viewer.call(KILL_SESSION).arg("realm").arg(user_id).send().await.unwrap();
         assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
 
         let admin = ticket_client("admin", "admin-secret")
@@ -1029,16 +1004,16 @@ async fn executable_exposes_management_only_to_authorized_roles() {
             .await
             .unwrap();
         let listed = admin
-            .execute_call(CallRequest::new(LIST_SESSIONS).arg("realm"))
+            .call(LIST_SESSIONS).arg("realm").send()
             .await
             .unwrap();
         assert_eq!(listed.kwargs.unwrap()["total"], Value::Int(1));
-        let self_kill = CallRequest::new(KILL_SESSION).arg(REALM).arg(admin.details().id());
+        let self_kill = admin.call(KILL_SESSION).arg(REALM).arg(admin.details().id());
         assert_eq!(
-            admin.execute_call(self_kill).await.unwrap().error.unwrap().uri,
+            self_kill.send().await.unwrap().error.unwrap().uri,
             "wamp.error.invalid_argument"
         );
-        assert!(admin.execute_call(kill()).await.unwrap().error.is_none());
+        assert!(admin.call(KILL_SESSION).arg("realm").arg(user_id).send().await.unwrap().error.is_none());
         user.wait_disconnect().await;
         child.kill().await.unwrap();
     })
@@ -1066,7 +1041,7 @@ async fn management_procedures_are_absent_when_disabled() {
         .connect(&format!("ws://{address}"), REALM)
         .await
         .unwrap();
-        let reply = admin.execute_call(CallRequest::new(LIST_REALMS)).await.unwrap();
+        let reply = admin.call(LIST_REALMS).send().await.unwrap();
         assert_eq!(reply.error.unwrap().uri, "wamp.error.no_such_procedure");
         child.kill().await.unwrap();
     })
@@ -1121,23 +1096,37 @@ authenticators:
 "#,
         )
         .unwrap();
-        let create = || CallRequest::new(CREATE_REALM).arg(realm).arg(spec.clone());
-        let remove = |realm: &str| CallRequest::new(REMOVE_REALM).arg(realm);
+
         assert_eq!(
-            viewer.execute_call(create()).await.unwrap().error.unwrap().uri,
+            viewer
+                .call(CREATE_REALM)
+                .arg(realm)
+                .arg(spec.clone())
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.authorization_failed"
         );
         assert_eq!(
-            admin.execute_call(remove("realm")).await.unwrap().error.unwrap().uri,
+            admin
+                .call(REMOVE_REALM)
+                .arg("realm")
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.no_such_realm"
         );
         assert_eq!(
-            admin.execute_call(remove(REALM)).await.unwrap().error.unwrap().uri,
-            "wamp.error.invalid_argument"
-        );
-        assert_eq!(
             admin
-                .execute_call(CallRequest::new(CREATE_REALM).arg(realm).arg(Value::Null))
+                .call(REMOVE_REALM)
+                .arg(REALM)
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -1145,9 +1134,41 @@ authenticators:
                 .uri,
             "wamp.error.invalid_argument"
         );
-        assert!(admin.execute_call(create()).await.unwrap().error.is_none());
         assert_eq!(
-            admin.execute_call(create()).await.unwrap().error.unwrap().uri,
+            admin
+                .call(CREATE_REALM)
+                .arg(realm)
+                .arg(Value::Null)
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
+            "wamp.error.invalid_argument"
+        );
+        assert!(
+            admin
+                .call(CREATE_REALM)
+                .arg(realm)
+                .arg(spec.clone())
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
+        assert_eq!(
+            admin
+                .call(CREATE_REALM)
+                .arg(realm)
+                .arg(spec.clone())
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.already_exists"
         );
         assert!(ticket_client("member", "wrong").connect(&url, realm).await.is_err());
@@ -1157,18 +1178,27 @@ authenticators:
             .unwrap();
         assert!(
             member
-                .execute_register(RegisterRequest::new("echo", |_| async { RpcResult::arg("ok") }))
+                .register("echo", |_| async { RpcResult::arg("ok") })
+                .send()
                 .await
                 .unwrap()
                 .error
                 .is_none()
         );
         assert_eq!(
-            member.execute_call(CallRequest::new("echo")).await.unwrap().args,
+            member.call("echo").send().await.unwrap().args,
             Some(vec![Value::Str("ok".into())])
         );
         assert_eq!(
-            viewer.execute_call(remove(realm)).await.unwrap().error.unwrap().uri,
+            viewer
+                .call(REMOVE_REALM)
+                .arg(realm)
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.authorization_failed"
         );
         let request = tungstenite::ClientRequestBuilder::new(url.parse().unwrap()).with_sub_protocol("wamp.2.json");
@@ -1183,7 +1213,16 @@ authenticators:
         let reply = pending.next().await.unwrap().unwrap().into_data().to_vec();
         assert!(serializer.deserialize(reply).unwrap().as_any().is::<Challenge>());
 
-        assert!(admin.execute_call(remove(realm)).await.unwrap().error.is_none());
+        assert!(
+            admin
+                .call(REMOVE_REALM)
+                .arg(realm)
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
         member.wait_disconnect().await;
         assert!(
             ticket_client("member", "member-secret")
@@ -1192,10 +1231,28 @@ authenticators:
                 .is_err()
         );
         assert_eq!(
-            admin.execute_call(remove(realm)).await.unwrap().error.unwrap().uri,
+            admin
+                .call(REMOVE_REALM)
+                .arg(realm)
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.no_such_realm"
         );
-        assert!(admin.execute_call(create()).await.unwrap().error.is_none());
+        assert!(
+            admin
+                .call(CREATE_REALM)
+                .arg(realm)
+                .arg(spec.clone())
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
         pending
             .send(tungstenite::Message::Text(r#"[5,"member-secret",{}]"#.into()))
             .await
@@ -1300,7 +1357,7 @@ authenticators:"#,
         let started = requested.clone();
         let proceed = release.clone();
         let registered = provider
-            .execute_register(RegisterRequest::new("fixture.inventory.list", move |inv| {
+            .register("fixture.inventory.list", move |inv| {
                 let started = started.clone();
                 let proceed = proceed.clone();
                 async move {
@@ -1319,14 +1376,14 @@ authenticators:"#,
                             .collect(),
                     ))
                 }
-            }))
+            })
+            .send()
             .await
             .unwrap();
         assert!(registered.error.is_none());
         requested.notified().await;
 
-        let update =
-            |procedure, realm, authid| provider.execute_call(CallRequest::new(procedure).arg(realm).arg(authid));
+        let update = |procedure, realm, authid| provider.call(procedure).arg(realm).arg(authid).send();
         assert!(
             update("fixture.inventory.remove", "machine.removed", "b")
                 .await
@@ -1355,7 +1412,7 @@ authenticators:"#,
             .connect(&url, REALM)
             .await
             .unwrap();
-        let list = || admin.execute_call(CallRequest::new(LIST_REALMS));
+        let list = || admin.call(LIST_REALMS).send();
         let reply = list().await.unwrap();
         let Some([Value::List(realms)]) = reply.args.as_deref() else {
             panic!("expected realm list")
@@ -1497,7 +1554,7 @@ authenticators:
                     ("authid".into(), Value::Str("host".into())),
                 ]))]))
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
@@ -1520,7 +1577,7 @@ authenticators:
                     ("authrole".into(), Value::Str(role.into())),
                 ])))
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
@@ -1542,7 +1599,7 @@ authenticators:
                     ("authrole".into(), Value::Str(role.into())),
                 ])))
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
@@ -1568,7 +1625,7 @@ authenticators:
                     ])))
                 }
             })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
@@ -1621,29 +1678,29 @@ authenticators:
             .unwrap();
         let registration = host
             .register("fixture.echo", |_| async { RpcResult::arg("ok") })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
         assert_eq!(
-            member.call("fixture.echo").execute().await.unwrap().args,
+            member.call("fixture.echo").send().await.unwrap().args,
             Some(vec![Value::Str("ok".into())])
         );
         assert_eq!(
-            guest.call("fixture.echo").execute().await.unwrap().args,
+            guest.call("fixture.echo").send().await.unwrap().args,
             Some(vec![Value::Str("ok".into())])
         );
         let host_on_control = client(crypto("host", "66")).connect(&url, "control").await.unwrap();
         let registration = provider
             .register("fixture.machine.host", |_| async { RpcResult::default() })
-            .execute()
+            .send()
             .await
             .unwrap();
         assert!(registration.error.is_none());
         assert!(
             host_on_control
                 .call("fixture.machine.host")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -1652,7 +1709,7 @@ authenticators:
         assert_eq!(
             host_on_control
                 .call("fixture.machine.other")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -1677,7 +1734,7 @@ authenticators:
                 .call("fixture.remove")
                 .arg("test.machine")
                 .arg("host")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error
@@ -1688,7 +1745,7 @@ authenticators:
         assert_eq!(
             host_on_control
                 .call("fixture.machine.host")
-                .execute()
+                .send()
                 .await
                 .unwrap()
                 .error

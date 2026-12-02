@@ -95,7 +95,7 @@ func serveStreamingPeer(t *testing.T) {
 		},
 	}
 	for name, handler := range handlers {
-		require.NoError(t, session.Register("go."+name, handler).Execute().Err)
+		require.NoError(t, session.Register("go."+name, handler).Send().Err)
 	}
 	require.NoError(t, json.NewEncoder(os.Stdout).Encode(map[string]string{
 		"ws": "ws://" + websocket.Address, "rs": "rs://" + rawsocket.Address,
@@ -121,12 +121,12 @@ func verifyStreamingPeer(t *testing.T, ctx context.Context, session *xconn.Sessi
 	}
 	receiving := make(chan received, 1)
 	go func() { result, receiveErr := call.Receive(ctx); receiving <- received{result, receiveErr} }()
-	require.NoError(t, call.Send(ctx, []any{"second"}, map[string]any{"marker": "middle"}))
+	require.NoError(t, call.Write(ctx, []any{"second"}, map[string]any{"marker": "middle"}))
 	next := <-receiving
 	require.NoError(t, next.err)
 	require.Equal(t, []any{"second"}, next.result.Args)
 	require.Equal(t, "middle", next.result.Kwargs["marker"])
-	require.NoError(t, call.Finish(ctx, []any{"last"}, map[string]any{"marker": "final"}))
+	require.NoError(t, call.End(ctx, []any{"last"}, map[string]any{"marker": "final"}))
 	last, err := call.Receive(ctx)
 	require.NoError(t, err)
 	require.True(t, last.Progress())
@@ -175,7 +175,7 @@ func verifyStreamingPeer(t *testing.T, ctx context.Context, session *xconn.Sessi
 		}
 		stop()
 		require.Eventually(t, func() bool {
-			reply := session.Call("python.cancelled").Arg(token).ExecuteContext(ctx)
+			reply := session.Call("python.cancelled").Arg(token).SendContext(ctx)
 			return reply.Err == nil && reply.ArgBoolOr(0, false)
 		}, 3*time.Second, 10*time.Millisecond)
 	}

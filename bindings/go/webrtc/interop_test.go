@@ -51,14 +51,14 @@ func TestRustBackedClientToOriginalGoProvider(t *testing.T) {
 			require.NoError(t, err)
 			defer session.Connection().CloseContext(context.WithoutCancel(ctx))
 			defer session.CloseContext(context.WithoutCancel(ctx))
-			result := session.Call("echo").Arg("original Go provider").ExecuteContext(ctx)
+			result := session.Call("echo").Arg("original Go provider").SendContext(ctx)
 			require.NoError(t, result.Err)
 			require.Equal(t, "original Go provider", result.ArgStringOr(0, ""))
 			another, err := session.OpenSessionContext(ctx, "realm", nil)
 			require.NoError(t, err)
 			defer another.CloseContext(context.WithoutCancel(ctx))
 			require.NoError(t, session.CloseContext(context.WithoutCancel(ctx)))
-			require.NoError(t, another.Call("echo").Arg("independent").ExecuteContext(ctx).Err)
+			require.NoError(t, another.Call("echo").Arg("independent").SendContext(ctx).Err)
 		})
 	}
 }
@@ -71,7 +71,7 @@ func TestOriginalGoClientToRustBackedProvider(t *testing.T) {
 	defer listener.Close()
 	result := f.callee.Register("rust.echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult(inv.Args()...)
-	}).Execute()
+	}).Send()
 	require.NoError(t, result.Err)
 	output, err := exec.CommandContext(f.ctx, binary, "rtc-client", "ws://"+listener.Address).CombinedOutput()
 	require.NoError(t, err, string(output))

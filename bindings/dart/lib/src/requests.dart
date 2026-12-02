@@ -1,11 +1,7 @@
 // Fluent builders retain the established request chaining API.
 // ignore_for_file: avoid_returning_this
 
-import "dart:async";
-
-import "package:xconn/src/call.dart";
-import "package:xconn/src/session.dart";
-import "package:xconn/src/types.dart";
+part of "session.dart";
 
 /// A request is one operation, even when its Future has multiple listeners.
 abstract class _Request<T> implements Future<T> {
@@ -13,25 +9,24 @@ abstract class _Request<T> implements Future<T> {
 
   Future<T> _run();
 
-  Future<T> execute() => _completion ??= Future<T>.sync(_run);
+  Future<T> send() => _completion ??= Future<T>.sync(_run);
 
   @override
-  Stream<T> asStream() => execute().asStream();
+  Stream<T> asStream() => send().asStream();
 
   @override
-  Future<T> catchError(Function onError, {bool Function(Object error)? test}) =>
-      execute().catchError(onError, test: test);
+  Future<T> catchError(Function onError, {bool Function(Object error)? test}) => send().catchError(onError, test: test);
 
   @override
   Future<R> then<R>(FutureOr<R> Function(T value) onValue, {Function? onError}) =>
-      execute().then(onValue, onError: onError);
+      send().then(onValue, onError: onError);
 
   @override
   Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) =>
-      execute().timeout(timeLimit, onTimeout: onTimeout);
+      send().timeout(timeLimit, onTimeout: onTimeout);
 
   @override
-  Future<T> whenComplete(FutureOr<void> Function() action) => execute().whenComplete(action);
+  Future<T> whenComplete(FutureOr<void> Function() action) => send().whenComplete(action);
 }
 
 class CallRequest extends _Request<Result> {
@@ -105,10 +100,10 @@ class CallRequest extends _Request<Result> {
     }
 
     if (_progressReceiver != null || _progressSender != null) {
-      throw StateError("streaming calls use send/finish/receive instead of callbacks");
+      throw StateError("streaming calls use write/end/receive instead of callbacks");
     }
 
-    return sess.openStream(
+    return sess._openStream(
       this,
       progressiveInput: progressiveInput,
       progressiveResults: progressiveResults,
@@ -125,7 +120,7 @@ class CallRequest extends _Request<Result> {
       throw StateError("CallRequest is not attached to a session");
     }
 
-    return sess.executeCall(this);
+    return sess._executeCall(this);
   }
 }
 
@@ -166,7 +161,7 @@ class RegisterRequest extends _Request<Registration> {
       throw StateError("RegisterRequest is not attached to a session");
     }
 
-    return sess.executeRegister(this);
+    return sess._executeRegister(this);
   }
 }
 
@@ -222,7 +217,7 @@ class PublishRequest extends _Request<void> {
       throw StateError("PublishRequest is not attached to a session");
     }
 
-    return sess.executePublish(this);
+    return sess._executePublish(this);
   }
 }
 
@@ -259,6 +254,6 @@ class SubscribeRequest extends _Request<Subscription> {
       throw StateError("SubscribeRequest is not attached to a session");
     }
 
-    return sess.executeSubscribe(this);
+    return sess._executeSubscribe(this);
   }
 }

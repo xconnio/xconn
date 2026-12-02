@@ -6,10 +6,10 @@
 use super::bridge::Caller;
 use crate::async_::{
     session::{Session, Subscription},
-    types::{RegisterRequest, SubscribeRequest},
+    types::SubscribeRequest,
 };
 use crate::wampproto::messages::schema::WireValue;
-use crate::{CallRequest, Error, RpcResult, Value};
+use crate::{Error, RpcResult, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -210,7 +210,7 @@ impl DiscoveryService {
         for method in ["advertise", "withdraw", "get", "list"] {
             let directory = directory.clone();
             let response = session
-                .execute_register(RegisterRequest::new(format!("{prefix}.{method}"), move |invocation| {
+                .register(&format!("{prefix}.{method}"), move |invocation| {
                     let directory = directory.clone();
                     async move {
                         let caller = match Directory::caller(&invocation.details) {
@@ -219,7 +219,8 @@ impl DiscoveryService {
                         };
                         directory.apply(method, &invocation.args, caller)
                     }
-                }))
+                })
+                .send()
                 .await?;
             if let Some(error) = response.error {
                 return Err(Error::application(error));
@@ -314,7 +315,9 @@ impl DiscoveryClient {
         }
         let response = self
             .session
-            .execute_call(CallRequest::new(format!("{}.{method}", self.prefix)).args(args))
+            .call(&format!("{}.{method}", self.prefix))
+            .args(args)
+            .send()
             .await?;
         if let Some(error) = response.error {
             return Err(Error::application(error));

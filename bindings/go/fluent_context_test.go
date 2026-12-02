@@ -17,11 +17,11 @@ func TestFluentTerminalsPropagateCancelledContext(t *testing.T) {
 	cancel()
 	registered := session.Register("test.cancelled", func(context.Context, *xconn.Invocation) *xconn.Result {
 		return xconn.NewResult()
-	}).ExecuteContext(ctx)
+	}).SendContext(ctx)
 	require.ErrorIs(t, registered.Err, context.Canceled)
-	subscribed := session.Subscribe("test.cancelled", func(*xconn.Event) {}).ExecuteContext(ctx)
+	subscribed := session.Subscribe("test.cancelled", func(*xconn.Event) {}).SendContext(ctx)
 	require.ErrorIs(t, subscribed.Err, context.Canceled)
-	published := session.Publish("test.cancelled").ExecuteContext(ctx)
+	published := session.Publish("test.cancelled").SendContext(ctx)
 	require.ErrorIs(t, published.Err, context.Canceled)
 	require.True(t, session.Connected())
 }
