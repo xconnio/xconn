@@ -227,7 +227,7 @@ def test_async_close_releases_pending_call_and_interrupts_callee():
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
-def test_concurrent_progress_callbacks_keep_their_invocation_identity():
+def test_concurrent_streams_keep_their_invocation_identity():
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -246,9 +246,14 @@ def test_concurrent_progress_callbacks_keep_their_invocation_identity():
         callee.register("progress.identity", handler).send()
 
         def call(name):
-            request = caller.call("progress.identity").arg(name)
-            request.on_progress(lambda result: updates[name].append(result.args[0]))
-            return request.send()
+            with caller.call("progress.identity").arg(name).stream() as call:
+                progress = call.receive()
+                assert progress.progress
+                updates[name].append(progress.args[0])
+                final = call.receive()
+                assert not final.progress
+                assert call.receive() is None
+                return final
 
         with ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(call, "first")

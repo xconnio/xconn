@@ -52,8 +52,6 @@ class CallRequest(_Request):
         self._args: list[Any] | None = None
         self._kwargs: dict[str, Any] | None = None
         self._options: dict[str, Any] = {}
-        self._progress_receiver: Callable | None = None
-        self._progress_sender: Callable | None = None
 
     @property
     def arguments(self) -> list[Any] | None:
@@ -66,14 +64,6 @@ class CallRequest(_Request):
     @property
     def request_options(self) -> dict[str, Any] | None:
         return self._options if self._options else None
-
-    @property
-    def progress_receiver(self) -> Callable | None:
-        return self._progress_receiver
-
-    @property
-    def progress_sender(self) -> Callable | None:
-        return self._progress_sender
 
     def arg(self, val: Any) -> CallRequest:
         if self._args is None:
@@ -111,23 +101,12 @@ class CallRequest(_Request):
         self._options.update(options)
         return self
 
-    def on_progress(self, receiver: Callable) -> CallRequest:
-        self._progress_receiver = receiver
-        return self
-
-    def on_input(self, sender: Callable) -> CallRequest:
-        self._progress_sender = sender
-        return self
-
     def stream(self, *, progressive_input=False, progressive_results=True, buffer_size=32, timeout=None):
         """Open an RPC with independently configurable progressive input and results."""
         from .call import Call
 
         if self._session is None:
             raise RuntimeError("CallRequest is not attached to a session")
-
-        if self._progress_receiver is not None or self._progress_sender is not None:
-            raise ValueError("streaming calls use write/end/receive instead of callbacks")
 
         if not isinstance(progressive_input, bool):
             raise TypeError("progressive_input must be a boolean")
