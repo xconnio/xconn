@@ -168,8 +168,11 @@ pub fn validate_cra_parameters(iterations: i64, keylen: i64) -> Result<(u32, usi
 
 /// Current UTC timestamp in WAMP-CRA's millisecond format.
 pub fn utcnow() -> String {
-    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    let format =
+        time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
+    time::OffsetDateTime::from(std::time::SystemTime::now())
+        .format(format)
+        .expect("a UTC timestamp always formats")
 }
 
 /// Build the complete JSON challenge; callers sign this exact string.
