@@ -120,6 +120,28 @@ fn deserialize_value<'de, D: serde::Deserializer<'de>>(
             Ok(Value::Bytes(ByteArray(value.into())))
         }
 
+        // CBOR bignums (tags 2 and 3) arrive as 128-bit integers. Keep their
+        // big-endian magnitude as bytes, as the CBOR decoder always has; a
+        // negative bignum -1 - n carries n.
+        fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<Value, E> {
+            let bytes = value.to_be_bytes();
+            let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(bytes.len());
+            Ok(Value::Bytes(ByteArray(bytes[start..].to_vec())))
+        }
+
+        fn visit_i128<E: serde::de::Error>(self, value: i128) -> Result<Value, E> {
+            self.visit_u128(if value < 0 { !value } else { value } as u128)
+        }
+
+        // A CBOR tag arrives as an enum around the tagged value; drop the tag.
+        fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {
+            use serde::de::VariantAccess;
+            let (_, value): (serde::de::IgnoredAny, _) = data.variant()?;
+            value.newtype_variant_seed(ValueSeed {
+                preserve_unsigned: self.preserve_unsigned,
+            })
+        }
+
         fn visit_byte_buf<E: serde::de::Error>(self, value: Vec<u8>) -> Result<Value, E> {
             Ok(Value::Bytes(ByteArray(value)))
         }

@@ -52,7 +52,7 @@ fn independently_encoded_messages_decode_and_reencode_in_every_format() {
         let encodings = [
             serde_json::to_vec(&values).unwrap(),
             rmp_serde::to_vec(&values).unwrap(),
-            serde_cbor::to_vec(&values).unwrap(),
+            cbor(&values),
         ];
         for (serializer, wire) in serializers().iter().zip(encodings) {
             let message = serializer
@@ -84,7 +84,7 @@ fn invalid_messages_are_errors_in_every_format() {
         let encodings = [
             serde_json::to_vec(&values).unwrap(),
             rmp_serde::to_vec(&values).unwrap(),
-            serde_cbor::to_vec(&values).unwrap(),
+            cbor(&values),
         ];
         for (serializer, wire) in serializers().iter().zip(encodings) {
             assert!(serializer.deserialize(wire).is_err(), "{serializer:?}: {fixture}");
@@ -106,4 +106,82 @@ fn known_wire_bytes_match_each_serializer() {
     {
         assert_eq!(serializer.serialize(message.as_ref()).unwrap(), expected);
     }
+}
+
+/// Bytes serde_cbor produced, which peers already decode: floats use the
+/// shortest lossless width, as they do in Go and Python CBOR encoders.
+#[test]
+fn cbor_wire_bytes_are_unchanged() {
+    use wampproto::messages::types::ByteArray;
+    use wampproto::serializers::codec::Codec;
+    for (value, expected) in [
+        (Value::Null, "f6"),
+        (Value::Int(24), "1818"),
+        (Value::Int(-25), "3818"),
+        (Value::Int(i64::MIN), "3b7fffffffffffffff"),
+        (Value::UInt(u64::MAX), "1bffffffffffffffff"),
+        (Value::Float(1.5), "f93e00"),
+        (Value::Float(-0.0), "f98000"),
+        (Value::Float(100000.0), "fa47c35000"),
+        (Value::Float(0.1), "fb3fb999999999999a"),
+        (Value::Float(f64::INFINITY), "f97c00"),
+        (Value::Float(f64::NAN), "f97e00"),
+        (Value::Str("héllo".into()), "6668c3a96c6c6f"),
+        (Value::Bytes(ByteArray(vec![1, 2, 3])), "43010203"),
+        (
+            Value::List(vec![
+                Value::Int(48),
+                Value::Dict(Default::default()),
+                Value::Str("proc".into()),
+            ]),
+            "831830a06470726f63",
+        ),
+    ] {
+        assert_eq!(hex::encode(Codec::Cbor.encode(&value).unwrap()), expected, "{value:?}");
+        let decoded: Value = Codec::Cbor.decode(&hex::decode(expected).unwrap()).unwrap();
+        if !matches!(value, Value::Float(float) if float.is_nan()) {
+            assert_eq!(decoded, value);
+        }
+    }
+    // Input other encoders produce decodes as it did with serde_cbor.
+    let list = |values: Vec<Value>| Value::List(values);
+    for (wire, expected) in [
+        // A self-describe tag around a message, and an epoch time tag.
+        (
+            "d9d9f7831101c11a5f5e1000",
+            list(vec![Value::Int(17), Value::Int(1), Value::Int(1600000000)]),
+        ),
+        // Bignums keep their magnitude bytes: 2^64, and -1 - 2^64.
+        (
+            "c249010000000000000000",
+            Value::Bytes(ByteArray(vec![1, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ),
+        (
+            "c349010000000000000000",
+            Value::Bytes(ByteArray(vec![1, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ),
+        ("9f0102ff", list(vec![Value::Int(1), Value::Int(2)])),
+        ("fa3f000000", Value::Float(0.5)),
+    ] {
+        assert_eq!(
+            Codec::Cbor.decode::<Value>(&hex::decode(wire).unwrap()).unwrap(),
+            expected,
+            "{wire}"
+        );
+    }
+    // A complete value followed by more bytes is not one CBOR message.
+    assert!(Codec::Cbor.decode::<Value>(&[0x01, 0x02]).is_err());
+    // Nesting is limited as before.
+    assert!(Codec::Cbor.decode::<Value>(&[0x81; 129]).is_err());
+    assert!(
+        Codec::Cbor
+            .decode::<Value>(&[[0x81; 100].as_slice(), &[0x01]].concat())
+            .is_ok()
+    );
+}
+
+fn cbor(values: &[Value]) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::into_writer(values, &mut out).unwrap();
+    out
 }
