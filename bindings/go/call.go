@@ -37,6 +37,12 @@ type Call struct {
 	terminal  error
 	stop      func() bool
 	receiving atomic.Bool
+	pending   <-chan callReply
+}
+
+type callReply struct {
+	value any
+	err   error
 }
 
 // Stream starts a call with a background lifetime context. Accepts zero or one options value.
@@ -85,6 +91,12 @@ func (r *CallRequest) StreamContext(ctx context.Context, options ...StreamOption
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !r.state.CompareAndSwap(callRequestReady, callRequestStreaming) {
+		return nil, fmt.Errorf("call request already started")
+	}
 	lifetime, cancel := context.WithCancel(ctx)
 	value, err := session.request(lifetime, "stream_open", map[string]any{
 		"uri": r.procedure, "args": r.args, "kwargs": r.kwargs, "options": r.options,
@@ -111,6 +123,7 @@ func (r *CallRequest) StreamContext(ctx context.Context, options ...StreamOption
 
 // Receive returns progress updates, then the final Result, then io.EOF.
 // Application errors are returned through error, retaining their WAMP URI and payload.
+// Cancelling ctx stops this wait. A later Receive can still read the reply.
 func (c *Call) Receive(ctx context.Context) (*Result, error) {
 	if !c.receiving.CompareAndSwap(false, true) {
 		return nil, fmt.Errorf("another Receive is already pending")
@@ -123,35 +136,70 @@ func (c *Call) Receive(ctx context.Context) (*Result, error) {
 		err := c.terminal
 		c.terminal = io.EOF
 		c.mu.Unlock()
+		c.pending = nil
 		return nil, err
 	}
 
 	c.mu.Unlock()
-	value, err := invoke(ctx, "stream_receive", map[string]any{"handle": c.handle})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, c.receiveWaitError(err)
+	}
+
+	if c.pending == nil {
+		// Keep the native receive alive across interrupted waits so a reply
+		// arriving at the deadline can still be read by the next waiter.
+		pending := make(chan callReply, 1)
+		c.pending = pending
+		go func() {
+			value, err := invoke(c.ctx, "stream_receive", map[string]any{"handle": c.handle})
+			pending <- callReply{value: value, err: err}
+		}()
+	}
+
+	var reply callReply
+	select {
+	case <-ctx.Done():
+		return nil, c.receiveWaitError(ctx.Err())
+	case reply = <-c.pending:
+		c.pending = nil
+	}
+
+	if err := reply.err; err != nil {
+		c.terminate(err, false)
 		c.mu.Lock()
 
-		if c.closed && !errors.Is(c.terminal, io.EOF) {
+		if !errors.Is(c.terminal, io.EOF) {
 			err = c.terminal
 			c.terminal = io.EOF
 		}
 
 		c.mu.Unlock()
-		c.terminate(err, false)
 		return nil, err
 	}
 
-	if value == nil {
+	if reply.value == nil {
 		c.terminate(io.EOF, false)
 		return nil, io.EOF
 	}
 
-	result := decodeResult(value)
+	result := decodeResult(reply.value)
 	if result.Details["progress"] != true {
 		c.terminate(io.EOF, false)
 	}
 
 	return result, nil
+}
+
+func (c *Call) receiveWaitError(err error) error {
+	if cause := c.ctx.Err(); cause != nil {
+		c.terminate(cause, true)
+		c.mu.Lock()
+		err = c.terminal
+		c.terminal = io.EOF
+		c.mu.Unlock()
+		c.pending = nil
+	}
+	return err
 }
 
 // Write sends an intermediate progressive input.
