@@ -167,21 +167,10 @@ class AsyncSession:
         return SubscribeRequest(topic, event_handler, session=self)
 
     async def _execute_call(self, req: CallRequest):
-        if req.progress_receiver is not None or req.progress_sender is not None:
-            return await self._call_stream(
-                req.procedure,
-                args=req.arguments,
-                kwargs=req.keyword_arguments,
-                options=req.request_options,
-                on_progress=req.progress_receiver,
-                on_input=req.progress_sender,
+        return bridge.result(
+            await self._request(
+                "call", uri=req.procedure, args=req.arguments, kwargs=req.keyword_arguments, options=req.request_options
             )
-
-        return await self._call(
-            req.procedure,
-            args=req.arguments,
-            kwargs=req.keyword_arguments,
-            options=req.request_options,
         )
 
     async def _execute_register(self, req: RegisterRequest):
@@ -197,97 +186,6 @@ class AsyncSession:
 
     async def _execute_subscribe(self, req: SubscribeRequest):
         return await self._subscribe(req.topic, req.handler, options=req.request_options)
-
-    async def _call_stream(
-        self,
-        procedure: str,
-        args=None,
-        kwargs=None,
-        options=None,
-        on_progress=None,
-        on_input=None,
-    ):
-        first = None
-
-        if on_input is not None:
-            first = on_input()
-
-            if inspect.isawaitable(first):
-                first = await first
-
-            if first is not None:
-                args = first.args
-                kwargs = first.kwargs
-                options = {**(options or {}), **(first.options or {})}
-
-        response = await self._request("call_open", uri=procedure, args=args, kwargs=kwargs, options=options)
-        handle = response["handle"]
-
-        async def send_inputs():
-            more = first.options.get("progress") is True if (first and first.options) else False
-
-            while more:
-                next_in = on_input()
-
-                if inspect.isawaitable(next_in):
-                    next_in = await next_in
-
-                more = next_in.options.get("progress") is True if (next_in and next_in.options) else False
-                await bridge.execute_async(
-                    "call_input",
-                    handle=handle,
-                    args=next_in.args if next_in else None,
-                    kwargs=next_in.kwargs if next_in else None,
-                    more=more,
-                )
-
-        input_task = None
-
-        if on_input is not None and first and first.options and first.options.get("progress") is True:
-            input_task = asyncio.create_task(send_inputs())
-
-        pending_next = None
-        watch_input = input_task is not None
-
-        try:
-            while True:
-                if pending_next is None:
-                    pending_next = asyncio.create_task(bridge.execute_async("call_next", handle=handle))
-
-                if watch_input:
-                    done, _ = await asyncio.wait((pending_next, input_task), return_when=asyncio.FIRST_COMPLETED)
-
-                    if input_task in done:
-                        input_task.result()
-                        watch_input = False
-
-                    if pending_next not in done:
-                        continue
-
-                res = bridge.result(await pending_next)
-                pending_next = None
-
-                if not (res.details and res.details.get("progress") is True):
-                    return res
-
-                if on_progress is not None:
-                    result = on_progress(res)
-
-                    if inspect.isawaitable(result):
-                        await result
-        finally:
-            tasks = [task for task in (input_task, pending_next) if task is not None]
-
-            for task in tasks:
-                task.cancel()
-
-            try:
-                bridge.execute("close", handle=handle)
-            finally:
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-    async def _call(self, procedure, args=None, kwargs=None, options=None):
-        return bridge.result(await self._request("call", uri=procedure, args=args, kwargs=kwargs, options=options))
 
     async def _register(self, procedure, invocation_handler, options=None):
         if not callable(invocation_handler):

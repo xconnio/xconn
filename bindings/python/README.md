@@ -104,8 +104,16 @@ with session.call("example.process").arg("input").stream(timeout=30) as call:
         print(result.args, result.progress)
 ```
 
-With asyncio, use `async with await ...stream()` and `async for`. Enable input
-chunks with `stream(progressive_input=True)`, then `write(...)` and `end(...)`.
+With asyncio, use `async with` and `async for`:
+
+```python
+async with await session.call("example.process").arg("input").stream(timeout=30) as call:
+    async for result in call:
+        print(result.args, result.progress)
+```
+
+Each loop receives progress updates and the final result. Enable input chunks
+with `stream(progressive_input=True)`, then use `write(...)` and `end(...)`.
 
 ## QUIC connections
 

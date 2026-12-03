@@ -27,13 +27,6 @@ class Result(Payload):
 
 
 @dataclass
-class Progress:
-    args: list[Any] | None = None
-    kwargs: dict[str, Any] | None = None
-    options: dict[str, Any] | None = None
-
-
-@dataclass
 class Invocation(Payload):
     args: list[Any] | None
     kwargs: dict[str, Any] | None

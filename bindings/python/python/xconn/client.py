@@ -3,7 +3,7 @@
 import itertools
 import logging
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 
 from xconn import serializers
 
@@ -154,21 +154,10 @@ class Session:
         return SubscribeRequest(topic, event_handler, session=self)
 
     def _execute_call(self, req: CallRequest):
-        if req.progress_receiver is not None or req.progress_sender is not None:
-            return self._call_stream(
-                req.procedure,
-                args=req.arguments,
-                kwargs=req.keyword_arguments,
-                options=req.request_options,
-                on_progress=req.progress_receiver,
-                on_input=req.progress_sender,
+        return bridge.result(
+            self._request(
+                "call", uri=req.procedure, args=req.arguments, kwargs=req.keyword_arguments, options=req.request_options
             )
-
-        return self._call(
-            req.procedure,
-            args=req.arguments,
-            kwargs=req.keyword_arguments,
-            options=req.request_options,
         )
 
     def _execute_register(self, req: RegisterRequest):
@@ -184,93 +173,6 @@ class Session:
 
     def _execute_subscribe(self, req: SubscribeRequest):
         return self._subscribe(req.topic, req.handler, options=req.request_options)
-
-    def _call_stream(
-        self,
-        procedure: str,
-        args=None,
-        kwargs=None,
-        options=None,
-        on_progress=None,
-        on_input=None,
-    ):
-        first = None
-
-        if on_input is not None:
-            first = on_input()
-
-            if first is not None:
-                args = first.args
-                kwargs = first.kwargs
-                options = {**(options or {}), **(first.options or {})}
-
-        response = self._request("call_open", uri=procedure, args=args, kwargs=kwargs, options=options)
-        handle = response["handle"]
-
-        stop_input = threading.Event()
-
-        input_result = Future()
-
-        def send_inputs():
-            try:
-                more = first.options.get("progress") is True if (first and first.options) else False
-
-                while more and not stop_input.is_set():
-                    next_in = on_input()
-
-                    if stop_input.is_set():
-                        break
-
-                    more = next_in.options.get("progress") is True if (next_in and next_in.options) else False
-                    bridge.execute(
-                        "call_input",
-                        handle=handle,
-                        args=next_in.args if next_in else None,
-                        kwargs=next_in.kwargs if next_in else None,
-                        more=more,
-                    )
-            except BaseException as error:
-                input_result.set_exception(error)
-                bridge.execute("close", handle=handle)
-            else:
-                input_result.set_result(None)
-
-        input_thread = None
-
-        if on_input is not None and first and first.options and first.options.get("progress") is True:
-            input_thread = threading.Thread(target=send_inputs, daemon=True)
-            input_thread.start()
-
-        try:
-            while True:
-                try:
-                    res_val = bridge.execute("call_next", handle=handle)
-                except BaseException:
-                    if input_result.done():
-                        input_result.result()
-
-                    raise
-
-                if input_result.done():
-                    input_result.result()
-
-                res = bridge.result(res_val)
-
-                if not (res.details and res.details.get("progress") is True):
-                    return res
-
-                if on_progress is not None:
-                    on_progress(res)
-        finally:
-            stop_input.set()
-
-            try:
-                bridge.execute("close", handle=handle)
-            except RuntimeError:
-                pass
-
-    def _call(self, procedure, args=None, kwargs=None, options=None):
-        return bridge.result(self._request("call", uri=procedure, args=args, kwargs=kwargs, options=options))
 
     def _register(self, procedure, invocation_handler, options=None):
         if not callable(invocation_handler):
