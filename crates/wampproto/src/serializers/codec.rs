@@ -17,7 +17,11 @@ impl Codec {
         match self {
             Self::Json => serde_json::to_vec(value).map_err(|e| Error::new(e.to_string())),
             Self::MsgPack => rmp_serde::to_vec(value).map_err(|e| Error::new(e.to_string())),
-            Self::Cbor => serde_cbor::to_vec(value).map_err(|e| Error::new(e.to_string())),
+            Self::Cbor => {
+                let mut out = Vec::new();
+                ciborium::into_writer(value, &mut out).map_err(|e| Error::new(e.to_string()))?;
+                Ok(out)
+            }
         }
     }
 
@@ -34,7 +38,18 @@ impl Codec {
 
                 Ok(value)
             }
-            Self::Cbor => serde_cbor::from_slice(payload).map_err(|e| Error::new(e.to_string())),
+            Self::Cbor => {
+                let mut reader = payload;
+                // serde_cbor's nesting limit; ciborium's default is twice as deep.
+                let value = ciborium::de::from_reader_with_recursion_limit(&mut reader, 128)
+                    .map_err(|e| Error::new(e.to_string()))?;
+
+                if !reader.is_empty() {
+                    return Err(Error::new("trailing data after CBOR value"));
+                }
+
+                Ok(value)
+            }
         }
     }
 }
