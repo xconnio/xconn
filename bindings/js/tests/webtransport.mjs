@@ -8,6 +8,20 @@ export async function exerciseWebTransport(api, peer, variant) {
     const cert = Uint8Array.from(peer.webtransport_certificate.match(/../g), (v) => parseInt(v, 16));
     const hash = await globalThis.crypto.subtle.digest("SHA-256", cert);
     const options = { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }], connectTimeout: 5000 };
+    const invalid = new AbortController();
+    let listenersAdded = 0;
+    invalid.signal.addEventListener = () => listenersAdded++;
+    try {
+        await api.WebTransportConnection.connect(peer.webtransport, {
+            ...options,
+            signal: invalid.signal,
+            connectTimeout: -1,
+        });
+        throw new Error("invalid WebTransport timeout was accepted");
+    } catch (error) {
+        check(error instanceof RangeError, "wrong error for invalid WebTransport timeout");
+        check(listenersAdded === 0, "invalid WebTransport timeout attached an abort listener");
+    }
     const aborted = new AbortController();
     aborted.abort();
     let rejected = false;

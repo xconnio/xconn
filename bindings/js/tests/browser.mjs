@@ -247,7 +247,7 @@ export async function exercise(api, variant, uri) {
                 })
                 .send();
             const updates = [];
-            const result = await caller.callProgress(`${procedure}.progress`, async (value) => {
+            const result = await caller.call(`${procedure}.progress`).onProgress(async (value) => {
                 await caller.call("echo").args("progress callback").send();
                 updates.push(value.args[0]);
             });
@@ -255,7 +255,7 @@ export async function exercise(api, variant, uri) {
             const sentinel = new Error("progress callback failed");
             await rejects(
                 () =>
-                    caller.callProgress(`${procedure}.progress`, () => {
+                    caller.call(`${procedure}.progress`).onProgress(() => {
                         throw sentinel;
                     }),
                 (error) => error === sentinel,

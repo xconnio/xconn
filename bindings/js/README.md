@@ -9,29 +9,18 @@ This package provides WebSocket/WSS clients and direct WebRTC/WebTransport
 connections through browser APIs. Tokio, native networking, router algorithms
 and C FFI are not shipped to browsers.
 
-## Use
+## Quick start
+
+Connect to a WebSocket router and call a procedure that is already registered.
+`connect()` uses anonymous authentication by default.
 
 ```js
-import { connectAnonymous, Result } from "@xconnio/xconn";
+import { connect } from "@xconnio/xconn";
 
-const session = await connectAnonymous("ws://localhost:8080/ws", "realm1");
+const session = await connect("ws://localhost:8080", "realm1");
 try {
-    const registration = await session
-        .register("com.example.echo", invocation => new Result(invocation.args, invocation.kwargs))
-        .send();
-
     const result = await session.call("com.example.echo").arg("hello");
     console.log(result.argString(0));
-
-    const subscription = await session
-        .subscribe("com.example.news", event => console.log(event.argString(0)))
-        .send();
-
-    await session.publish("com.example.news")
-        .arg("Hello").acknowledge().excludeMe(false).send();
-
-    await subscription.unsubscribe();
-    await registration.unregister();
 } finally {
     await session.close();
 }
@@ -48,6 +37,10 @@ builders also offer `.arg(value)`, `.args(...values)`, `.kwarg(key, value)` and
 `.kwargs(object)`. Register/subscribe offer `.match(value)`, registration adds
 `.invoke(value)`, and publication adds `.acknowledge()` / `.excludeMe(value)`.
 
+## Reusable client configuration
+
+Use `new Client(options)` to share connection options across sessions.
+
 ```js
 import { Client, JSONSerializer, TicketAuthenticator } from "@xconnio/xconn";
 const client = new Client({
@@ -56,7 +49,7 @@ const client = new Client({
     connectTimeout: 20_000,
     closeTimeout: 10_000,
 });
-const session = await client.connect("wss://example.com/ws", "realm1");
+const session = await client.connect("wss://example.com", "realm1");
 ```
 
 Connections initialize WASM automatically. Direct synchronous codecs/auth metadata
@@ -90,7 +83,8 @@ Register handlers may use `await invocation.sendProgress(args, kwargs)` when the
 caller requests progressive results. `invocation.signal` observes cancellation.
 Use `.stream({ progressiveInput: true })` to send additional chunks with
 `call.write(args, kwargs)` and close input with `call.end(args, kwargs)`. Receive
-results concurrently for long producers. Existing callback helpers remain available.
+results concurrently for long producers. For callback-based progress, use
+`await session.call(procedure).onProgress(handler)`.
 
 Connect timeout defaults to 20 seconds and covers WASM initialization, socket
 connection and authentication. Close timeout defaults to 10 seconds. Calls have
@@ -180,10 +174,12 @@ remain caller-owned, so free them when all connections using them have finished.
 
 ## Browser QUIC connectivity through WebTransport
 
+Open a connection first, then open a session on it. Close both when finished.
+
 ```typescript
 import { WebTransportConnection } from "@xconnio/xconn";
 
-const connection = await WebTransportConnection.connect("https://router:443/wamp");
+const connection = await WebTransportConnection.connect("https://router:443/xconn");
 try {
     const session = await connection.openSession("realm");
     try {
@@ -198,7 +194,8 @@ try {
 
 Networking uses the browser's native WebTransport API; WAMP joining, codecs and
 RawSocket framing use Rust/WASM. A WebTransport listener is required; arbitrary
-QUIC listeners cannot accept browser connections. Browser certificate validation
+QUIC listeners cannot accept browser connections. The XConn router defaults to
+`/xconn`. Use the listener's configured path if it differs. Browser certificate validation
 is mandatory. For development certificates, pass the standard
 `serverCertificateHashes` option with SHA-256 hashes obtained through a trusted
 channel. WAMP sessions are independent of sibling byte streams. `openStream()`
@@ -207,10 +204,13 @@ and `acceptStream()` expose `read`, `write`, `writeEof`, and `close`; EOF is
 
 ## Browser WebRTC
 
-```typescript
-import { Client, WebRTCConnection } from "@xconnio/xconn";
+Open a signaling session first. The WebRTC dial returns a session with its own
+peer connection, which you also close when finished.
 
-const signaling = await new Client().connect("wss://router/ws", "realm");
+```typescript
+import { connect, WebRTCConnection } from "@xconnio/xconn";
+
+const signaling = await connect("wss://router", "realm");
 try {
     const peer = await WebRTCConnection.connect(signaling, "realm", {
         offerProcedure: "offer",
