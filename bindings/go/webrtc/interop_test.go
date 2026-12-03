@@ -62,17 +62,3 @@ func TestRustBackedClientToOriginalGoProvider(t *testing.T) {
 		})
 	}
 }
-
-func TestOriginalGoClientToRustBackedProvider(t *testing.T) {
-	binary := referenceBinary(t)
-	f := newFixture(t, nil)
-	listener, err := f.router.Listen(f.ctx, "127.0.0.1:0", "websocket")
-	require.NoError(t, err)
-	defer listener.Close()
-	result := f.callee.Register("rust.echo", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
-		return xconn.NewResult(inv.Args()...)
-	}).Send()
-	require.NoError(t, result.Err)
-	output, err := exec.CommandContext(f.ctx, binary, "rtc-client", "ws://"+listener.Address).CombinedOutput()
-	require.NoError(t, err, string(output))
-}

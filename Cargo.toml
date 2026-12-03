@@ -32,10 +32,3 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
-
-# Preserve queued SCTP replies after remote reset and support iOS interface discovery.
-# See docs/sctp-patch.md for provenance and the removal condition.
-
-[patch.crates-io]
-# Carry the SCTP reset fix and upstream DCEP reliability fix.
-rtc = { git = "https://github.com/xconnio/rtc", rev = "6d96e51dee1cf6596690d4d48b124037a1653322" }
