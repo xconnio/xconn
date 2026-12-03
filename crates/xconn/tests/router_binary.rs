@@ -459,6 +459,33 @@ async fn unix_listener_routes_and_removes_its_socket() {
 }
 
 #[tokio::test]
+async fn client_names_the_tls_scheme_for_a_plaintext_url_to_a_tls_listener() {
+    let files = Files::new();
+    let path = files.config("websocket", "json");
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
+    std::fs::write(files.0.join("key.pem"), generated.key_pair.serialize_pem()).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "    serializers: [json]",
+        "    serializers: [json]\n    cert: cert.pem\n    key: key.pem",
+    );
+    std::fs::write(&path, text).unwrap();
+    let (mut child, address) = start(&path).await;
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+        .args(["call", "echo", "--realm", "realm", "--url", &format!("ws://{address}")])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(&format!("uses TLS: try wss://{address} (or rss://, yamuxs://)")),
+        "{error}"
+    );
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
     tokio::time::timeout(Duration::from_secs(20), async {
         for kind in ["websocket", "rawsocket"] {

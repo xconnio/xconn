@@ -61,7 +61,37 @@ impl Trust {
         .await
         .unwrap_or_else(|_| Err("connection handshake timed out".into()));
 
-        result.map_err(|error| connection_error(&url, error, check.and_then(|check| check.take_error())))
+        match result {
+            Ok(session) => Ok(session),
+            Err(error) => {
+                if let Some(scheme) = tls_scheme(url.scheme())
+                    && speaks_tls(&url).await
+                {
+                    // The check only shows the port expects TLS, not which transport it serves.
+                    let others = match scheme {
+                        "wss" => "rss://, yamuxs://",
+                        "rss" => "wss://, yamuxs://",
+                        _ => "wss://, rss://",
+                    };
+                    let address = &url[Position::BeforeHost..];
+                    let address = if url.path() == "/" {
+                        address.trim_end_matches('/')
+                    } else {
+                        address
+                    };
+                    return Err(format!(
+                        "{} uses TLS: try {scheme}://{address} (or {others})",
+                        &url[Position::BeforeHost..Position::AfterPort]
+                    )
+                    .into());
+                }
+                Err(connection_error(
+                    &url,
+                    error,
+                    check.and_then(|check| check.take_error()),
+                ))
+            }
+        }
     }
 
     async fn connect_inner(
@@ -153,6 +183,33 @@ impl Trust {
     }
 }
 
+fn tls_scheme(scheme: &str) -> Option<&'static str> {
+    match scheme {
+        "ws" => Some("wss"),
+        "rs" => Some("rss"),
+        "yamux" => Some("yamuxs"),
+        _ => None,
+    }
+}
+
+/// Whether the server answers plaintext with a TLS alert record, as a TLS listener does.
+async fn speaks_tls(url: &Url) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok((host, port)) = host_and_port(url) else {
+        return false;
+    };
+    let probe = async {
+        let mut stream = tokio::net::TcpStream::connect((host, port)).await?;
+        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await?;
+        let mut header = [0; 2];
+        stream.read_exact(&mut header).await?;
+        std::io::Result::Ok(header == [0x15, 0x03])
+    };
+    tokio::time::timeout(Duration::from_secs(2), probe)
+        .await
+        .is_ok_and(|result| result.unwrap_or(false))
+}
+
 fn connection_error(
     url: &Url,
     error: Box<dyn std::error::Error>,
@@ -173,7 +230,12 @@ fn connection_error(
                 || detail.starts_with("Connection refused (os error ")
                 || detail.starts_with("No connection could be made because the target machine actively refused it.");
             let reason = if refused { "connection refused" } else { detail };
-            format!("Could not connect to {endpoint}: {reason}").into()
+            let note = if refused && matches!(url.scheme(), "ws" | "wss" | "rs" | "rss" | "yamux" | "yamuxs") {
+                "\nNote: QUIC and WebTransport listen on UDP; for those endpoints use quic:// or https://."
+            } else {
+                ""
+            };
+            format!("Could not connect to {endpoint}: {reason}{note}").into()
         }
     }
 }
