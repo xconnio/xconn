@@ -16,10 +16,10 @@ esac
 bindgen="${WASM_BINDGEN_BIN:-$(command -v wasm-bindgen || true)}"
 if [[ -z "$bindgen" ]]; then
   for candidate in "$HOME"/.cache/.wasm-pack/wasm-bindgen-*/wasm-bindgen; do
-    if [[ -x "$candidate" ]] && [[ "$("$candidate" --version)" == "wasm-bindgen 0.2.129" ]]; then bindgen="$candidate"; break; fi
+    if [[ -x "$candidate" ]] && [[ "$("$candidate" --version)" == "wasm-bindgen 0.2.130" ]]; then bindgen="$candidate"; break; fi
   done
 fi
-: "${bindgen:?Install wasm-bindgen-cli 0.2.129 or set WASM_BINDGEN_BIN}"
+: "${bindgen:?Install wasm-bindgen-cli 0.2.130 or set WASM_BINDGEN_BIN}"
 optimizer="${WASM_OPT_BIN:-$(command -v wasm-opt || true)}"
 if [[ -z "$optimizer" ]]; then
   for candidate in "$HOME"/.cache/.wasm-pack/wasm-opt-*/bin/wasm-opt; do
