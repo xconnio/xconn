@@ -23,6 +23,7 @@ use xconn::async_::{
     webtransport,
 };
 
+const WEBTRANSPORT_PATH: &str = "/xconn";
 pub enum Listener {
     Stream(StreamListener),
     Quic(quic::Listener),
@@ -56,7 +57,7 @@ impl Listener {
                 config.address.parse()?,
                 chain,
                 key,
-                Some(config.path.clone().unwrap_or_else(|| "/wamp".into())),
+                Some(config.path.clone().unwrap_or_else(|| WEBTRANSPORT_PATH.into())),
                 serializers,
             )
             .await?;
@@ -81,7 +82,10 @@ impl Listener {
 
         match config.kind.as_str() {
             "webtransport" => (
-                format!("https://{address}{}", config.path.as_deref().unwrap_or("/wamp")),
+                format!(
+                    "https://{address}{}",
+                    config.path.as_deref().unwrap_or(WEBTRANSPORT_PATH)
+                ),
                 None,
             ),
             "quic" => (format!("quic://{address}"), None),

@@ -223,14 +223,14 @@ development, use the files from `router init` and pass
 CBOR, and MessagePack on QUIC, WebTransport, and Yamux.
 
 WebTransport also uses a UDP listener and negotiates a serializer per WAMP
-stream. The default CONNECT path is `/wamp`, which can be changed with `path`.
+stream. The default CONNECT path is `/xconn`, which can be changed with `path`.
 
 ```yaml
 listen:
   webtransport:
     address: 127.0.0.1:8084
     serializers: [cbor]
-    path: /wamp
+    path: /xconn
     cert_hash_address: 127.0.0.1:8085
 ```
 
