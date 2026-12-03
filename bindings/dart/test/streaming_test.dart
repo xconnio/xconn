@@ -29,6 +29,8 @@ void main() {
         }).send();
         addTearDown(registration.unregister);
         final request = session.call("dart.stream.duplex").arg("first");
+        expect(() => request.stream(bufferSize: 0), throwsRangeError);
+        expect(() => request.stream(timeout: const Duration(seconds: -1)), throwsArgumentError);
         final call = await request.stream(progressiveInput: true);
         addTearDown(call.close);
         expect(request.stream, throwsStateError);
@@ -111,6 +113,24 @@ void main() {
       await started.future.timeout(const Duration(seconds: 2));
       await call.close();
       await cancelled.future.timeout(const Duration(seconds: 2));
+    });
+
+    test("a receive timeout leaves the reply available", () async {
+      final session = await Client().connect(uri, "realm");
+      addTearDown(session.close);
+      final release = Completer<void>();
+      final registration = await session.register("dart.stream.retry_receive", (_) async {
+        await release.future;
+        return Result.create(["done"]);
+      });
+      addTearDown(registration.unregister);
+      final call = await session.call("dart.stream.retry_receive").stream(timeout: const Duration(seconds: 5));
+      addTearDown(call.close);
+      await expectLater(call.receive(timeout: Duration.zero), throwsA(isA<TimeoutException>()));
+      await expectLater(call.receive(timeout: Duration.zero), throwsA(isA<TimeoutException>()));
+      release.complete();
+      expect((await call.receive())?.args, ["done"]);
+      expect(await call.receive(), isNull);
     });
 
     test("errors, timeout and stream cancellation", () async {

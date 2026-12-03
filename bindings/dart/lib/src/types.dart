@@ -201,17 +201,6 @@ class Event with PayloadAccess {
   final Map<String, dynamic> details;
 }
 
-class Progress {
-  Progress({List<dynamic>? args, Map<String, dynamic>? kwargs, Map<String, dynamic>? options})
-    : args = args ?? [],
-      kwargs = kwargs ?? {},
-      options = options ?? {};
-
-  final List<dynamic> args;
-  final Map<String, dynamic> kwargs;
-  final Map<String, dynamic> options;
-}
-
 class ClientConfig {
   ClientConfig({IClientAuthenticator? authenticator, Serializer? serializer, this.keepAliveInterval, this.direct})
     : authenticator = authenticator ?? AnonymousAuthenticator(""),

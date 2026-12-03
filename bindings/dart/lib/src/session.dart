@@ -409,21 +409,6 @@ class Session {
     return Call.fromNative(response["handle"] as int, session: this, path: path);
   }
 
-  Future<Result> _executeCall(CallRequest req) {
-    if (req.progressReceiver != null || req.progressSender != null) {
-      return _stream(
-        req.procedure,
-        args: req.arguments,
-        kwargs: req.keywordArguments,
-        options: req.requestOptions,
-        receive: req.progressReceiver,
-        send: req.progressSender,
-      );
-    }
-
-    return _call(req.procedure, args: req.arguments, kwargs: req.keywordArguments, options: req.requestOptions);
-  }
-
   Future<Registration> _executeRegister(RegisterRequest req) =>
       _register(req.procedure, req.handler, options: req.requestOptions);
 
@@ -433,16 +418,16 @@ class Session {
   Future<Subscription> _executeSubscribe(SubscribeRequest req) =>
       _subscribe(req.topic, req.handler, options: req.requestOptions);
 
-  Future<Result> _call(
-    String procedure, {
-    List<dynamic>? args,
-    Map<String, dynamic>? kwargs,
-    Map<String, dynamic>? options,
-  }) async {
-    final selected = _pathFor(procedure, args, kwargs);
+  Future<Result> _executeCall(CallRequest request) async {
+    final selected = _pathFor(request.procedure, request.arguments, request.keywordArguments);
     final path = selected is int ? selected : await selected;
     return resultFromNative(
-      await _requestOn(path, "call", {"uri": procedure, "args": args, "kwargs": kwargs, "options": options}),
+      await _requestOn(path, "call", {
+        "uri": request.procedure,
+        "args": request.arguments,
+        "kwargs": request.keywordArguments,
+        "options": request.requestOptions,
+      }),
       session: this,
       path: path,
     );
@@ -510,99 +495,6 @@ class Session {
     Map<String, dynamic>? options,
   }) async {
     await _request("publish", {"uri": topic, "args": args, "kwargs": kwargs, "options": options});
-  }
-
-  Future<Result> callProgress(
-    String procedure,
-    Function(Result result) progressHandler, {
-    List<dynamic>? args,
-    Map<String, dynamic>? kwargs,
-    Map<String, dynamic>? options,
-  }) => _stream(procedure, args: args, kwargs: kwargs, options: options, receive: progressHandler);
-
-  Future<Result> callProgressive(String procedure, Progress Function() progressFunc) =>
-      _stream(procedure, send: progressFunc);
-
-  Future<Result> callProgressiveProgress(
-    String procedure,
-    Future<Progress> Function() progressSender,
-    Function(Result result) progressReceiver,
-  ) => _stream(procedure, send: progressSender, receive: progressReceiver);
-
-  Future<Result> _stream(
-    String uri, {
-    List<dynamic>? args,
-    Map<String, dynamic>? kwargs,
-    Map<String, dynamic>? options,
-    FutureOr<Progress> Function()? send,
-    Function(Result)? receive,
-  }) async {
-    final first = await send?.call();
-    final callArgs = first?.args ?? args;
-    final callKwargs = first?.kwargs ?? kwargs;
-    final chosen = _pathFor(uri, callArgs, callKwargs);
-    final selected = chosen is int ? chosen : await chosen;
-    final response = fields(
-      await _requestOn(selected, "call_open", {
-        "uri": uri,
-        "args": callArgs,
-        "kwargs": callKwargs,
-        "options": {...?options, ...?first?.options},
-      }),
-    );
-    final handle = response["handle"] as int;
-    var finished = false;
-    ({Object error, StackTrace stack})? failure;
-    Future<void> produce() async {
-      try {
-        var more = first?.options["progress"] == true;
-
-        while (more && !finished) {
-          final next = await send!();
-
-          if (finished) {
-            return;
-          }
-
-          more = next.options["progress"] == true;
-          await native.executeAsync("call_input", {
-            "handle": handle,
-            "args": next.args,
-            "kwargs": next.kwargs,
-            "more": more,
-          });
-        }
-      } on Object catch (error, stack) {
-        failure = (error: error, stack: stack);
-        native.execute("close", {"handle": handle});
-      }
-    }
-
-    unawaited(produce());
-
-    try {
-      while (true) {
-        final result = resultFromNative(
-          await native.executeAsync("call_next", {"handle": handle}),
-          session: this,
-          path: selected,
-        );
-
-        if (result.details["progress"] != true) {
-          return result;
-        }
-        await Future.sync(() => receive?.call(result));
-      }
-    } on Object {
-      if (failure case final error?) {
-        Error.throwWithStackTrace(error.error, error.stack);
-      }
-
-      rethrow;
-    } finally {
-      finished = true;
-      native.execute("close", {"handle": handle});
-    }
   }
 
   Future<void> close() => _closing ??= _close();

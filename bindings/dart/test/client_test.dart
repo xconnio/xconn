@@ -86,44 +86,37 @@ void main() {
               }
               return Result(args: ["done"]);
             }).send();
-            final updates = <int>[];
-            final result = await session.callProgress("dart.progress", (result) {
-              updates.add(result.args.first as int);
-            });
-            expect(updates, [1, 2, 3]);
-            expect(result.args, ["done"]);
+            final progress = await session.call("dart.progress").stream();
+            addTearDown(progress.close);
+            final frames = await progress.results().toList();
+            expect(frames.where((frame) => frame.progress).map((frame) => frame.args.single), [1, 2, 3]);
+            expect(frames.last.args, ["done"]);
 
             final inputs = <int>[];
             await session.register("dart.input", (inv) async {
               inputs.add(inv.args.first as int);
               return inv.details["progress"] == true ? null : Result(args: ["complete"]);
             }).send();
-            var n = 0;
-            final inputResult = await session.callProgressive("dart.input", () {
-              n++;
-              return Progress(args: [n], options: {"progress": n < 3});
-            });
+            final input = await session.call("dart.input").arg(1).stream(progressiveInput: true);
+            addTearDown(input.close);
+            await input.write([2]);
+            await input.end([3]);
+            expect((await input.results().single).args, ["complete"]);
             expect(inputs, [1, 2, 3]);
-            expect(inputResult.args, ["complete"]);
 
             await session.register("dart.duplex", (inv) async {
               await inv.sendProgress(inv.args, null);
               return inv.details["progress"] == true ? null : Result(args: ["complete"]);
             }).send();
-            n = 0;
-            updates.clear();
-            final duplex = await session.callProgressiveProgress(
-              "dart.duplex",
-              () async {
-                n++;
-                return Progress(args: [n], options: {"progress": n < 3});
-              },
-              (result) {
-                updates.add(result.args.first as int);
-              },
-            );
-            expect(updates, [1, 2, 3]);
-            expect(duplex.args, ["complete"]);
+            final duplex = await session.call("dart.duplex").arg(1).stream(progressiveInput: true);
+            addTearDown(duplex.close);
+            expect((await duplex.receive())?.args, [1]);
+            await duplex.write([2]);
+            expect((await duplex.receive())?.args, [2]);
+            await duplex.end([3]);
+            expect((await duplex.receive())?.args, [3]);
+            expect((await duplex.receive())?.args, ["complete"]);
+            expect(await duplex.receive(), isNull);
           });
         }
       }
@@ -172,26 +165,26 @@ void main() {
         final started = Completer<void>();
         final release = Completer<void>();
         var completed = false;
-        final call = session
-            .call("dart.fluent.progress")
-            .onProgress((result) async {
-              started.complete();
-              await release.future;
-            })
-            .send()
-            .then((result) {
+        final call = await session.call("dart.fluent.progress").stream();
+        addTearDown(call.close);
+
+        Future<Result?> consume() async {
+          await for (final result in call.results()) {
+            if (!result.progress) {
               completed = true;
               return result;
-            });
+            }
+            started.complete();
+            await release.future;
+          }
+          return null;
+        }
+
+        final completion = consume();
         await started.future;
         expect(completed, isFalse);
         release.complete();
-        expect((await call).args, ["done"]);
-        final failure = StateError("progress callback failed");
-        await expectLater(
-          session.call("dart.fluent.progress").onProgress((result) async => throw failure).send(),
-          throwsA(same(failure)),
-        );
+        expect((await completion)?.args, ["done"]);
         expect((await session.call("echo").args(["still connected"]).send()).args, ["still connected"]);
       });
 

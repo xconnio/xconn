@@ -12,7 +12,7 @@ Connect to a WAMP router and call a registered `example.echo` procedure:
 import "package:xconn/xconn.dart";
 
 Future<void> main() async {
-  final session = await connectAnonymous("ws://127.0.0.1:8080/ws", "realm1");
+  final session = await connectAnonymous("ws://127.0.0.1:8080", "realm1");
   try {
     print((await session.call("example.echo").arg("hello").send()).args);
   } finally {
@@ -133,6 +133,10 @@ try {
 
 Enable input chunks with `stream(progressiveInput: true)`, then `write(args, kwargs)`
 and `end(args, kwargs)`. Consume results concurrently for long producers.
+Use `receive(timeout: duration)` to limit one wait. After a `TimeoutException`,
+call `receive()` again to read from the same RPC. The timeout passed to `stream()`
+limits the entire RPC. Use `await for` with `call.results()` to await work for each
+result before processing the next one.
 
 ## QUIC
 
@@ -162,7 +166,7 @@ sessions and streams open. Connection timeouts cancel native attempts.
 ## WebTransport
 
 Import `package:xconn/webtransport.dart` and use
-`WebTransportConnection.connect('https://host:443/wamp')`. The connection exposes
+`WebTransportConnection.connect('https://host:443/xconn')`. The connection exposes
 `openSession`, `openStream`, `acceptStream`, and `close`, like QUIC. Rust verifies
 the server identity using system roots or an explicit DER `certificate`.
 

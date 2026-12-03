@@ -16,10 +16,16 @@ class Call {
   final int? _path;
   bool _closed = false;
   bool _receiving = false;
+  Future<Object?>? _pendingReceive;
   Object? _error;
   bool _resultsClaimed = false;
 
-  Future<Result?> receive() async {
+  /// A timeout stops this wait. A later receive can still read the reply.
+  Future<Result?> receive({Duration? timeout}) async {
+    if (timeout != null && timeout.isNegative) {
+      throw ArgumentError.value(timeout, "timeout", "must not be negative");
+    }
+
     if (_receiving) {
       throw StateError("another receive is already pending");
     }
@@ -41,7 +47,11 @@ class Call {
       Object? response;
 
       try {
-        response = await native.executeAsync("stream_receive", {"handle": _handle});
+        final pending = _pendingReceive ??= native.executeAsync("stream_receive", {"handle": _handle});
+        response = await (timeout == null ? pending : pending.timeout(timeout));
+        _pendingReceive = null;
+      } on TimeoutException {
+        rethrow;
       } on Object {
         _error = null;
         _complete();
@@ -83,6 +93,7 @@ class Call {
     }
 
     _closed = true;
+    _pendingReceive = null;
     _finalizer.detach(this);
     native.execute("close", {"handle": _handle});
   }
