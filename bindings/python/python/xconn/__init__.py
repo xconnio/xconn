@@ -16,7 +16,7 @@ from .utils import run
 
 def connect(app, config, directory="."):
     # Application/configuration dependencies are loaded only when this API is used.
-    from ._client.helpers import connect as connect_app
+    from ._framework.helpers import connect as connect_app
 
     return connect_app(app, config, directory=directory)
 
