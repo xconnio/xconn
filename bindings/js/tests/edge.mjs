@@ -137,7 +137,7 @@ export async function exerciseEdges(api, uri) {
         };
         await rejects(
             () =>
-                session.callProgress("echo", () => {
+                session.call("echo").onProgress(() => {
                     throw undefined;
                 }),
             (error) => error === undefined,
@@ -151,6 +151,31 @@ export async function exerciseEdges(api, uri) {
             throw sentinel;
         });
         check((await observed.promise) === sentinel, "late disconnect listener error was not reported");
+    }
+    {
+        const base = new MemoryBase();
+        const session = new Session(base, { closeTimeout: 10 });
+        base.responder = (wire) => {
+            if (wire[0] === 48) base.push([50, wire[1], {}, ["ok"]]);
+        };
+        try {
+            const request = session.call("echo");
+            await rejects(
+                () => request.stream({ bufferSize: 0 }),
+                (error) => /buffer size/.test(error.message),
+                "buffer",
+            );
+            await rejects(
+                () => request.timeout(-1).stream(),
+                (error) => error instanceof RangeError,
+                "timeout",
+            );
+            check(base.sent.length === 0, "invalid stream options dispatched a call");
+            const call = await request.timeout(0).stream();
+            check((await call.receive()).args[0] === "ok", "invalid options consumed the call builder");
+        } finally {
+            await session.close();
+        }
     }
     for (const streaming of [false, true]) {
         const base = new MemoryBase();

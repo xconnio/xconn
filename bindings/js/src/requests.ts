@@ -1,4 +1,6 @@
 import type { Call, StreamOptions } from "./call.js";
+import { ProtocolError } from "./exception.js";
+import { timeoutValue } from "./util.js";
 import type { Dictionary } from "./message.js";
 import type { CallControl, EventHandler, InvocationHandler, Registration, Result, Subscription } from "./types.js";
 
@@ -135,6 +137,21 @@ export class CallRequest extends OutgoingRequest<Result> {
             throw new Error("streaming calls use receive() instead of callbacks");
         }
 
+        const capacity = options.bufferSize ?? 32;
+
+        if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536) {
+            throw new ProtocolError("result buffer size must be between 1 and 65536");
+        }
+
+        if (options.progressiveInput !== undefined && typeof options.progressiveInput !== "boolean") {
+            throw new TypeError("progressiveInput must be a boolean");
+        }
+
+        if (options.progressiveResults !== undefined && typeof options.progressiveResults !== "boolean") {
+            throw new TypeError("progressiveResults must be a boolean");
+        }
+
+        timeoutValue(this.control.timeout ?? 0, "call timeout");
         this.startStream();
         return this.operations.stream(
             this.procedure,

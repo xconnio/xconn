@@ -202,6 +202,7 @@ export class WebTransportConnection {
             throw new ProtocolError("WebTransport is unavailable in this browser");
         }
 
+        const timeout = timeoutValue(options.connectTimeout ?? 20000, "connectTimeout");
         const controller = new AbortController();
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
@@ -209,7 +210,6 @@ export class WebTransportConnection {
             abort();
         }
 
-        const timeout = timeoutValue(options.connectTimeout ?? 20000, "connectTimeout");
         const timer =
             timeout > 0
                 ? setTimeout(() => controller.abort(new ProtocolError("WebTransport connection timed out")), timeout)

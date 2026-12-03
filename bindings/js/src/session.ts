@@ -258,18 +258,6 @@ export class Session {
     ): Promise<Call> {
         const capacity = stream.bufferSize ?? 32;
 
-        if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536) {
-            throw new ProtocolError("result buffer size must be between 1 and 65536");
-        }
-
-        if (stream.progressiveInput !== undefined && typeof stream.progressiveInput !== "boolean") {
-            throw new TypeError("progressiveInput must be a boolean");
-        }
-
-        if (stream.progressiveResults !== undefined && typeof stream.progressiveResults !== "boolean") {
-            throw new TypeError("progressiveResults must be a boolean");
-        }
-
         let requestID = 0;
         const requestOptions = {
             ...options,
@@ -352,17 +340,6 @@ export class Session {
                 ),
             control,
         );
-    }
-
-    callProgress(
-        procedure: string,
-        receiver: NonNullable<CallControl["onProgress"]>,
-        args?: unknown[] | null,
-        kwargs?: Dictionary | null,
-        options?: Dictionary | null,
-        control: CallControl = {},
-    ): Promise<Result> {
-        return this.#executeCall(procedure, args, kwargs, options, { ...control, onProgress: receiver });
     }
 
     async #executeRegister(
