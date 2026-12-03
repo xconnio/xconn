@@ -115,11 +115,11 @@ Bundlers must preserve or explicitly relocate the WASM asset; pass its URL to
 `initializeWasm(wasmURL)` when configuring a custom asset location.
 
 Maintainer builds require Rust,
-wasm32-unknown-unknown, wasm-bindgen-cli 0.2.129, Binaryen wasm-opt and Node 20.11+.
+wasm32-unknown-unknown, wasm-bindgen-cli 0.2.130, Binaryen wasm-opt and Node 20.11+.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.129 --locked
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
 npm --prefix bindings/js ci
 npm --prefix bindings/js run build
 mkdir -p target/browser-package

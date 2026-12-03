@@ -42,9 +42,9 @@ jobs:
             ~/.cargo/bin/wasm-bindgen
             ~/.cargo/bin/wasm-bindgen-test-runner
             ~/.cargo/bin/wasm2es6js
-          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-0.2.129
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-0.2.130
       - if: steps.bindgen.outputs.cache-hit != 'true'
-        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked --force
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked --force
       - run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build and test npm package
         run: ci/build-npm-release.sh
