@@ -16,6 +16,7 @@ import { timeoutValue } from "./util.js";
 interface RequestControl extends CallControl {
     opened?: (id: number) => void;
     sent?: () => void;
+    offerProgress?: (result: Result) => void;
 }
 
 interface Pending {
@@ -25,9 +26,7 @@ interface Pending {
     resolve: (value: any) => void;
     reject: (error: unknown) => void;
     cleanup: () => void;
-    progress: Promise<void>;
-    receiver?: CallControl["onProgress"];
-    final: boolean;
+    offerProgress?: (result: Result) => void;
     progressRequested: boolean;
 }
 
@@ -227,9 +226,7 @@ export class Session {
                 resolve,
                 reject,
                 cleanup,
-                progress: Promise.resolve(),
-                receiver: control.onProgress,
-                final: false,
+                offerProgress: control.offerProgress,
                 progressRequested: fields.options?.receive_progress === true,
             });
             control.opened?.(id);
@@ -299,7 +296,7 @@ export class Session {
                     requestID = id;
                 },
                 sent,
-                onProgress: (result) => call.offer(result),
+                offerProgress: (result) => call.offer(result),
             },
         );
         void pending.then(
@@ -324,16 +321,10 @@ export class Session {
             throw new ProtocolError("progressive input requires stream()");
         }
 
-        const requestOptions = { ...options };
-
-        if (control.onProgress) {
-            requestOptions.receive_progress = true;
-        }
-
         return this.request(
             Code.CALL,
             Code.RESULT,
-            { procedure, args, kwargs, options: requestOptions },
+            { procedure, args, kwargs, options: { ...options } },
             (fields) =>
                 new Result(fields.args, fields.kwargs, fields.details, (reference) =>
                     this.openStreamArgument(reference),
@@ -533,40 +524,24 @@ export class Session {
             if (!pending.progressRequested) {
                 throw new ProtocolError("Received an unsolicited progressive result");
             }
-            if (pending.final) {
-                throw new ProtocolError("Progress received after final result");
+            try {
+                pending.offerProgress?.(
+                    new Result(fields.args, fields.kwargs, fields.details, (reference) =>
+                        this.openStreamArgument(reference),
+                    ),
+                );
+            } catch (error) {
+                this.cancel(fields.request_id, error);
             }
-
-            if (pending.receiver) {
-                const receiver = pending.receiver;
-                pending.progress = pending.progress
-                    .then(() =>
-                        receiver(
-                            new Result(fields.args, fields.kwargs, fields.details, (reference) =>
-                                this.openStreamArgument(reference),
-                            ),
-                        ),
-                    )
-                    .catch((error) => this.cancel(fields.request_id, error));
-            }
-
             return;
         }
 
-        if (pending.final) {
-            throw new ProtocolError("Duplicate final response");
-        }
-
-        pending.final = true;
-
         if (code === Code.RESULT) {
-            void pending.progress
-                .then(() => {
-                    if (this.pending.get(fields.request_id) === pending) {
-                        this.settle(fields.request_id, pending.parse(fields));
-                    }
-                })
-                .catch((error) => this.settle(fields.request_id, undefined, error));
+            try {
+                this.settle(fields.request_id, pending.parse(fields));
+            } catch (error) {
+                this.settle(fields.request_id, undefined, error);
+            }
         } else {
             // Install callbacks synchronously before the next queued message is delivered.
             this.settle(fields.request_id, pending.parse(fields));

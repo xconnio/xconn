@@ -123,14 +123,6 @@ export async function exerciseStreaming(api, uri) {
         await rejects(() => flood.receive(), "overflow");
         check((await session.call("echo").arg("healthy").send()).args[0] === "healthy", "stream failure broke session");
         await rejects(() => session.call("echo").stream({ bufferSize: 0 }), "buffer");
-        await rejects(
-            () =>
-                session
-                    .call("echo")
-                    .onProgress(() => {})
-                    .stream(),
-            "callbacks",
-        );
         await session.close();
         await rejects(() => session.call("echo").stream(), "closed");
         return { duplex: true, errors: true, cancellation: true, overflow: true };
