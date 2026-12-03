@@ -1950,19 +1950,6 @@ dependencies = [
 
 [[package]]
 name = "rcgen"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
-dependencies = [
- "pem 3.0.6",
- "ring",
- "rustls-pki-types",
- "time",
- "yasna 0.5.2",
-]
-
-[[package]]
-name = "rcgen"
 version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
@@ -1972,7 +1959,7 @@ dependencies = [
  "rustls-pki-types",
  "time",
  "x509-parser 0.18.1",
- "yasna 0.6.0",
+ "yasna",
 ]
 
 [[package]]
@@ -2083,7 +2070,7 @@ dependencies = [
  "log",
  "pem 3.0.6",
  "rand 0.10.3",
- "rcgen 0.14.10",
+ "rcgen",
  "rtc-crypto",
  "rtc-datachannel",
  "rtc-dtls",
@@ -2149,7 +2136,7 @@ dependencies = [
  "der-parser 9.0.0",
  "log",
  "pem 3.0.6",
- "rcgen 0.14.10",
+ "rcgen",
  "rkyv",
  "rtc-crypto",
  "rtc-shared",
@@ -2365,15 +2352,6 @@ dependencies = [
  "rustls-pki-types",
  "schannel",
  "security-framework",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]
@@ -3369,7 +3347,7 @@ dependencies = [
  "bytes",
  "pem 3.0.6",
  "quinn",
- "rcgen 0.14.10",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -3457,10 +3435,9 @@ dependencies = [
  "hyper-util",
  "mio",
  "quinn",
- "rcgen 0.13.2",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
- "rustls-pemfile",
  "rustls-platform-verifier",
  "serde",
  "serde-saphyr",
@@ -3490,7 +3467,7 @@ dependencies = [
  "futures-util",
  "hex",
  "quinn",
- "rcgen 0.13.2",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier",
@@ -3581,15 +3558,6 @@ dependencies = [
  "pin-project",
  "static_assertions",
  "web-time",
-]
-
-[[package]]
-name = "yasna"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
-dependencies = [
- "time",
 ]
 
 [[package]]

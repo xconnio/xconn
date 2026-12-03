@@ -165,7 +165,7 @@ async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
             let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
             Identity {
                 certificates: vec![generated.cert.der().clone()],
-                key: rustls::pki_types::PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der()).into(),
+                key: rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()).into(),
             }
         };
         let router = Router::new();

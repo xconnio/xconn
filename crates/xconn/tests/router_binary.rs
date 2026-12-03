@@ -470,7 +470,7 @@ async fn client_names_the_tls_scheme_for_a_plaintext_url_to_a_tls_listener() {
     let path = files.config("websocket", "json");
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
-    std::fs::write(files.0.join("key.pem"), generated.key_pair.serialize_pem()).unwrap();
+    std::fs::write(files.0.join("key.pem"), generated.signing_key.serialize_pem()).unwrap();
     let text = std::fs::read_to_string(&path).unwrap().replace(
         "    serializers: [json]",
         "    serializers: [json]\n    cert: cert.pem\n    key: key.pem",
@@ -499,7 +499,7 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
             let path = files.config(kind, "json");
             let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
             std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
-            std::fs::write(files.0.join("key.pem"), generated.key_pair.serialize_pem()).unwrap();
+            std::fs::write(files.0.join("key.pem"), generated.signing_key.serialize_pem()).unwrap();
             let text = std::fs::read_to_string(&path).unwrap().replace(
                 "    serializers: [json]",
                 "    serializers: [json]\n    cert: cert.pem\n    key: key.pem",
@@ -724,7 +724,7 @@ fn quic_test_identity(files: &Files) -> quinn::ClientConfig {
 
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
-    std::fs::write(files.0.join("key.pem"), generated.key_pair.serialize_pem()).unwrap();
+    std::fs::write(files.0.join("key.pem"), generated.signing_key.serialize_pem()).unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(generated.cert.der().clone()).unwrap();
     let mut tls =
