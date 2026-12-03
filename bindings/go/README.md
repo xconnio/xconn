@@ -26,7 +26,41 @@ app build; no separate `go get` is needed.
 See [native installation](../../docs/native-install.md) for prerequisites,
 installation paths and manual setups.
 
-For source development:
+## Quick start
+
+Connect to an existing router that allows anonymous authentication and already
+has the procedure registered.
+
+```go
+import (
+    "context"
+    "fmt"
+
+    "github.com/xconnio/xconn/bindings/go"
+)
+
+func callEcho(ctx context.Context) error {
+    session, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+    if err != nil {
+        return err
+    }
+    defer session.Close()
+
+    result := session.Call("example.echo").Arg("hello").SendContext(ctx)
+    if result.Err != nil {
+        return result.Err
+    }
+    fmt.Println(result.ArgStringOr(0, ""))
+    return nil
+}
+```
+
+Use `Client.Connect(ctx, uri, realm)` to supply an authenticator or configure
+transport options. Network clients default to CBOR. Set
+`SerializerSpec: xconn.JSONSerializerSpec` for a JSON-only router.
+
+## Source development
+
 
 ```sh
 cargo build --locked -p xconn-ffi --release
@@ -40,6 +74,8 @@ The public client API retains xconn-go's fluent request builders, authenticator
 and serializer interfaces, callbacks, response accessors and error types. Import
 paths use this module and its `auth`, `messages`, `serializers`, `transports`
 subpackages; no standalone Wampproto Go module is required.
+
+## Embedded router
 
 ```go
 router, err := xconn.NewRouter(nil)
@@ -59,8 +95,7 @@ if result.Err != nil { return result.Err }
 fmt.Println(result.ArgStringOr(0, ""))
 ```
 
-Network clients use `Client{Authenticator: ..., SerializerSpec: xconn.CBORSerializerSpec}`
-and `Connect(ctx, uri, realm)`. `NewServer(router, authenticator, nil)` exposes
+`NewServer(router, authenticator, nil)` exposes
 TCP/Unix WebSocket and RawSocket listeners. Go realms retain the original trusted
 role default; add anonymous permissions explicitly for anonymous network clients.
 
@@ -68,6 +103,8 @@ Request options, `Session.Details`, `ID`, `Connected`, `GoodBye`, leave listener
 `Leave()` are supported. Additive `CallContext`, `RegisterContext`,
 `SubscribeContext`, `PublishContext` and `LeaveContext` methods remain available.
 Application failures use `*xconn.Error`, preserving their URI and payloads. Context cancellation returns standard context errors.
+Fluent registration and subscription responses provide `UnregisterContext(ctx)`
+and `UnsubscribeContext(ctx)` for cleanup with a deadline or cancellation.
 
 Original authenticator and serializer objects are accepted, including custom
 implementations for the built-in codecs. Rust performs protocol processing,
@@ -238,5 +275,7 @@ discovery. `Session.Expose` accepts direct peers using standard realm-scoped sig
 Use `Stream()` or `StreamContext(ctx)` to receive owned progressive results.
 Configure `StreamOptions{ProgressiveInput: true}` for input chunks, and
 `Results: ResultsFinalOnly` to disable intermediate results independently.
-`Write`, `End`, `Receive`, and `Close` manage one RPC. See
+`StreamContext(ctx)` sets the deadline for the whole RPC. If a separate
+`Receive(ctx)` context expires, use a fresh context to keep receiving on the
+same call. Use `Close()` to cancel an unfinished call. See
 [streaming API and examples](../../docs/streaming.md).

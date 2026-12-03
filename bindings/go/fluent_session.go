@@ -102,10 +102,6 @@ func (s *Session) publish(
 	return PublishResponse{Err: s.PublishContext(ctx, topic, args, kwargs, options)}
 }
 
-func (r *Registration) unregister() error { return r.UnregisterContext(context.Background()) }
-
-func (s *Subscription) unsubscribe() error { return s.UnsubscribeContext(context.Background()) }
-
 func (s *Session) Leave() error { return s.LeaveContext(context.Background()) }
 
 func (s *Session) Details() *SessionDetails { return s.details }
