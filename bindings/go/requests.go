@@ -3,6 +3,7 @@ package xconn
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/xconnio/xconn/bindings/go/messages"
 	"github.com/xconnio/xconn/bindings/go/protocol"
@@ -60,8 +61,15 @@ func (r *RegisterRequest) ToRegister(requestID uint64) *messages.Register {
 	return messages.NewRegister(requestID, r.options, r.procedure)
 }
 
+const (
+	callRequestReady uint32 = iota
+	callRequestSent
+	callRequestStreaming
+)
+
 type CallRequest struct {
 	session *Session
+	state   atomic.Uint32
 
 	procedure string
 	args      []any
@@ -77,6 +85,10 @@ func (c *CallRequest) Send() *Result {
 }
 
 func (c *CallRequest) SendContext(ctx context.Context) *Result {
+	if !c.state.CompareAndSwap(callRequestReady, callRequestSent) && c.state.Load() == callRequestStreaming {
+		return &Result{Err: fmt.Errorf("call request already started with Stream")}
+	}
+
 	session, err := c.selectSession(ctx)
 	if err != nil {
 		for _, arg := range c.args {
