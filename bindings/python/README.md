@@ -53,13 +53,6 @@ Application configuration helpers have optional dependencies:
 uv add 'xconn[framework]'
 ```
 
-The optional Cap'n Proto serializer is distributed separately from GitHub.
-Its compatibility import remains available after installing it explicitly:
-
-```sh
-uv pip install 'git+https://github.com/xconnio/wampproto-messages-capnproto@main#subdirectory=python'
-```
-
 ## Development and release builds
 
 From the workspace root, use `uv` to build the source archive and a wheel from
