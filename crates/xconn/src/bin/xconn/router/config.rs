@@ -618,6 +618,18 @@ impl Config {
         }
     }
 
+    pub fn anonymous_realm(&self) -> Option<&str> {
+        self.realms
+            .iter()
+            .find(|realm| {
+                self.authenticators
+                    .anonymous
+                    .iter()
+                    .any(|item| item.realm == realm.name)
+            })
+            .map(|realm| realm.name.as_str())
+    }
+
     pub fn source_credentials(&self) -> Authenticators {
         self.realm_source
             .as_ref()

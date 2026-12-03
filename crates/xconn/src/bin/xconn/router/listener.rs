@@ -24,6 +24,7 @@ use xconn::async_::{
 };
 
 const WEBTRANSPORT_PATH: &str = "/xconn";
+
 pub enum Listener {
     Stream(StreamListener),
     Quic(quic::Listener),
@@ -111,6 +112,16 @@ impl Listener {
             Self::Stream(listener) => listener.address.clone(),
             Self::Quic(listener) => listener.local_addr.to_string(),
             Self::WebTransport(listener, _) => listener.local_addr.to_string(),
+        }
+    }
+
+    /// The base64 SHA-256 fingerprint of a WebTransport certificate, for `--cert-hash`.
+    pub fn certificate_hash(&self) -> Option<String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        match self {
+            Self::WebTransport(listener, _) => Some(STANDARD.encode(Sha256::digest(&listener.certificate))),
+            _ => None,
         }
     }
 
