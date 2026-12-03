@@ -6,7 +6,6 @@ use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hex::{FromHex, ToHex};
-use rand_core::{OsRng, RngCore};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -73,7 +72,7 @@ fn sign_crypto_sign_challenge(challenge: &str, private_key: &SigningKey) -> Resu
     match hex::decode(challenge) {
         Ok(challenge_raw) => {
             let signature = private_key.sign(&challenge_raw);
-            let signed_hex = hex::encode(signature.to_vec());
+            let signed_hex = hex::encode(signature.to_bytes());
 
             Ok(format!("{signed_hex}{challenge}"))
         }
@@ -112,17 +111,13 @@ pub fn verify_cryptosign_signature(signed: &str, public_key: &[u8]) -> bool {
 
 pub fn generate_cryptosign_keypair() -> Result<(String, String), Error> {
     let mut seed = [0u8; 32];
-    OsRng
-        .try_fill_bytes(&mut seed)
-        .map_err(|e| Error::new(format!("failed to generate private key: {e}")))?;
+    getrandom::fill(&mut seed).map_err(|e| Error::new(format!("failed to generate private key: {e}")))?;
     let key = SigningKey::from_bytes(&seed);
     Ok((hex::encode(key.verifying_key().as_bytes()), hex::encode(key.as_bytes())))
 }
 
 pub fn generate_cryptosign_challenge() -> Result<String, Error> {
     let mut bytes = [0u8; 32];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|e| Error::new(format!("failed to generate challenge: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate challenge: {e}")))?;
     Ok(hex::encode(bytes))
 }

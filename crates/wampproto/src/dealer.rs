@@ -470,15 +470,12 @@ impl Dealer {
 }
 
 fn random_index(length: usize) -> Result<usize, Error> {
-    use rand_core::RngCore;
     let length = length as u64;
     let limit = u64::MAX - u64::MAX % length;
 
     loop {
         let mut bytes = [0; 8];
-        rand_core::OsRng
-            .try_fill_bytes(&mut bytes)
-            .map_err(|e| Error::new(format!("failed to select callee: {e}")))?;
+        getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to select callee: {e}")))?;
         let value = u64::from_le_bytes(bytes);
 
         if value < limit {
