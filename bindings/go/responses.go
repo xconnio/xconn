@@ -4,31 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
-
-	"github.com/xconnio/xconn/bindings/go/protocol"
 )
 
 type SendProgress func(args []any, kwargs map[string]any) error
-
-type Progress struct {
-	Args    []any
-	Kwargs  map[string]any
-	Options map[string]any
-	Err     error
-}
-
-func NewProgress(args ...any) *Progress {
-	return &Progress{
-		Args:    args,
-		Options: map[string]any{protocol.OptionProgress: true},
-	}
-}
-
-func NewFinalProgress(args ...any) *Progress {
-	return &Progress{
-		Args: args,
-	}
-}
 
 type Error struct {
 	URI    string

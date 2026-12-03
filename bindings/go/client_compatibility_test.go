@@ -165,23 +165,18 @@ func TestProgressiveCallResults(t *testing.T) {
 			require.NoError(t, registerResponse.Err)
 
 			t.Run("ProgressiveCall", func(t *testing.T) {
-				// Store received progress updates
-				progressUpdates := make([]int, 0)
-
-				callResponse := caller.Call("foo.bar.progress").
-					ProgressReceiver(func(progressiveResult *xconn.Result) {
-						progress, _ := util.AsInt(progressiveResult.Args[0])
-						// Collect received progress
-						progressUpdates = append(progressUpdates, progress)
-					}).
-					Send()
-				require.NoError(t, callResponse.Err)
-
-				// Verify progressive updates received correctly
-				require.Equal(t, []int{1, 2, 3}, progressUpdates)
-
-				// Verify the final result
-				require.Equal(t, "done", callResponse.ArgStringOr(0, ""))
+				call, err := caller.Call("foo.bar.progress").Stream()
+				require.NoError(t, err)
+				defer call.Close()
+				for want := int64(1); want <= 3; want++ {
+					update, err := call.Receive(t.Context())
+					require.NoError(t, err)
+					require.True(t, update.Progress())
+					require.Equal(t, want, update.ArgInt64Or(0, 0))
+				}
+				result, err := call.Receive(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, "done", result.ArgStringOr(0, ""))
 			})
 		})
 	})
@@ -206,28 +201,19 @@ func TestProgressiveCallInvocation(t *testing.T) {
 			require.NoError(t, registerResponse.Err)
 
 			t.Run("ProgressiveCall", func(t *testing.T) {
-				totalChunks := 6
-				chunkIndex := 1
-
-				callResponse := caller.Call("foo.bar.progress").
-					ProgressSender(func(ctx context.Context) *xconn.Progress {
-						defer func() { chunkIndex++ }()
-
-						time.Sleep(10 * time.Millisecond)
-
-						if chunkIndex == totalChunks-1 {
-							return xconn.NewFinalProgress(chunkIndex)
-						} else {
-							return xconn.NewProgress(chunkIndex)
-						}
-					}).Send()
-				require.NoError(t, callResponse.Err)
-
-				// Verify progressive updates received correctly
+				ctx := t.Context()
+				call, err := caller.Call("foo.bar.progress").Arg(1).
+					StreamContext(ctx, xconn.StreamOptions{ProgressiveInput: true, Results: xconn.ResultsFinalOnly})
+				require.NoError(t, err)
+				defer call.Close()
+				for chunk := 2; chunk <= 4; chunk++ {
+					require.NoError(t, call.Write(ctx, []any{chunk}, nil))
+				}
+				require.NoError(t, call.End(ctx, []any{5}, nil))
+				result, err := call.Receive(ctx)
+				require.NoError(t, err)
 				require.Equal(t, []int{1, 2, 3, 4, 5}, progressUpdates)
-
-				// Verify the final result
-				require.Equal(t, "done", callResponse.ArgStringOr(0, ""))
+				require.Equal(t, "done", result.ArgStringOr(0, ""))
 			})
 		})
 	})
@@ -256,37 +242,27 @@ func TestCallProgressiveProgress(t *testing.T) {
 			require.NoError(t, registerResponse.Err)
 
 			t.Run("ProgressiveCall", func(t *testing.T) {
-				receivedProgressBack := make([]int, 0)
-				totalChunks := 6
-				chunkIndex := 1
-
-				callResponse := caller.Call("foo.bar.progress").
-					ProgressSender(func(ctx context.Context) *xconn.Progress {
-						defer func() { chunkIndex++ }()
-
-						time.Sleep(10 * time.Millisecond)
-
-						if chunkIndex == totalChunks-1 {
-							return xconn.NewFinalProgress(chunkIndex)
-						} else {
-							return xconn.NewProgress(chunkIndex)
-						}
-					}).
-					ProgressReceiver(func(result *xconn.Result) {
-						progress, _ := util.AsInt(result.Args[0])
-						receivedProgressBack = append(receivedProgressBack, progress)
-					}).Send()
-
-				require.NoError(t, callResponse.Err)
-
-				finalResult, _ := util.AsInt(callResponse.Args[0])
-				receivedProgressBack = append(receivedProgressBack, finalResult)
-
-				// Verify progressive updates received correctly
+				ctx := t.Context()
+				call, err := caller.Call("foo.bar.progress").Arg(1).
+					StreamContext(ctx, xconn.StreamOptions{ProgressiveInput: true})
+				require.NoError(t, err)
+				defer call.Close()
+				for chunk := 2; chunk <= 5; chunk++ {
+					update, err := call.Receive(ctx)
+					require.NoError(t, err)
+					require.True(t, update.Progress())
+					require.Equal(t, int64(chunk-1), update.ArgInt64Or(0, 0))
+					if chunk < 5 {
+						require.NoError(t, call.Write(ctx, []any{chunk}, nil))
+					} else {
+						require.NoError(t, call.End(ctx, []any{chunk}, nil))
+					}
+				}
+				result, err := call.Receive(ctx)
+				require.NoError(t, err)
+				require.False(t, result.Progress())
+				require.Equal(t, int64(5), result.ArgInt64Or(0, 0))
 				require.Equal(t, []int{1, 2, 3, 4, 5}, progressUpdates)
-
-				// Verify progressive updates mirrored correctly
-				require.Equal(t, progressUpdates, receivedProgressBack)
 			})
 		})
 	})

@@ -3,7 +3,6 @@ package xconn_test
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
@@ -143,15 +142,18 @@ func TestLegacyProgressiveCalls(t *testing.T) {
 	if registration.Err != nil {
 		t.Fatal(registration.Err)
 	}
-	var progress []int64
-	result := caller.Call("progress").
-		ProgressReceiver(func(result *xconn.Result) { progress = append(progress, result.ArgInt64Or(0, 0)) }).
-		SendContext(ctx)
-	if result.Err != nil {
-		t.Fatal(result.Err)
+	call, err := caller.Call("progress").StreamContext(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if result.ArgStringOr(0, "") != "done" || !reflect.DeepEqual(progress, []int64{1}) {
-		t.Fatal(result.Args, progress)
+	defer call.Close()
+	update, err := call.Receive(ctx)
+	if err != nil || !update.Progress() || update.ArgInt64Or(0, 0) != 1 {
+		t.Fatalf("unexpected progress: %v, %v", update, err)
+	}
+	result, err := call.Receive(ctx)
+	if err != nil || result.ArgStringOr(0, "") != "done" {
+		t.Fatalf("unexpected result: %v, %v", result, err)
 	}
 	if err = registration.Unregister(); err != nil {
 		t.Fatal(err)
@@ -165,19 +167,20 @@ func TestLegacyProgressiveCalls(t *testing.T) {
 	if registration.Err != nil {
 		t.Fatal(registration.Err)
 	}
-	count := 0
-	result = caller.Call("inputs").ProgressSender(func(context.Context) *xconn.Progress {
-		count++
-		if count < 3 {
-			return xconn.NewProgress(count)
-		}
-		return xconn.NewFinalProgress("last")
-	}).SendContext(ctx)
-	if result.Err != nil {
-		t.Fatal(result.Err)
+	input, err := caller.Call("inputs").Arg(1).StreamContext(ctx, xconn.StreamOptions{ProgressiveInput: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if result.ArgStringOr(0, "") != "last" {
-		t.Fatal(result.Args)
+	defer input.Close()
+	if err := input.Write(ctx, []any{2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := input.End(ctx, []any{"last"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err = input.Receive(ctx)
+	if err != nil || result.ArgStringOr(0, "") != "last" {
+		t.Fatalf("unexpected input result: %v, %v", result, err)
 	}
 }
 

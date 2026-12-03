@@ -1,9 +1,8 @@
 # Result payloads
 
 Every client language uses `Result` for a successful RPC payload, both as the
-handler's reply and as the caller's received value. Progressive result callbacks
-also receive that payload type. There are no separate InvocationResult,
-CallResponse or ProgressResult payload classes in the client API.
+handler's reply and as the caller's received value. Streams yield the same
+`Result` type for intermediate and final replies.
 
 A Result exposes positional arguments, keyword arguments, received details and
 [typed payload accessors](payload.md). Constructors follow native language

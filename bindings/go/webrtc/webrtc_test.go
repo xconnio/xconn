@@ -227,13 +227,16 @@ func TestAuthenticationAndProgressiveResults(t *testing.T) {
 			config := f.config(xconn.CBORSerializerSpec)
 			config.Authenticator = authenticator
 			session := connect(t, f, config)
-			updates := make(chan string, 1)
-			result := session.Call("progress").ProgressReceiver(func(result *xconn.Result) {
-				updates <- result.ArgStringOr(0, "")
-			}).Send()
-			require.NoError(t, result.Err)
+			call, err := session.Call("progress").StreamContext(f.ctx)
+			require.NoError(t, err)
+			defer call.Close()
+			update, err := call.Receive(f.ctx)
+			require.NoError(t, err)
+			require.True(t, update.Progress())
+			require.Equal(t, "working", update.ArgStringOr(0, ""))
+			result, err := call.Receive(f.ctx)
+			require.NoError(t, err)
 			require.Equal(t, "done", result.ArgStringOr(0, ""))
-			require.Equal(t, "working", <-updates)
 		})
 	}
 	bad := f.config(nil)

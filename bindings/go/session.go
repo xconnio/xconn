@@ -9,8 +9,6 @@ import (
 )
 
 type InvocationHandler func(context.Context, *Invocation) *Result
-type ProgressReceiver func(*Result)
-type ProgressSender func(context.Context) *Progress
 type nativeInvocationHandler func(context.Context, *Result) (*Result, error)
 
 type EventHandler func(*Event)

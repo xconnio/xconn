@@ -75,9 +75,6 @@ type CallRequest struct {
 	args      []any
 	kwargs    map[string]any
 	options   map[string]any
-
-	progressReceiver ProgressReceiver
-	progressSender   ProgressSender
 }
 
 func (c *CallRequest) Send() *Result {
@@ -99,7 +96,11 @@ func (c *CallRequest) SendContext(ctx context.Context) *Result {
 		return &Result{Err: err}
 	}
 
-	return session.callWithRequest(ctx, c)
+	result, err := session.callContext(ctx, c.procedure, c.args, c.kwargs, c.options)
+	if err != nil {
+		return &Result{Err: err}
+	}
+	return result
 }
 
 func (c *CallRequest) selectSession(ctx context.Context) (*Session, error) {
@@ -148,16 +149,6 @@ func (c *CallRequest) Kwarg(key string, value any) *CallRequest {
 
 func (c *CallRequest) Kwargs(kwargs map[string]any) *CallRequest {
 	c.kwargs = kwargs
-	return c
-}
-
-func (c *CallRequest) ProgressReceiver(handler ProgressReceiver) *CallRequest {
-	c.progressReceiver = handler
-	return c
-}
-
-func (c *CallRequest) ProgressSender(handler ProgressSender) *CallRequest {
-	c.progressSender = handler
 	return c
 }
 
