@@ -11,19 +11,6 @@ func (s *Session) Call(procedure string) *CallRequest {
 	return &CallRequest{session: s, procedure: procedure}
 }
 
-func (s *Session) callWithRequest(ctx context.Context, request *CallRequest) *Result {
-	if request.progressReceiver != nil || request.progressSender != nil {
-		return s.callProgressive(ctx, request)
-	}
-
-	result, err := s.callContext(ctx, request.procedure, request.args, request.kwargs, request.options)
-	if err != nil {
-		return &Result{Err: err}
-	}
-
-	return result
-}
-
 func (s *Session) Register(procedure string, handler InvocationHandler) *RegisterRequest {
 	return &RegisterRequest{session: s, procedure: procedure, handler: handler}
 }

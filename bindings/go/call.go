@@ -77,10 +77,6 @@ func (r *CallRequest) StreamContext(ctx context.Context, options ...StreamOption
 		return nil, fmt.Errorf("result buffer size must be between 1 and 65536")
 	}
 
-	if r.progressReceiver != nil || r.progressSender != nil {
-		return nil, fmt.Errorf("streaming calls use Write/End/Receive instead of callbacks")
-	}
-
 	for _, arg := range r.args {
 		if streamSource(arg) != nil {
 			return nil, fmt.Errorf("transport stream arguments currently require SendContext")
