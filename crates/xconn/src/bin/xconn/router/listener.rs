@@ -110,14 +110,7 @@ impl Listener {
         match config.kind.as_str() {
             "webtransport" => (self.webtransport_endpoint(config), None),
             "quic" => (format!("quic://{address}"), None),
-            "yamux" => {
-                let scheme = match (config.listener.as_str(), config.tls.is_some()) {
-                    ("unix", _) => "unix+yamux",
-                    (_, true) => "yamuxs",
-                    (_, false) => "yamux",
-                };
-                (format!("{scheme}://{address}"), None)
-            }
+            "yamux" => (self.yamux_endpoint(config), None),
             "rawsocket" => (format!("{rawsocket}://{address}"), None),
             "universal" => (
                 format!("{websocket}://{address}"),
@@ -125,6 +118,16 @@ impl Listener {
             ),
             _ => (format!("{websocket}://{address}"), None),
         }
+    }
+
+    /// The yamux URL of a listener serving `config`.
+    pub fn yamux_endpoint(&self, config: &Transport) -> String {
+        let scheme = match (config.listener.as_str(), config.tls.is_some()) {
+            ("unix", _) => "unix+yamux",
+            (_, true) => "yamuxs",
+            (_, false) => "yamux",
+        };
+        format!("{scheme}://{}", self.address())
     }
 
     fn address(&self) -> String {
@@ -343,7 +346,15 @@ impl StreamListener {
                                 } else {
                                     stream
                                 };
-                                let established = if config.kind == "yamux" {
+                                let established = if config.yamux {
+                                    match shared_port_protocol(stream).await? {
+                                        Shared::Yamux(stream) => Established::Yamux(stream),
+                                        Shared::Wamp(stream) => {
+                                            let (peer, codec) = negotiate(stream, &config).await?;
+                                            Established::Session(peer, codec)
+                                        }
+                                    }
+                                } else if config.kind == "yamux" {
                                     Established::Yamux(stream)
                                 } else {
                                     let (peer, codec) = negotiate(stream, &config).await?;
@@ -401,6 +412,26 @@ fn codecs(config: &Transport) -> Vec<SerializerID> {
         .iter()
         .map(|name| codec(name))
         .collect()
+}
+
+enum Shared {
+    Yamux(BoxStream),
+    Wamp(BoxStream),
+}
+
+/// Tells yamux from WebSocket and RawSocket on a shared port by the first byte:
+/// RawSocket starts with 0x7f and HTTP with a method name, so other HTTP requests
+/// still get an HTTP reply. Yamux starts with its version byte, so anything else
+/// goes to yamux, which checks it.
+async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
+    use tokio::io::AsyncBufReadExt;
+    let mut stream = tokio::io::BufReader::new(stream);
+    let first = stream.fill_buf().await?.first().copied();
+    let stream: BoxStream = Box::new(stream);
+    Ok(match first {
+        Some(byte) if byte == 0x7f || byte.is_ascii_alphabetic() => Shared::Wamp(stream),
+        _ => Shared::Yamux(stream),
+    })
 }
 
 async fn negotiate(

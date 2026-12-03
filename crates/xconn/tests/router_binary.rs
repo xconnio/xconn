@@ -25,15 +25,20 @@ impl Files {
         let listener = |kind: &str, address: &str| {
             format!("  {kind}:\n    address: {address}\n    serializers: [{serializers}]\n")
         };
-        let listen = if kind == "universal" {
-            // WebSocket and RawSocket share a port when both name it; port 0 never shares.
+        let listen = if kind == "universal" || kind == "shared" {
+            // WebSocket, RawSocket and yamux share a port when they name it; port 0 never shares.
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
                 .unwrap()
                 .port();
             let address = format!("127.0.0.1:{port}");
-            listener("websocket", &address) + &listener("rawsocket", &address)
+            let shared = listener("websocket", &address) + &listener("rawsocket", &address);
+            if kind == "shared" {
+                shared + &listener("yamux", &address)
+            } else {
+                shared
+            }
         } else {
             listener(kind, "127.0.0.1:0")
         };
@@ -133,7 +138,7 @@ fn client(spec: Box<dyn SerializerSpec>) -> Client {
 #[tokio::test]
 async fn executable_routes_and_enforces_serializer_policy() {
     tokio::time::timeout(Duration::from_secs(20), async {
-        for kind in ["websocket", "rawsocket", "universal", "yamux"] {
+        for kind in ["websocket", "rawsocket", "universal", "yamux", "shared"] {
             let files = Files::new();
             let path = files.config(kind, "json");
             let (mut child, address) = start(&path).await;
@@ -141,6 +146,7 @@ async fn executable_routes_and_enforces_serializer_policy() {
                 "websocket" => vec!["ws"],
                 "rawsocket" => vec!["rs"],
                 "yamux" => vec!["yamux"],
+                "shared" => vec!["ws", "rs", "yamux"],
                 _ => vec!["ws", "rs"],
             } {
                 let uri = format!("{scheme}://{address}");

@@ -123,6 +123,15 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
                         "Listening on {endpoint} (WebTransport)"
                     );
                 }
+                if transport.yamux {
+                    let endpoint = listener.yamux_endpoint(transport);
+                    tracing::info!(
+                        target: logging::LIFECYCLE,
+                        transport = "yamux",
+                        endpoint = %endpoint,
+                        "Listening on {endpoint} (Yamux)"
+                    );
+                }
                 if connect.is_none()
                     && let Some(realm) = config.anonymous_realm()
                 {
