@@ -85,9 +85,9 @@ fn wampcra_challenges_have_fresh_nonces_and_millisecond_utc_timestamps() {
     let timestamp = first["timestamp"].as_str().unwrap();
     assert_eq!(timestamp.len(), 24);
     assert!(timestamp.ends_with('Z'));
-    let parsed = chrono::DateTime::parse_from_rfc3339(timestamp).unwrap();
-    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
-    assert!((now - parsed.with_timezone(&chrono::Utc)).num_seconds().abs() < 2);
+    let parsed = time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339).unwrap();
+    let now = time::OffsetDateTime::from(std::time::SystemTime::now());
+    assert!((now - parsed).whole_seconds().abs() < 2);
 }
 
 #[test]
