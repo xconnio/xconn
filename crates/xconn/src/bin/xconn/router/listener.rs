@@ -17,6 +17,7 @@ use tokio_rustls::TlsAcceptor;
 use wampproto::transports::rawsocket::{self as rs, SerializerID};
 use xconn::async_::{
     quic,
+    quic_webtransport::{self, Identity},
     rawsocket::{BoxStream, RawSocketPeer},
     router::{Router, serializer},
     websocket::WebSocketPeer,
@@ -29,10 +30,16 @@ pub enum Listener {
     Stream(StreamListener),
     Quic(quic::Listener),
     WebTransport(webtransport::Listener, Option<CertHashServer>),
+    /// QUIC and WebTransport on one UDP port.
+    Shared(Box<quic_webtransport::Listener>, Option<CertHashServer>),
 }
 
 impl Listener {
-    pub async fn bind(router: Router, config: &Transport) -> Result<Self> {
+    /// Bind `config`, serving `webtransport` on the same port when `config` is QUIC.
+    pub async fn bind(router: Router, config: &Transport, webtransport: Option<&Transport>) -> Result<Self> {
+        if let Some(webtransport) = webtransport {
+            return Self::bind_shared(router, config, webtransport).await;
+        }
         if config.kind == "quic" {
             let tls = config.tls.as_ref().ok_or("QUIC requires a TLS certificate and key")?;
             let (chain, key) = tls_identity(tls)?;
@@ -48,28 +55,47 @@ impl Listener {
             return Ok(Self::Quic(listener));
         }
         if config.kind == "webtransport" {
-            let (chain, key) = match &config.tls {
-                Some(tls) => tls_identity(tls)?,
-                None => self_signed_webtransport_identity()?,
-            };
+            let (chain, key) = webtransport_identity(config)?;
             let serializers = codecs(config);
             let mut listener = webtransport::Listener::with_certificate_and_serializers(
                 router,
                 config.address.parse()?,
                 chain,
                 key,
-                Some(config.path.clone().unwrap_or_else(|| WEBTRANSPORT_PATH.into())),
+                Some(webtransport_path(config).into()),
                 serializers,
             )
             .await?;
             listener.disable_raw_streams();
-            let hash_server = match config.cert_hash_address {
-                Some(address) => Some(CertHashServer::bind(address, &listener.certificate).await?),
-                None => None,
-            };
+            let hash_server = cert_hash_server(config, &listener.certificate).await?;
             return Ok(Self::WebTransport(listener, hash_server));
         }
         Ok(Self::Stream(StreamListener::bind(router, config).await?))
+    }
+
+    async fn bind_shared(router: Router, quic: &Transport, webtransport: &Transport) -> Result<Self> {
+        let tls = quic.tls.as_ref().ok_or("QUIC requires a TLS certificate and key")?;
+        let (certificates, key) = tls_identity(tls)?;
+        let quic_identity = Identity { certificates, key };
+        let (certificates, key) = webtransport_identity(webtransport)?;
+        let webtransport_identity = Identity { certificates, key };
+        let mut listener = quic_webtransport::Listener::bind(
+            router,
+            quic.address.parse()?,
+            (quic_identity, codecs(quic)),
+            (webtransport_identity, codecs(webtransport)),
+            Some(webtransport_path(webtransport).into()),
+        )
+        .await?;
+        listener.quic.disable_raw_streams();
+        listener.webtransport.disable_raw_streams();
+        let hash_server = cert_hash_server(webtransport, &listener.webtransport.certificate).await?;
+        Ok(Self::Shared(Box::new(listener), hash_server))
+    }
+
+    /// The WebTransport URL of a listener serving `config`.
+    pub fn webtransport_endpoint(&self, config: &Transport) -> String {
+        format!("https://{}{}", self.address(), webtransport_path(config))
     }
 
     pub fn endpoints(&self, config: &Transport) -> (String, Option<String>) {
@@ -82,13 +108,7 @@ impl Listener {
         };
 
         match config.kind.as_str() {
-            "webtransport" => (
-                format!(
-                    "https://{address}{}",
-                    config.path.as_deref().unwrap_or(WEBTRANSPORT_PATH)
-                ),
-                None,
-            ),
+            "webtransport" => (self.webtransport_endpoint(config), None),
             "quic" => (format!("quic://{address}"), None),
             "yamux" => {
                 let scheme = match (config.listener.as_str(), config.tls.is_some()) {
@@ -112,6 +132,7 @@ impl Listener {
             Self::Stream(listener) => listener.address.clone(),
             Self::Quic(listener) => listener.local_addr.to_string(),
             Self::WebTransport(listener, _) => listener.local_addr.to_string(),
+            Self::Shared(listener, _) => listener.local_addr().to_string(),
         }
     }
 
@@ -121,13 +142,14 @@ impl Listener {
         use sha2::{Digest, Sha256};
         match self {
             Self::WebTransport(listener, _) => Some(STANDARD.encode(Sha256::digest(&listener.certificate))),
+            Self::Shared(listener, _) => Some(STANDARD.encode(Sha256::digest(&listener.webtransport.certificate))),
             _ => None,
         }
     }
 
     pub fn cert_hash_address(&self) -> Option<std::net::SocketAddr> {
         match self {
-            Self::WebTransport(_, Some(server)) => Some(server.address),
+            Self::WebTransport(_, Some(server)) | Self::Shared(_, Some(server)) => Some(server.address),
             _ => None,
         }
     }
@@ -209,6 +231,24 @@ type TlsIdentity = (
     Vec<rustls::pki_types::CertificateDer<'static>>,
     rustls::pki_types::PrivateKeyDer<'static>,
 );
+
+fn webtransport_identity(config: &Transport) -> Result<TlsIdentity> {
+    match &config.tls {
+        Some(tls) => tls_identity(tls),
+        None => self_signed_webtransport_identity(),
+    }
+}
+
+fn webtransport_path(config: &Transport) -> &str {
+    config.path.as_deref().unwrap_or(WEBTRANSPORT_PATH)
+}
+
+async fn cert_hash_server(config: &Transport, certificate: &[u8]) -> Result<Option<CertHashServer>> {
+    Ok(match config.cert_hash_address {
+        Some(address) => Some(CertHashServer::bind(address, certificate).await?),
+        None => None,
+    })
+}
 
 fn self_signed_webtransport_identity() -> Result<TlsIdentity> {
     let (cert, key) = generate_loopback_tls_identity(time::Duration::days(13))?;

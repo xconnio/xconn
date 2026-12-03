@@ -151,3 +151,94 @@ async fn quic_full_notification_queue_keeps_accepting_streams() {
     .await
     .unwrap();
 }
+
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+#[tokio::test]
+async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        use xconn::async_::{
+            quic,
+            quic_webtransport::{Identity, Listener},
+            webtransport,
+        };
+        let identity = || {
+            let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            Identity {
+                certificates: vec![generated.cert.der().clone()],
+                key: rustls::pki_types::PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der()).into(),
+            }
+        };
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let server = Listener::bind(
+            router.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            (identity(), Vec::new()),
+            (identity(), Vec::new()),
+            Some("/xconn".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.quic.local_addr, server.webtransport.local_addr);
+        assert_ne!(server.quic.certificate, server.webtransport.certificate);
+
+        let native = quic::Connection::connect(server.local_addr(), "localhost", server.quic.client_config().unwrap())
+            .await
+            .unwrap();
+        let callee = native
+            .open_session("realm", Box::new(CBORSerializerSpec), auth())
+            .await
+            .unwrap();
+        callee
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
+            .await
+            .unwrap();
+        let browser = webtransport::Connection::connect(
+            &format!("https://{}/xconn", server.local_addr()),
+            server.webtransport.client_config().unwrap(),
+        )
+        .await
+        .unwrap();
+        let caller = browser
+            .open_session("realm", Box::new(JSONSerializerSpec), auth())
+            .await
+            .unwrap();
+        assert_eq!(
+            caller.call("echo").arg(7).send().await.unwrap().args.unwrap(),
+            vec![Value::Int(7)]
+        );
+
+        // A QUIC client is shown the QUIC certificate, so trusting only the WebTransport one fails.
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                server.webtransport.certificate.clone(),
+            ))
+            .unwrap();
+        let mut tls =
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        tls.alpn_protocols = vec![quic::ALPN.to_vec()];
+        let mismatched = quinn::ClientConfig::new(std::sync::Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+        ));
+        assert!(
+            quic::Connection::connect(server.local_addr(), "localhost", mismatched)
+                .await
+                .is_err()
+        );
+
+        caller.leave().await.unwrap();
+        callee.leave().await.unwrap();
+        browser.close();
+        native.close();
+        server.close();
+        router.close();
+    })
+    .await
+    .unwrap();
+}

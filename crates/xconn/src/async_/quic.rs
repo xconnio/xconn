@@ -2,7 +2,7 @@
 pub use super::multiplex::AuthenticatedStream;
 use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
 use crate::{Error, SerializerSpec};
-use std::{net::SocketAddr, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -15,6 +15,30 @@ use tokio::{
 use wampproto::transports::rawsocket::SerializerID;
 
 pub const ALPN: &[u8] = b"wamp.2.quic";
+
+type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connection, quinn::ConnectionError>> + Send>>;
+
+/// Where a listener gets connections: its own endpoint, or one shared with WebTransport,
+/// which completes the handshake before routing a connection here.
+pub(crate) enum Source {
+    Endpoint,
+    Routed(mpsc::Receiver<quinn::Connection>),
+}
+
+impl Source {
+    async fn next(&mut self, endpoint: &quinn::Endpoint) -> Option<Accepting> {
+        match self {
+            Self::Endpoint => endpoint
+                .accept()
+                .await
+                .map(|incoming| Box::pin(incoming.into_future()) as Accepting),
+            Self::Routed(connections) => connections
+                .recv()
+                .await
+                .map(|connection| Box::pin(std::future::ready(Ok(connection))) as Accepting),
+        }
+    }
+}
 
 pub struct Stream {
     pub send: quinn::SendStream,
@@ -220,6 +244,16 @@ impl Listener {
         serializers: Vec<SerializerID>,
     ) -> Result<Self, Error> {
         let endpoint = quinn::Endpoint::server(config, addr).map_err(|e| Error::new(e.to_string()))?;
+        Self::with_source(router, endpoint, Source::Endpoint, certificate, serializers)
+    }
+
+    pub(crate) fn with_source(
+        router: Router,
+        endpoint: quinn::Endpoint,
+        mut source: Source,
+        certificate: Vec<u8>,
+        serializers: Vec<SerializerID>,
+    ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let incoming = endpoint.clone();
         let (tx, raw) = mpsc::channel(64);
@@ -232,7 +266,7 @@ impl Listener {
 
             loop {
                 tokio::select! {
-                    connection = incoming.accept() => {
+                    connection = source.next(&incoming) => {
                         let Some(connection) = connection else { break };
                         let router = router.clone();
                         let raw = tx.clone();

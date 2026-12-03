@@ -72,11 +72,17 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
     let mut listeners = Vec::new();
 
     let mut connect = None;
-    for transport in &config.transports {
+    let shared = config.shared_udp_ports();
+    for (index, transport) in config.transports.iter().enumerate() {
+        // WebTransport sharing a port is bound with its QUIC listener.
+        if shared.values().any(|&webtransport| webtransport == index) {
+            continue;
+        }
+        let webtransport = shared.get(&index).map(|&webtransport| &config.transports[webtransport]);
         let kind = &transport.kind;
         let address = &transport.address;
 
-        match listener::Listener::bind(router.clone(), transport).await {
+        match listener::Listener::bind(router.clone(), transport, webtransport).await {
             Ok(listener) => {
                 let (endpoint, rawsocket_endpoint) = listener.endpoints(transport);
                 let transport_name = match kind.as_str() {
@@ -108,6 +114,15 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
                         "Listening on {rawsocket} (RawSocket)"
                     );
                 }
+                if let Some(webtransport) = webtransport {
+                    let endpoint = listener.webtransport_endpoint(webtransport);
+                    tracing::info!(
+                        target: logging::LIFECYCLE,
+                        transport = "webtransport",
+                        endpoint = %endpoint,
+                        "Listening on {endpoint} (WebTransport)"
+                    );
+                }
                 if connect.is_none()
                     && let Some(realm) = config.anonymous_realm()
                 {
@@ -134,6 +149,10 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
             }
             Err(error) => {
                 router.close();
+                let kind = match webtransport {
+                    Some(_) => "quic and webtransport",
+                    None => kind,
+                };
                 return Err(format!("Could not bind the {kind} listener at {address}: {error}").into());
             }
         }

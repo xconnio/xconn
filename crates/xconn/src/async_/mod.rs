@@ -24,6 +24,9 @@ pub mod quic;
 #[cfg(feature = "webtransport")]
 pub mod webtransport;
 
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+pub mod quic_webtransport;
+
 pub mod management;
 
 pub mod call;

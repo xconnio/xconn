@@ -33,10 +33,17 @@ pub type ClientConfig = backend::ClientConfig;
 /// The HTTP/3 ALPN that WebTransport negotiates.
 pub const ALPN: &[u8] = b"h3";
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 1024;
 const MAX_PENDING_HANDSHAKES: usize = 256;
 const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
+
+/// Where a listener gets connections: its own endpoint, or one shared with QUIC,
+/// which passes on the handshake it admitted along with the connection.
+pub(crate) enum Source {
+    Endpoint,
+    Routed(mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
+}
 
 pub struct Stream {
     send: backend::SendStream,
@@ -263,17 +270,21 @@ pub fn server_config(
         .with_single_cert(certificates, key)
         .map_err(|e| Error::new(e.to_string()))?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut config = quinn::ServerConfig::with_crypto(Arc::new(
+    Ok(with_limits(quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
-    ));
+    ))))
+}
+
+/// Bounds the handshakes an endpoint queues and the memory they buffer.
+pub(crate) fn with_limits(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
     config
         .max_incoming(MAX_PENDING_HANDSHAKES)
         .incoming_buffer_size_total(MAX_ENDPOINT_MEMORY);
-    Ok(config)
+    config
 }
 
 /// Counts a handshake until it completes, fails or is dropped.
-struct PendingHandshake(Arc<AtomicUsize>);
+pub(crate) struct PendingHandshake(Arc<AtomicUsize>);
 
 impl PendingHandshake {
     fn start(pending: &Arc<AtomicUsize>) -> Option<Self> {
@@ -281,6 +292,23 @@ impl PendingHandshake {
         let handshake = Self(pending.clone());
         (pending.fetch_add(1, Ordering::AcqRel) < MAX_PENDING_HANDSHAKES).then_some(handshake)
     }
+}
+
+/// Applies the endpoint's connection and pending-handshake limits to a new connection.
+pub(crate) fn admit(
+    endpoint: &quinn::Endpoint,
+    incoming: quinn::Incoming,
+    pending: &Arc<AtomicUsize>,
+) -> Option<(quinn::Incoming, PendingHandshake)> {
+    if endpoint.open_connections() >= MAX_CONNECTIONS {
+        incoming.refuse();
+        return None;
+    }
+    let Some(handshake) = PendingHandshake::start(pending) else {
+        incoming.refuse();
+        return None;
+    };
+    Some((incoming, handshake))
 }
 
 impl Drop for PendingHandshake {
@@ -338,7 +366,7 @@ impl Listener {
             .to_vec();
         let endpoint =
             quinn::Endpoint::server(server_config(certificates, key)?, addr).map_err(|e| Error::new(e.to_string()))?;
-        Self::bind_with_endpoint(router, endpoint, certificate, path, serializers)
+        Self::with_source(router, endpoint, Source::Endpoint, certificate, path, serializers)
     }
 
     /// Serve WebTransport on an endpoint whose server configuration negotiates [`ALPN`].
@@ -353,12 +381,13 @@ impl Listener {
         certificate: Vec<u8>,
         path: Option<String>,
     ) -> Result<Self, Error> {
-        Self::bind_with_endpoint(router, endpoint, certificate, path, Vec::new())
+        Self::with_source(router, endpoint, Source::Endpoint, certificate, path, Vec::new())
     }
 
-    fn bind_with_endpoint(
+    pub(crate) fn with_source(
         router: Router,
         endpoint: quinn::Endpoint,
+        mut source: Source,
         certificate: Vec<u8>,
         path: Option<String>,
         serializers: Vec<SerializerID>,
@@ -375,27 +404,15 @@ impl Listener {
 
             loop {
                 tokio::select! {
-                    connection = incoming.accept() => {
-                        let Some(connection) = connection else { break };
-                        if incoming.open_connections() >= MAX_CONNECTIONS {
-                            connection.refuse();
-                            continue;
-                        }
-                        let Some(handshake) = PendingHandshake::start(&pending) else {
-                            connection.refuse();
-                            continue;
-                        };
+                    session = next_session(&mut source, &incoming, &pending) => {
+                        let Some((session, handshake)) = session else { break };
                         let router = router.clone();
                         let raw = tx.clone();
                         let serializers = serializers.clone();
                         let peers = peers.clone();
                         let path = path.clone();
                         handlers.spawn(async move {
-                            let request = tokio::time::timeout(
-                                HANDSHAKE_TIMEOUT,
-                                IncomingSessionFuture::with_quic_incoming(connection),
-                            )
-                            .await;
+                            let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, session).await;
                             drop(handshake);
                             let Ok(Ok(request)) = request else { return };
                             serve_request(request, path, router, raw, serializers, peers).await;
@@ -455,6 +472,26 @@ impl Listener {
             .with_bind_address(local.parse().unwrap())
             .with_custom_tls(tls)
             .build())
+    }
+}
+
+/// The next session handshake, counted until the session is accepted or times out.
+/// A shared endpoint applies the limits before routing a connection here.
+async fn next_session(
+    source: &mut Source,
+    endpoint: &quinn::Endpoint,
+    pending: &Arc<AtomicUsize>,
+) -> Option<(IncomingSessionFuture, PendingHandshake)> {
+    match source {
+        Source::Endpoint => loop {
+            if let Some((incoming, handshake)) = admit(endpoint, endpoint.accept().await?, pending) {
+                return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake));
+            }
+        },
+        Source::Routed(connections) => {
+            let (connecting, handshake) = connections.recv().await?;
+            Some((IncomingSessionFuture::with_quic_connecting(connecting), handshake))
+        }
     }
 }
 
