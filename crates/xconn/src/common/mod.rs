@@ -1,4 +1,5 @@
 pub mod payload;
+#[cfg(feature = "async")]
 pub(crate) mod requests;
 pub mod types;
 

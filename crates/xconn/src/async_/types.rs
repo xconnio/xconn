@@ -36,7 +36,7 @@ impl EventFn {
     }
 }
 
-pub struct RegisterRequest {
+pub(crate) struct RegisterRequest {
     procedure: String,
     options: HashMap<String, Value>,
 
@@ -81,7 +81,7 @@ impl RegisterRequest {
 }
 
 #[derive(Debug)]
-pub struct SubscribeRequest {
+pub(crate) struct SubscribeRequest {
     topic: String,
     options: HashMap<String, Value>,
     callback: EventFn,

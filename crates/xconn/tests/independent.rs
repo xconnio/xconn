@@ -20,7 +20,6 @@ use xconn::{
         router::{RealmConfig, Router},
         server::Server,
         session::Session,
-        types::SubscribeRequest,
     },
     *,
 };
@@ -222,12 +221,13 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                 let event_tx = tx.clone();
                 let sub = session
-                    .subscribe_handle(SubscribeRequest::new("suite.from-go", move |event| {
+                    .subscribe("suite.from-go", move |event| {
                         let tx = event_tx.clone();
                         async move {
                             let _ = tx.send(event);
                         }
-                    }))
+                    })
+                    .send_handle()
                     .await
                     .unwrap();
                 assert!(
@@ -257,15 +257,14 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                 ] {
                     let tx = tx.clone();
                     let sub = session
-                        .subscribe_handle(
-                            SubscribeRequest::new(topic, move |event| {
-                                let tx = tx.clone();
-                                async move {
-                                    let _ = tx.send(event);
-                                }
-                            })
-                            .with_option("match", matching),
-                        )
+                        .subscribe(topic, move |event| {
+                            let tx = tx.clone();
+                            async move {
+                                let _ = tx.send(event);
+                            }
+                        })
+                        .option("match", matching)
+                        .send_handle()
                         .await
                         .unwrap();
                     call(&session, "suite.publish", vec![Value::Str(matching.into())]).await;

@@ -5,8 +5,8 @@ use xconn::{
     _SerializerSpec, JSONSerializerSpec, SessionDetails, Value,
     async_::{
         peer::{MemoryPeer, Peer},
+        requests::SubscribeBuilder,
         session::{Session, Subscription},
-        types::SubscribeRequest,
     },
 };
 
@@ -49,8 +49,8 @@ impl Fixture {
         );
     }
 
-    async fn subscribe(&self, request: SubscribeRequest) -> Subscription {
-        let subscribing = self.session.subscribe_handle(request);
+    async fn subscribe(&self, builder: SubscribeBuilder<'_>) -> Subscription {
+        let subscribing = builder.send_handle();
         tokio::pin!(subscribing);
         assert!(futures_util::poll!(&mut subscribing).is_pending());
         let (code, id) = self.request().await;
@@ -60,8 +60,8 @@ impl Fixture {
     }
 }
 
-fn handler(sender: mpsc::UnboundedSender<usize>, tag: usize) -> SubscribeRequest {
-    SubscribeRequest::new("topic", move |_| {
+fn subscription(session: &Session, sender: mpsc::UnboundedSender<usize>, tag: usize) -> SubscribeBuilder<'_> {
+    session.subscribe("topic", move |_| {
         let sender = sender.clone();
         async move {
             sender.send(tag).unwrap();
@@ -74,9 +74,11 @@ async fn an_in_flight_subscribe_is_installed_before_removing_another_handle() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let fixture = Fixture::new();
         let (sender, mut events) = mpsc::unbounded_channel();
-        let first = fixture.subscribe(handler(sender.clone(), 0)).await;
+        let first = fixture
+            .subscribe(subscription(&fixture.session, sender.clone(), 0))
+            .await;
         let session = fixture.session.clone();
-        let second = tokio::spawn(async move { session.subscribe_handle(handler(sender, 1)).await });
+        let second = tokio::spawn(async move { subscription(&session, sender, 1).send_handle().await });
         let (code, id) = fixture.request().await;
         assert_eq!(code, 32);
         let removing = first.unsubscribe();
@@ -102,13 +104,15 @@ async fn cancelled_unsubscribe_finishes_before_a_new_subscription_is_sent() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let fixture = Fixture::new();
         let (sender, mut events) = mpsc::unbounded_channel();
-        let first = fixture.subscribe(handler(sender.clone(), 0)).await;
+        let first = fixture
+            .subscribe(subscription(&fixture.session, sender.clone(), 0))
+            .await;
         let removing = tokio::spawn(async move { first.unsubscribe().await });
         let (code, id) = fixture.request().await;
         assert_eq!(code, 34);
         removing.abort();
         assert!(removing.await.unwrap_err().is_cancelled());
-        let subscribing = fixture.session.subscribe_handle(handler(sender, 1));
+        let subscribing = subscription(&fixture.session, sender, 1).send_handle();
         tokio::pin!(subscribing);
         assert!(futures_util::poll!(&mut subscribing).is_pending());
         fixture.no_request().await;
@@ -132,11 +136,7 @@ async fn an_abandoned_subscribe_is_unsubscribed_after_its_acknowledgement() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let fixture = Fixture::new();
         let session = fixture.session.clone();
-        let subscribing = tokio::spawn(async move {
-            session
-                .subscribe_handle(SubscribeRequest::new("topic", |_| async {}))
-                .await
-        });
+        let subscribing = tokio::spawn(async move { session.subscribe("topic", |_| async {}).send_handle().await });
         let (code, id) = fixture.request().await;
         assert_eq!(code, 32);
         subscribing.abort();

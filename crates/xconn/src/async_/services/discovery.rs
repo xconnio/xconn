@@ -4,10 +4,7 @@
 //! announcing session and disappear on leave. The hosting realm must disclose
 //! callers and enable session meta events. No roles or URI permissions are imposed.
 use super::bridge::Caller;
-use crate::async_::{
-    session::{Session, Subscription},
-    types::SubscribeRequest,
-};
+use crate::async_::session::{Session, Subscription};
 use crate::wampproto::messages::schema::WireValue;
 use crate::{Error, RpcResult, Value};
 use std::{
@@ -229,7 +226,7 @@ impl DiscoveryService {
         }
         let cleanup = directory.clone();
         let subscription = session
-            .subscribe_handle(SubscribeRequest::new("wamp.session.on_leave", move |event| {
+            .subscribe("wamp.session.on_leave", move |event| {
                 let cleanup = cleanup.clone();
                 async move {
                     if let Some(id) = event.args.first().and_then(Value::integer) {
@@ -240,7 +237,8 @@ impl DiscoveryService {
                             .retain(|_, entry| entry.caller.session_id != id);
                     }
                 }
-            }))
+            })
+            .send_handle()
             .await?;
         *service.subscription.lock().await = Some(subscription);
         Ok(service)

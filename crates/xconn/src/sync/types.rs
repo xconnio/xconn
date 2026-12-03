@@ -4,7 +4,7 @@ pub type EventFn = fn(Event);
 pub type RegisterFn = fn(Invocation) -> RpcResult;
 
 #[derive(Debug)]
-pub struct SubscribeRequest {
+pub(crate) struct SubscribeRequest {
     topic: String,
     options: HashMap<String, Value>,
     callback: EventFn,
@@ -43,7 +43,7 @@ impl SubscribeRequest {
 }
 
 #[derive(Debug)]
-pub struct RegisterRequest {
+pub(crate) struct RegisterRequest {
     procedure: String,
     options: HashMap<String, Value>,
 

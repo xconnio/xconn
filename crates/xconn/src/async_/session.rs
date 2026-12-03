@@ -914,7 +914,7 @@ impl Session {
         self.subscribe_inner(request, self.idgen.next_id()).await
     }
 
-    pub async fn subscribe_handle(&self, request: SubscribeRequest) -> Result<Subscription, Error> {
+    pub(super) async fn subscribe_handle(&self, request: SubscribeRequest) -> Result<Subscription, Error> {
         let token = self.idgen.next_id();
         let response = self.subscribe_inner(request, token).await?;
 

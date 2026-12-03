@@ -2,7 +2,6 @@
 use crate::async_::{
     call::Call,
     session::{InvocationContext, Session, Subscription},
-    types::SubscribeRequest,
 };
 use crate::wampproto::messages::schema::WireValue;
 use crate::{Error, RpcResult, StreamOptions, Value, WampError};
@@ -490,7 +489,7 @@ impl Bridge {
         if forwarder.factory.is_some() {
             let callers = forwarder.clone();
             let subscription = source
-                .subscribe_handle(SubscribeRequest::new("wamp.session.on_leave", move |event| {
+                .subscribe("wamp.session.on_leave", move |event| {
                     let callers = callers.clone();
                     async move {
                         let Some(id) = event.args.first().and_then(Value::integer) else {
@@ -503,7 +502,8 @@ impl Bridge {
                             let _ = session.close().await;
                         }
                     }
-                }))
+                })
+                .send_handle()
                 .await?;
             *bridge.inner.subscription.lock().await = Some(subscription);
         }
