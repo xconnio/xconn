@@ -71,6 +71,7 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
     };
     let mut listeners = Vec::new();
 
+    let mut connect = None;
     for transport in &config.transports {
         let kind = &transport.kind;
         let address = &transport.address;
@@ -87,7 +88,7 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
                     _ => "Universal",
                 };
                 let message = match &rawsocket_endpoint {
-                    Some(rawsocket) => format!("Listening on {endpoint} (WebSocket) and {rawsocket} (RawSocket)"),
+                    Some(_) => format!("Listening on {endpoint} (WebSocket)"),
                     None if transport.listener == "unix" && transport.tls.is_some() => {
                         format!("Listening on {endpoint} ({transport_name} over TLS)")
                     }
@@ -97,9 +98,30 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
                     target: logging::LIFECYCLE,
                     transport = %kind,
                     endpoint = %endpoint,
-                    rawsocket_endpoint = rawsocket_endpoint.as_deref().map(tracing::field::display),
                     "{message}"
                 );
+                if let Some(rawsocket) = &rawsocket_endpoint {
+                    tracing::info!(
+                        target: logging::LIFECYCLE,
+                        transport = %kind,
+                        endpoint = %rawsocket,
+                        "Listening on {rawsocket} (RawSocket)"
+                    );
+                }
+                if connect.is_none()
+                    && let Some(realm) = config.anonymous_realm()
+                {
+                    let trust = match (&transport.tls, listener.certificate_hash()) {
+                        (Some(tls), _) => format!(" --ca-cert {}", tls.cert.display()),
+                        (None, Some(hash)) => format!(" --cert-hash {hash}"),
+                        (None, None) => String::new(),
+                    };
+                    // A wildcard address is where the router listens, not one a client can reach.
+                    let url = endpoint
+                        .replacen("://0.0.0.0:", "://127.0.0.1:", 1)
+                        .replacen("://[::]:", "://[::1]:", 1);
+                    connect = Some(format!("--url {url}{trust} --realm {realm}"));
+                }
                 if let Some(address) = listener.cert_hash_address() {
                     let endpoint = format_args!("http://{address}/wt-cert-hash");
                     tracing::info!(
@@ -132,6 +154,10 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
                 config.log_realms();
                 let path = config_path.display();
                 tracing::info!(target: logging::LIFECYCLE, config = %path, "Router ready (config {path})");
+                if let Some(connect) = &connect {
+                    tracing::info!(target: logging::LIFECYCLE, "Try it: xconn register example.echo {connect}");
+                    tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
+                }
                 shutdown.await
             }
             Err(error) => Err(error),
