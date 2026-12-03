@@ -5,7 +5,7 @@ import random
 from collections.abc import AsyncGenerator
 
 from xconn import App, AsyncClient
-from xconn._client.helpers import (
+from xconn._framework.helpers import (
     INITIAL_WAIT,
     MAX_WAIT,
     ProcedureMetadata,
@@ -23,7 +23,7 @@ from xconn._client.helpers import (
     validate_event_parameters,
     validate_invocation_parameters,
 )
-from xconn._client.types import ClientConfig
+from xconn._framework.types import ClientConfig
 from xconn.async_client import AsyncSession, Registration, Subscription
 from xconn.types import Event, Invocation, InvokeOptions, RegisterOptions, Result
 from xconn.utils import run

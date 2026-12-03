@@ -7,9 +7,9 @@ import pytest
 from pydantic import BaseModel, Field, ValidationError
 from router_fixture import Router
 from xconn import AsyncClient, Client
-from xconn._client.async_ import register_async
-from xconn._client.helpers import _validate_procedure_function, collect_docs
-from xconn._client.sync import register_sync
+from xconn._framework.async_ import register_async
+from xconn._framework.helpers import _validate_procedure_function, collect_docs
+from xconn._framework.sync import register_sync
 from xconn.types import CallDetails, Depends
 
 
