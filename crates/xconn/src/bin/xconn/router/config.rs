@@ -32,7 +32,8 @@ struct File {
     #[serde(default)]
     loglevel: String,
     tls: Option<Tls>,
-    listen: serde_yaml_ng::Mapping,
+    #[serde(deserialize_with = "named")]
+    listen: Vec<(String, serde_json::Value)>,
     #[serde(deserialize_with = "named")]
     realms: Vec<(String, RealmFile)>,
     management: Option<ManagementFile>,
@@ -91,6 +92,18 @@ struct User {
     keylen: usize,
     #[serde(default)]
     authorized_keys: Vec<String>,
+}
+
+/// Parses YAML 1.2 (so `yes` is a string, not a boolean), with one-line errors.
+fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true }).map_err(|error| {
+        error
+            .render_with_options(serde_saphyr::render_options! {
+                formatter: &serde_saphyr::UserMessageFormatter,
+                snippets: serde_saphyr::SnippetMode::Off,
+            })
+            .into()
+    })
 }
 
 /// Deserializes a map keyed by name into its entries, in file order.
@@ -180,7 +193,7 @@ struct RealmProvision {
 
 pub fn provision_realm(name: &str, spec: &Value) -> std::result::Result<RealmConfig, xconn::Error> {
     let provision = || -> Result<RealmConfig> {
-        let provision: RealmProvision = serde_yaml_ng::from_value(serde_yaml_ng::to_value(spec)?)?;
+        let provision: RealmProvision = serde_json::from_value(serde_json::to_value(spec)?)?;
         let (realm, authenticators) = Realm::from_file(
             name,
             provision.roles,
@@ -313,20 +326,21 @@ impl Config {
     }
 
     fn parse(text: &str, base: &Path) -> Result<Self> {
-        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+        // Keys of the earlier format, even with no value, get an error naming what replaced them.
+        let keys: HashMap<String, serde::de::IgnoredAny> = yaml(text)?;
         for (key, new) in [
             ("transports", "listen:"),
             ("authenticators", "users: in each realm"),
             ("config", "loglevel: and management: at the top level"),
         ] {
-            if value.get(key).is_some() {
+            if keys.contains_key(key) {
                 return Err(format!(
                     "`{key}:` is replaced by {new}; `xconn router init` writes a sample of the current format"
                 )
                 .into());
             }
         }
-        let file: File = serde_yaml_ng::from_str(text)?;
+        let file: File = yaml(text)?;
         if file.version != "1" {
             return Err("only configuration version '1' is supported".into());
         }
@@ -344,7 +358,6 @@ impl Config {
 
         let mut transports = Vec::new();
         for (kind, value) in file.listen {
-            let kind = kind.as_str().unwrap_or_default().to_owned();
             if !TRANSPORTS.contains(&kind.as_str()) {
                 return Err(format!(
                     "unknown transport {kind:?} in listen; expected one of {}",
@@ -353,16 +366,16 @@ impl Config {
                 .into());
             }
             let items = match value {
-                serde_yaml_ng::Value::Sequence(items) => items,
+                serde_json::Value::Array(items) => items,
                 item => vec![item],
             };
             for item in items {
                 let mut listener = match item {
-                    serde_yaml_ng::Value::String(address) => ListenerFile {
+                    serde_json::Value::String(address) => ListenerFile {
                         address,
                         ..ListenerFile::default()
                     },
-                    item => serde_yaml_ng::from_value(item).map_err(|error| format!("listen.{kind}: {error}"))?,
+                    item => serde_json::from_value(item).map_err(|error| format!("listen.{kind}: {error}"))?,
                 };
                 for file in listener.cert.iter_mut().chain(listener.key.iter_mut()) {
                     resolve(file);
@@ -1328,6 +1341,25 @@ realms: {{realm1: {{anonymous_role: guest, roles: {{guest: [{{uri: '', allow: [c
     }
 
     #[test]
+    fn earlier_format_keys_name_their_replacement() {
+        for (text, replacement) in [
+            ("transports: []\n", "listen:"),
+            ("transports:\n", "listen:"),
+            ("authenticators:\n", "users: in each realm"),
+            ("config: {}\n", "loglevel: and management"),
+        ] {
+            let error = parse(&format!("version: '1'\nlisten: {{}}\nrealms: {{}}\n{text}"))
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.contains(&format!("is replaced by {replacement}")),
+                "{text}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn users_need_a_credential_and_unique_authids() {
         let realm = |users: &str| {
             parse(&format!(
@@ -1371,7 +1403,7 @@ realms: {{realm1: {{{anonymous}roles: {{cli: [{{uri: '', allow: [call]}}]}}}}}}
 
     #[test]
     fn salted_cra_supports_go_derived_keys_and_explicit_plain_secrets() {
-        let mut item: Credential = serde_yaml_ng::from_str(
+        let mut item: Credential = serde_saphyr::from_str(
             "authid: user\nrealm: realm\nrole: role\nsecret: secret\nsalt: test\niterations: 1000\nkeylen: 32\n",
         )
         .unwrap();
