@@ -21,7 +21,6 @@ export "package:xconn/src/types.dart"
         Invocation,
         Peer,
         PeerBaseSession,
-        Progress,
         Registration,
         Result,
         SessionDetails,

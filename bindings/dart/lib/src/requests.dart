@@ -51,14 +51,10 @@ class CallRequest extends _Request<Result> {
   List<dynamic>? _args;
   Map<String, dynamic>? _kwargs;
   Map<String, dynamic>? _options;
-  Function(Result)? _progressReceiver;
-  FutureOr<Progress> Function()? _progressSender;
 
   List<dynamic>? get arguments => _args;
   Map<String, dynamic>? get keywordArguments => _kwargs;
   Map<String, dynamic>? get requestOptions => _options;
-  Function(Result)? get progressReceiver => _progressReceiver;
-  FutureOr<Progress> Function()? get progressSender => _progressSender;
 
   CallRequest arg(Object? value) {
     (_args ??= []).add(value);
@@ -90,16 +86,6 @@ class CallRequest extends _Request<Result> {
     return this;
   }
 
-  CallRequest onProgress(Function(Result) receiver) {
-    _progressReceiver = receiver;
-    return this;
-  }
-
-  CallRequest onInput(FutureOr<Progress> Function() sender) {
-    _progressSender = sender;
-    return this;
-  }
-
   Future<Call> stream({
     bool progressiveInput = false,
     bool progressiveResults = true,
@@ -112,8 +98,12 @@ class CallRequest extends _Request<Result> {
       throw StateError("CallRequest is not attached to a session");
     }
 
-    if (_progressReceiver != null || _progressSender != null) {
-      throw StateError("streaming calls use write/end/receive instead of callbacks");
+    if (bufferSize < 1 || bufferSize > 65536) {
+      throw RangeError.range(bufferSize, 1, 65536, "bufferSize");
+    }
+
+    if (timeout != null && timeout.isNegative) {
+      throw ArgumentError.value(timeout, "timeout", "must not be negative");
     }
 
     _startStream();

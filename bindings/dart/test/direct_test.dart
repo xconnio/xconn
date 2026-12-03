@@ -40,9 +40,9 @@ void main() {
     expect(await session.directError(), isNull);
     expect((await session.call("app.path").send()).args, ["direct"]);
 
-    final progress = <Object?>[];
-    final result = await session.callProgress("app.path", (result) => progress.add(result.args));
-    expect(result.args, ["direct"]);
+    final call = await session.call("app.path").stream();
+    addTearDown(call.close);
+    expect((await call.results().single).args, ["direct"]);
   }, skip: skip);
 
   test("streams offered for a direct call stay on the direct path", () async {
