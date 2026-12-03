@@ -244,6 +244,11 @@ the router before its generated certificate expires. For a CA-issued
 certificate, give it `cert` and `key` as in the QUIC example and omit
 `cert_hash_address`.
 
+WebTransport clients built on quic-go's webtransport-go (seen with v0.13)
+cannot connect to the router: they require the QUIC RESET_STREAM_AT extension,
+which the router's QUIC stack, quinn, does not support yet. Browsers and the
+XConn bindings are not affected.
+
 Yamux multiplexes sessions over TCP or a Unix socket: clients connect with
 `yamux://`, `yamuxs://` when TLS is on, or `unix+yamux://` for a socket path.
 
@@ -399,7 +404,5 @@ cargo test --locked -p xconn --all-features
 Tests requiring an external Go reference are explicitly ignored in the normal
 suite. They accept `XCONN_REFERENCE_GO_BIN` or `XCONN_GO_INTEROP_BIN`; Go reference
 build automation will arrive with the cross-language validation milestone.
-The manual WebTransport Retry test documents a known upstream backend issue;
-normal builds use the tested Retry-disabled configuration.
 
 MIT. Copyright XConnIO Ltd.

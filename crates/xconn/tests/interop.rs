@@ -134,10 +134,7 @@ async fn go_rust_quic_and_webtransport() {
         }
         connection.close();
         let hash: [u8; 32] = decode(&info["wt_hash"]).try_into().unwrap();
-        let config = xconn::async_::webtransport::backend::ClientBuilder::new()
-            .with_handshake_timeout(Duration::from_secs(10))
-            .with_server_certificate_hashes(vec![hash.to_vec()])
-            .unwrap();
+        let config = xconn::async_::webtransport::client_config_with_certificate_hashes([hash]);
         let connection = xconn::async_::webtransport::Connection::connect(&info["wt"], config)
             .await
             .unwrap();
@@ -166,18 +163,9 @@ async fn go_rust_quic_and_webtransport() {
         let quic = xconn::async_::quic::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let wt = xconn::async_::webtransport::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
         let encode = |s: &[u8]| -> String { s.iter().map(|byte| format!("{byte:02x}")).collect() };
-        for (mode, uri, cert) in [
-            ("quic-client", quic.local_addr.to_string(), quic.certificate.clone()),
-            (
-                "wt-client",
-                format!("https://127.0.0.1:{}", wt.local_addr.port()),
-                wt.certificate.clone(),
-            ),
-        ] {
+        // No wt-client: webtransport-go clients require RESET_STREAM_AT, which quinn lacks.
+        for (mode, uri, cert) in [("quic-client", quic.local_addr.to_string(), quic.certificate.clone())] {
             let status = tokio::process::Command::new(&binary)
                 .arg(mode)
                 .arg(uri)
@@ -190,7 +178,6 @@ async fn go_rust_quic_and_webtransport() {
         }
         local.leave().await.unwrap();
         quic.close();
-        wt.close();
         router.close();
     })
     .await

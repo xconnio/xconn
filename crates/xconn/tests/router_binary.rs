@@ -793,7 +793,7 @@ async fn quic_listener_routes_rpc_streams() {
 async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate_hash() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::async_::webtransport::{Connection, backend};
+    use xconn::async_::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -857,18 +857,14 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
             .unwrap()
             .strip_suffix(r#""}"#)
             .unwrap();
-        let hash = STANDARD.decode(encoded).unwrap();
-        assert_eq!(hash.len(), 32);
-        let config = backend::ClientBuilder::new()
-            .with_handshake_timeout(Duration::from_secs(3))
-            .with_server_certificate_hashes(vec![hash])
-            .unwrap();
+        let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
+        let config = || client_config_with_certificate_hashes([hash]);
         assert!(
-            Connection::connect(endpoint.join("/wrong").unwrap().as_str(), config.clone())
+            Connection::connect(endpoint.join("/wrong").unwrap().as_str(), config())
                 .await
                 .is_err()
         );
-        let a = Connection::connect(endpoint.as_str(), config).await.unwrap();
+        let a = Connection::connect(endpoint.as_str(), config()).await.unwrap();
         let quic_address = listeners[2].1.strip_prefix("quic://").unwrap().parse().unwrap();
         let b = xconn::async_::quic::Connection::connect(quic_address, "localhost", quic_config)
             .await
