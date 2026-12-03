@@ -362,10 +362,10 @@ class AsyncSession:
 
 
 class AsyncClient:
-    def __init__(self, authenticator=None, serializer=None, ws_config=None):
+    def __init__(self, authenticator=None, serializer=None, config=None):
         self.authenticator = authenticator
-        self.serializer = serializers.JSONSerializer() if serializer is None else serializer
-        self.ws_config = TransportConfig() if ws_config is None else ws_config
+        self.serializer = serializers.CBORSerializer() if serializer is None else serializer
+        self.config = TransportConfig() if config is None else config
 
     async def connect(self, uri, realm, connect_callback=None, disconnect_callback=None):
         return await self._connect_native(
@@ -375,13 +375,13 @@ class AsyncClient:
     async def _connect_native(
         self, method, fields, connect_callback=None, disconnect_callback=None, session_factory=AsyncSession
     ):
-        if self.ws_config.tcp_nodelay:
+        if self.config.tcp_nodelay:
             raise NotImplementedError("tcp_nodelay configuration is not exposed by the native binding yet")
 
         fields = {
-            "open_timeout": self.ws_config.open_timeout,
-            "ping_interval": self.ws_config.ping_interval,
-            "ping_timeout": self.ws_config.ping_timeout,
+            "open_timeout": self.config.open_timeout,
+            "ping_interval": self.config.ping_interval,
+            "ping_timeout": self.config.ping_timeout,
             **fields,
         }
         callbacks = None
@@ -396,7 +396,7 @@ class AsyncClient:
                 auth=callbacks.fields() if callbacks else bridge.credentials(self.authenticator),
                 serializer=bridge.serializer_fields(self.serializer, callbacks),
             )
-            session = session_factory(response, self.ws_config)
+            session = session_factory(response, self.config)
 
             if bridge.custom_serializer(self.serializer):
                 session._host_callbacks = callbacks
@@ -425,10 +425,9 @@ class AsyncClient:
 
 
 async def connect(
-    uri, realm, authenticator=None, serializer=None, ws_config=None, connect_callback=None, disconnect_callback=None
+    uri, realm, authenticator=None, serializer=None, config=None, connect_callback=None, disconnect_callback=None
 ):
-    serializer = serializers.CBORSerializer() if serializer is None else serializer
-    return await AsyncClient(authenticator, serializer, ws_config).connect(
+    return await AsyncClient(authenticator, serializer, config).connect(
         uri, realm, connect_callback, disconnect_callback
     )
 
