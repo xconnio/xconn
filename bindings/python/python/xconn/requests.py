@@ -13,6 +13,7 @@ class _Request:
         self._session = session
         self._completion: asyncio.Task | None = None
         self._streaming = False
+        self._sent = False
 
     def _executor(self):
         if self._session is None:
@@ -30,6 +31,9 @@ class _Request:
         execute = self._executor()
         if inspect.iscoroutinefunction(execute):
             return self._complete(execute)
+        if self._streaming:
+            raise RuntimeError("Request already started with stream()")
+        self._sent = True
         return execute(self)
 
     def __await__(self):
@@ -134,6 +138,13 @@ class CallRequest(_Request):
         if type(buffer_size) is not int or not 1 <= buffer_size <= 65536:
             raise ValueError("result buffer size must be between 1 and 65536")
 
+        if timeout is not None:
+            if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+                raise TypeError("timeout must be a number or None")
+            # The runtime converts seconds to f64 before constructing a Rust Duration.
+            if not 0 <= timeout < 2**64 or float(timeout) >= 2**64:
+                raise ValueError("invalid timeout")
+
         fields = dict(
             uri=self.procedure,
             args=self.arguments,
@@ -148,14 +159,18 @@ class CallRequest(_Request):
         if inspect.iscoroutinefunction(self._session._request):
             return self._open_stream(fields)
 
+        self._start_stream()
         return Call(self._session._request("stream_open", **fields)["handle"])
+
+    def _start_stream(self):
+        if self._streaming or self._sent or self._completion is not None:
+            raise RuntimeError("Request already started")
+        self._streaming = True
 
     async def _open_stream(self, fields):
         from .call import open_async
 
-        if self._streaming or self._completion is not None:
-            raise RuntimeError("Request already started")
-        self._streaming = True
+        self._start_stream()
         return await open_async(self._session, fields)
 
 

@@ -18,7 +18,14 @@ def test_blocking_stream_duplex_and_completion(serializer):
             return None if inv.details.get("progress") else Result.create(total)
 
         session.register("sum", sum_input).send()
-        with session.call("sum").arg(1).stream(progressive_input=True) as call:
+        request = session.call("sum").arg(1)
+        with pytest.raises(TypeError, match="timeout"):
+            request.stream(timeout="invalid")
+        with request.stream(progressive_input=True) as call:
+            with pytest.raises(RuntimeError, match="already started"):
+                request.send()
+            with pytest.raises(RuntimeError, match="already started"):
+                request.stream()
             first = call.receive()
             assert first.progress and first.args == [1]
             with ThreadPoolExecutor() as executor:
@@ -36,6 +43,10 @@ def test_blocking_stream_duplex_and_completion(serializer):
             session.call("sum").stream(progressive_input=1)
         with pytest.raises(ValueError, match="buffer"):
             session.call("sum").stream(buffer_size=0)
+        sent = session.call("sum").arg(1)
+        sent.send()
+        with pytest.raises(RuntimeError, match="already started"):
+            sent.stream()
 
 
 def test_async_call_builder_runs_one_rpc():
@@ -50,6 +61,8 @@ def test_async_call_builder_runs_one_rpc():
 
             await session.register("stream.once", echo)
             request = session.call("stream.once").arg("stream")
+            with pytest.raises(ValueError, match="timeout"):
+                await request.stream(timeout=float("inf"))
             async with await request.stream() as call:
                 for run in (request.stream(), request.send(), request):
                     with pytest.raises(RuntimeError, match="already started"):
