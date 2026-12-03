@@ -13,7 +13,7 @@ services = ["async", "dep:tracing"]
 rpc-streams = ["async"]
 yamux = ["async", "dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
-default = ["async", "sync"]
+default = ["async"]
 sync = ["mio", "async"]
 async = ["tokio", "tokio-tungstenite", "futures-util", "async-trait"]
 
