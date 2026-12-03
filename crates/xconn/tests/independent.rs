@@ -211,14 +211,14 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                 assert_eq!(error.uri, "example.failure");
                 assert_eq!(error.args, Some(vec![Value::Str("detail".into())]));
                 assert_eq!(error.kwargs.unwrap()["reason"], Value::Str("test".into()));
-                let mut stream = session.call_stream(CallRequest::new("suite.progress")).await.unwrap();
+                let stream = session.call("suite.progress").stream().await.unwrap();
                 for number in 1..=3 {
-                    let response = stream.next().await.unwrap().unwrap();
+                    let response = stream.receive().await.unwrap().unwrap();
                     assert!(response.error.is_none());
                     assert_eq!(response.args, Some(vec![Value::Int(number)]));
                     assert_eq!(response.details.get("progress") == Some(&Value::Bool(true)), number < 3);
                 }
-                assert!(stream.next().await.unwrap().is_none());
+                assert!(stream.receive().await.unwrap().is_none());
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                 let event_tx = tx.clone();
                 let sub = session
@@ -290,7 +290,7 @@ async fn original_go_pubsub_errors_and_progressive_results() {
 
 #[tokio::test]
 #[ignore = "requires XCONN_REFERENCE_GO_BIN, independent pure-Go engine"]
-async fn original_go_cancellation_modes_and_session_survival() {
+async fn original_go_stream_cancellation_and_session_survival() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
@@ -299,29 +299,17 @@ async fn original_go_cancellation_modes_and_session_survival() {
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                for mode in ["skip", "kill", "killnowait"] {
-                    let token = format!("{transport}-{}-{mode}", spec.subprotocol());
-                    let mut stream = session
-                        .call_stream(CallRequest::new("suite.wait").arg(token.clone()))
-                        .await
-                        .unwrap();
-                    state(&session, &token, "started").await;
-                    stream.cancel(mode).await.unwrap();
-                    let response = tokio::time::timeout(Duration::from_secs(3), stream.next())
-                        .await
-                        .expect("cancellation reply timeout")
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(response.error.unwrap().uri, "wamp.error.canceled");
-                    if mode == "skip" {
-                        state(&session, &token, "started").await;
-                        call(&session, "suite.release", vec![Value::Str(token.clone())]).await;
-                        state(&session, &token, "released").await;
-                    } else {
-                        state(&session, &token, "cancelled").await;
-                    }
-                    call(&session, "suite.payload", vec![Value::Str("still-alive".into())]).await;
-                }
+                let token = format!("{transport}-{}", spec.subprotocol());
+                let stream = session.call("suite.wait").arg(token.clone()).stream().await.unwrap();
+                state(&session, &token, "started").await;
+                stream.cancel();
+                let error = tokio::time::timeout(Duration::from_secs(3), stream.receive())
+                    .await
+                    .expect("cancellation timeout")
+                    .unwrap_err();
+                assert_eq!(error.message, "call cancelled");
+                state(&session, &token, "cancelled").await;
+                call(&session, "suite.payload", vec![Value::Str("still-alive".into())]).await;
                 session.leave().await.unwrap();
             }
         }
@@ -342,33 +330,34 @@ async fn original_go_progressive_inputs() {
                     .await
                     .unwrap();
                 let token = format!("{transport}-{}", spec.subprotocol());
-                let mut stream = session
-                    .call_stream(
-                        CallRequest::new("suite.inputs")
-                            .arg(token.clone())
-                            .arg(1)
-                            .option("progress", true),
-                    )
+                let stream = session
+                    .call("suite.inputs")
+                    .arg(token.clone())
+                    .arg(1)
+                    .stream_with(StreamOptions {
+                        progressive_input: true,
+                        ..Default::default()
+                    })
                     .await
                     .unwrap();
-                assert_eq!(stream.next().await.unwrap().unwrap().args, Some(vec![Value::Int(1)]));
+                assert_eq!(stream.receive().await.unwrap().unwrap().args, Some(vec![Value::Int(1)]));
                 stream
-                    .send_input(vec![Value::Str(token.clone()), Value::Int(2)], HashMap::new(), true)
+                    .write(vec![Value::Str(token.clone()), Value::Int(2)], HashMap::new())
                     .await
                     .unwrap();
-                assert_eq!(stream.next().await.unwrap().unwrap().args, Some(vec![Value::Int(3)]));
+                assert_eq!(stream.receive().await.unwrap().unwrap().args, Some(vec![Value::Int(3)]));
                 stream
-                    .send_input(vec![Value::Str(token), Value::Int(3)], HashMap::new(), false)
+                    .end(vec![Value::Str(token), Value::Int(3)], HashMap::new())
                     .await
                     .unwrap();
-                let result = tokio::time::timeout(Duration::from_secs(3), stream.next())
+                let result = tokio::time::timeout(Duration::from_secs(3), stream.receive())
                     .await
                     .expect("final progressive input timed out")
                     .unwrap()
                     .unwrap();
                 assert!(result.error.is_none());
                 assert_eq!(result.args, Some(vec![Value::Int(6)]));
-                assert!(stream.next().await.unwrap().is_none());
+                assert!(stream.receive().await.unwrap().is_none());
                 session.leave().await.unwrap();
             }
         }
@@ -640,13 +629,10 @@ async fn client_transport_loss_releases_pending_requests() {
                     .await
                     .unwrap();
                 let token = format!("loss-{transport}-{}", spec.subprotocol());
-                let mut pending = caller
-                    .call_stream(CallRequest::new("suite.wait").arg(token.clone()))
-                    .await
-                    .unwrap();
+                let pending = caller.call("suite.wait").arg(token.clone()).stream().await.unwrap();
                 state(&observer, &token, "started").await;
                 caller.close().await.unwrap();
-                let failure = tokio::time::timeout(Duration::from_secs(2), pending.next())
+                let failure = tokio::time::timeout(Duration::from_secs(2), pending.receive())
                     .await
                     .expect("pending RPC survived transport loss");
                 assert!(failure.is_err());

@@ -62,7 +62,6 @@ pub(super) enum Resource {
     #[cfg(unix)]
     UnixListener(xconn::async_::server::UnixServer),
     Callbacks(Arc<ForeignCallbacks>),
-    Call(Arc<ForeignCall>),
     Stream(xconn::async_::call::Call),
     Base(Arc<ForeignBase>),
 }
@@ -107,7 +106,6 @@ impl Resource {
             #[cfg(unix)]
             Self::UnixListener(listener) => listener.close(),
             Self::Callbacks(callbacks) => callbacks.close(),
-            Self::Call(call) => call.task.abort(),
             Self::Stream(call) => call.cancel(),
             Self::Base(base) => {
                 if !base.transferred.load(Ordering::Acquire) {
@@ -317,26 +315,6 @@ impl Drop for Output {
                 }
             }
         }
-    }
-}
-
-pub(super) struct CallInput {
-    pub(super) args: Vec<Value>,
-    pub(super) kwargs: HashMap<String, Value>,
-    pub(super) more: bool,
-    pub(super) reply: oneshot::Sender<Result<()>>,
-}
-
-pub(super) struct ForeignCall {
-    pub(super) input: mpsc::Sender<CallInput>,
-    pub(super) output: tokio::sync::Mutex<mpsc::Receiver<std::result::Result<RpcResult, xconn::Error>>>,
-    pub(super) task: tokio::task::AbortHandle,
-}
-
-pub(super) fn get_call(handle: u64) -> Result<Arc<ForeignCall>> {
-    match get_resource(handle)?.as_ref() {
-        Resource::Call(call) => Ok(call.clone()),
-        _ => Err("expected call stream".into()),
     }
 }
 

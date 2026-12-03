@@ -143,10 +143,16 @@ async fn progressive_results_errors_and_cancel() {
             })
             .await
             .unwrap();
-        let mut call = caller.call_stream(CallRequest::new("progress")).await.unwrap();
-        assert_eq!(call.next().await.unwrap().unwrap().args.unwrap(), vec![Value::Int(1)]);
-        assert_eq!(call.next().await.unwrap().unwrap().args.unwrap(), vec![Value::Int(2)]);
-        assert!(call.next().await.unwrap().is_none());
+        let call = caller.call("progress").stream().await.unwrap();
+        assert_eq!(
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(1)]
+        );
+        assert_eq!(
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(2)]
+        );
+        assert!(call.receive().await.unwrap().is_none());
         callee
             .register("error", |_| async { RpcResult::error("example.failed") })
             .send()
@@ -169,10 +175,10 @@ async fn progressive_results_errors_and_cancel() {
             })
             .await
             .unwrap();
-        let mut call = caller.call_stream(CallRequest::new("wait")).await.unwrap();
+        let call = caller.call("wait").stream().await.unwrap();
         assert_eq!(rx.recv().await, Some(0));
-        call.cancel("killnowait").await.unwrap();
-        assert!(call.next().await.unwrap().unwrap().error.is_some());
+        call.cancel();
+        assert!(call.receive().await.is_err());
         assert_eq!(rx.recv().await, Some(1));
         caller.leave().await.unwrap();
         callee.leave().await.unwrap();
@@ -205,10 +211,10 @@ async fn disconnect_unblocks_pending_call() {
             })
             .await
             .unwrap();
-        let mut call = caller.call_stream(CallRequest::new("wait")).await.unwrap();
+        let call = caller.call("wait").stream().await.unwrap();
         rx.recv().await.unwrap();
         callee.close().await.unwrap();
-        assert!(call.next().await.unwrap().unwrap().error.is_some());
+        assert!(call.receive().await.is_err());
         caller.leave().await.unwrap();
     })
     .await;
@@ -294,7 +300,7 @@ async fn authentication_matrix_and_authorization() {
 }
 
 #[tokio::test]
-async fn progressive_input_and_kill_acknowledgement() {
+async fn progressive_inputs_keep_the_request_id() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
@@ -327,37 +333,22 @@ async fn progressive_input_and_kill_acknowledgement() {
             })
             .await
             .unwrap();
-        let mut call = caller
-            .call_stream(CallRequest::new("sum").arg(1).option("progress", true))
-            .await
-            .unwrap();
-        let id = received.recv().await.unwrap();
-        call.send_input(vec![Value::Int(2)], HashMap::new(), true)
-            .await
-            .unwrap();
-        assert_eq!(received.recv().await.unwrap(), id);
-        call.send_input(vec![Value::Int(3)], HashMap::new(), false)
-            .await
-            .unwrap();
-        assert_eq!(call.next().await.unwrap().unwrap().args.unwrap(), vec![Value::Int(6)]);
-        let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
-        callee
-            .register_context("wait-kill", HashMap::new(), move |context| {
-                let seen = seen.clone();
-                async move {
-                    let _ = seen.send(());
-                    context.cancelled().await;
-                    RpcResult::arg(0)
-                }
+        let call = caller
+            .call("sum")
+            .arg(1)
+            .stream_with(StreamOptions {
+                progressive_input: true,
+                ..Default::default()
             })
             .await
             .unwrap();
-        let mut call = caller.call_stream(CallRequest::new("wait-kill")).await.unwrap();
-        received.recv().await.unwrap();
-        call.cancel("kill").await.unwrap();
+        let id = received.recv().await.unwrap();
+        call.write(vec![Value::Int(2)], HashMap::new()).await.unwrap();
+        assert_eq!(received.recv().await.unwrap(), id);
+        call.end(vec![Value::Int(3)], HashMap::new()).await.unwrap();
         assert_eq!(
-            call.next().await.unwrap().unwrap().error.unwrap().uri,
-            "wamp.error.canceled"
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(6)]
         );
         caller.leave().await.unwrap();
         callee.leave().await.unwrap();
@@ -487,7 +478,7 @@ async fn shared_subscription_handles_and_cancelled_futures() {
             })
             .await
             .unwrap();
-        let call = session.call_stream(CallRequest::new("wait")).await.unwrap();
+        let call = session.call("wait").stream().await.unwrap();
         drop(call);
         rx.recv().await.unwrap();
         assert!(session.connected());
@@ -692,20 +683,24 @@ async fn progressive_chunks_start_in_wire_order_without_serializing_completion()
             })
             .await
             .unwrap();
-        let mut call = caller
-            .call_stream(CallRequest::new("chunks").arg(0).option("progress", true))
+        let call = caller
+            .call("chunks")
+            .arg(0)
+            .stream_with(StreamOptions {
+                progressive_input: true,
+                ..Default::default()
+            })
             .await
             .unwrap();
-        for chunk in 1..128 {
-            call.send_input(vec![Value::Int(chunk)], HashMap::new(), chunk < 127)
-                .await
-                .unwrap();
+        for chunk in 1..127 {
+            call.write(vec![Value::Int(chunk)], HashMap::new()).await.unwrap();
         }
+        call.end(vec![Value::Int(127)], HashMap::new()).await.unwrap();
         for expected in 0..128 {
             assert_eq!(received.recv().await.unwrap(), Value::Int(expected));
         }
         assert_eq!(
-            call.next().await.unwrap().unwrap().args.unwrap(),
+            call.receive().await.unwrap().unwrap().args.unwrap(),
             vec![Value::Str("done".into())]
         );
         release.notify_waiters();

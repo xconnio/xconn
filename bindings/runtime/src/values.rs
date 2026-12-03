@@ -1,7 +1,10 @@
 //! Conversion between host request fields and Rust values.
 use crate::{Result, Value};
 use std::collections::HashMap;
-use xconn::{CallRequest, Result as RpcResult, WampError};
+use xconn::{
+    Result as RpcResult, WampError,
+    async_::{requests::CallBuilder, session::Session},
+};
 
 pub(super) fn session_fields(details: &xconn::SessionDetails) -> HashMap<String, Value> {
     HashMap::from([
@@ -68,8 +71,10 @@ pub(super) fn wamp_error(error: Option<WampError>) -> Value {
     }
 }
 
-pub(super) fn request(fields: &HashMap<String, Value>) -> Result<CallRequest> {
-    let mut request = CallRequest::new(string_field(fields, "uri")?).options(request_options(fields)?);
+pub(super) fn request<'a>(session: &'a Session, fields: &HashMap<String, Value>) -> Result<CallBuilder<'a>> {
+    let mut request = session
+        .call(&string_field(fields, "uri")?)
+        .options(request_options(fields)?);
 
     if let Some(value) = fields.get("args")
         && !matches!(value, Value::Null)
