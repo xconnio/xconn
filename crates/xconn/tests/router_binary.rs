@@ -1205,7 +1205,7 @@ async fn management_provisions_and_removes_realms() {
             .await
             .unwrap();
         let realm = "test.created";
-        let spec: Value = serde_yaml_ng::from_str(
+        let spec: Value = serde_saphyr::from_str(
             r#"
 roles:
   member:
