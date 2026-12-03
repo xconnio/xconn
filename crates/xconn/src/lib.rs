@@ -2,8 +2,9 @@
 
 //! WAMP client and router runtime built on the sans-I/O `wampproto` engine.
 //!
-//! Async APIs live in [`async_`]; blocking APIs live in [`sync`]. Optional
-//! features enable the router executable, QUIC, and WebTransport transports.
+//! The `async_` module is enabled by default. Enable the `sync` feature for
+//! blocking APIs. Optional features enable the router executable, QUIC, and
+//! WebTransport transports.
 #[cfg(feature = "async")]
 pub mod async_;
 

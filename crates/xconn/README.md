@@ -50,8 +50,8 @@ invocations, and RPC results share the `Payload` parsing helpers.
 | --- | --- |
 | `services` | Generic RPC bridges, endpoint discovery, and attachment supervision |
 | `crypto` | Re-export portable packet encryption as `xconn::crypto` |
-| `async` | Async client, router, WebSocket and RawSocket transports |
-| `sync` | Blocking client and router adapters; enabled by default with `async` |
+| `async` | Async client, router, WebSocket and RawSocket transports (enabled by default) |
+| `sync` | Blocking client and router adapters (opt-in, enables `async`) |
 | `router` | XConn CLI, including client commands and a configurable router with TLS listeners |
 | `quic` | QUIC connections and multiplexed byte streams |
 | `webtransport` | WebTransport connections and multiplexed byte streams |
