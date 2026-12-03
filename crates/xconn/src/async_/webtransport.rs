@@ -1,20 +1,42 @@
-//! WebTransport HTTP/3 with reliable stream resets required by modern peers.
+//! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
 pub use super::multiplex::AuthenticatedStream;
 use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
 use crate::{Error, SerializerSpec};
+use backend::{
+    VarInt,
+    config::{DnsLookupFuture, DnsResolver},
+    endpoint::{IncomingSessionFuture, endpoint_side},
+};
+use rustls::{
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+};
 use std::{
     net::SocketAddr,
     pin::Pin,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Mutex, mpsc, watch},
 };
 use wampproto::transports::rawsocket::SerializerID;
-pub use webtrans_quion as backend;
-pub type ClientConfig = backend::Client;
+pub use wtransport as backend;
+pub type ClientConfig = backend::ClientConfig;
+
+/// The HTTP/3 ALPN that WebTransport negotiates.
+pub const ALPN: &[u8] = b"h3";
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONNECTIONS: usize = 1024;
+const MAX_PENDING_HANDSHAKES: usize = 256;
+const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
 
 pub struct Stream {
     send: backend::SendStream,
@@ -49,8 +71,8 @@ impl AsyncWrite for Stream {
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
     rpc_session: Arc<Mutex<bool>>,
-    pub connection: backend::Session,
-    _client: backend::Client,
+    pub connection: backend::Connection,
+    _endpoint: Option<Arc<backend::Endpoint<endpoint_side::Client>>>,
 }
 
 /// A TLS connection and the identity of the endpoint that completed its handshake.
@@ -61,16 +83,31 @@ pub struct TlsConnection {
     pub remote_addr: SocketAddr,
 }
 
+/// Resolves every host to one address, so each dial attempt targets the address it was given.
+#[derive(Debug)]
+struct ResolvedAddress(SocketAddr);
+
+impl DnsResolver for ResolvedAddress {
+    fn resolve(&self, _host: &str) -> Pin<Box<dyn DnsLookupFuture>> {
+        let address = self.0;
+        Box::pin(async move { Ok(Some(address)) })
+    }
+}
+
 impl Connection {
-    pub async fn connect(url: &str, config: ClientConfig) -> Result<Self, Error> {
-        let url = url::Url::parse(url).map_err(|e| Error::new(e.to_string()))?;
-        let connection = config.connect(url).await.map_err(|e| Error::new(e.to_string()))?;
-        Ok(Self {
+    fn new(connection: backend::Connection, endpoint: Option<backend::Endpoint<endpoint_side::Client>>) -> Self {
+        Self {
             connection,
-            _client: config,
+            _endpoint: endpoint.map(Arc::new),
             #[cfg(feature = "rpc-streams")]
             rpc_session: Arc::new(Mutex::new(false)),
-        })
+        }
+    }
+
+    pub async fn connect(url: &str, config: ClientConfig) -> Result<Self, Error> {
+        let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
+        let connection = connect_within_timeout(&endpoint, url).await?;
+        Ok(Self::new(connection, Some(endpoint)))
     }
 
     /// Dial with application-configured TLS and try both DNS address families.
@@ -93,49 +130,39 @@ impl Connection {
             .map_err(|e| Error::new(e.to_string()))?
             .take(8)
             .collect::<Vec<_>>();
-        tls.alpn_protocols = vec![b"h3".to_vec()];
-        let mut transport = backend::quion::TransportConfig::default();
-        transport
-            .set_reset_stream_at(true)
-            .set_max_datagram_frame_size(Some(backend::quion::VarInt::from_u32(65_535)));
-        let config = backend::quion::ClientConfig::builder()
-            .with_rustls_config(tls)
-            .with_transport_config(transport.clone())
-            .build();
+        if !tls
+            .crypto_provider()
+            .cipher_suites
+            .iter()
+            .any(|suite| suite.suite() == rustls::CipherSuite::TLS13_AES_128_GCM_SHA256)
+        {
+            return Err(Error::new("WebTransport TLS requires TLS13_AES_128_GCM_SHA256"));
+        }
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut attempts = tokio::task::JoinSet::new();
         for (index, address) in addresses.into_iter().enumerate() {
-            let config = config.clone();
-            let transport = transport.clone();
-            let name = name.clone();
+            let tls = tls.clone();
             let url = url.clone();
             attempts.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(250 * index as u64)).await;
+                tokio::time::sleep(Duration::from_millis(250 * index as u64)).await;
                 let local = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-                let endpoint = backend::quion::Endpoint::client_with_config(
-                    backend::quion::EndpointConfig { transport },
-                    local.parse().unwrap(),
-                )
-                .map_err(|e| Error::new(e.to_string()))?;
-                let local_addr = endpoint.local_addr();
-                let client = backend::Client::new(endpoint.clone(), config);
-                let connection = endpoint
-                    .connect(address, &name)
-                    .map_err(|e| Error::new(e.to_string()))?
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+                let mut config = ClientConfig::builder()
+                    .with_bind_address(local.parse().unwrap())
+                    .with_custom_tls(tls)
+                    .build();
+                config.set_dns_resolver(ResolvedAddress(address));
+                let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
+                let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
+                let connection = connect_within_timeout(&endpoint, url.as_str()).await?;
                 let certificates = connection
-                    .peer_certificates()
-                    .ok_or_else(|| Error::new("missing WebTransport peer certificates"))?;
-                let connection = backend::Session::connect(connection, url)
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+                    .peer_identity()
+                    .ok_or_else(|| Error::new("missing WebTransport peer certificates"))?
+                    .as_slice()
+                    .iter()
+                    .map(|certificate| certificate.der().to_vec())
+                    .collect();
                 Ok::<_, Error>(TlsConnection {
-                    connection: Self {
-                        connection,
-                        _client: client,
-                        #[cfg(feature = "rpc-streams")]
-                        rpc_session: Arc::new(Mutex::new(false)),
-                    },
+                    connection: Self::new(connection, Some(endpoint)),
                     certificates,
                     local_addr,
                     remote_addr: address,
@@ -154,7 +181,13 @@ impl Connection {
     }
 
     pub async fn open_raw(&self) -> Result<Stream, Error> {
-        let (send, recv) = self.connection.open_bi().await.map_err(|e| Error::new(e.to_string()))?;
+        let (send, recv) = self
+            .connection
+            .open_bi()
+            .await
+            .map_err(|e| Error::new(e.to_string()))?
+            .await
+            .map_err(|e| Error::new(e.to_string()))?;
         Ok(Stream { send, recv })
     }
 
@@ -194,7 +227,65 @@ impl Connection {
     }
 
     pub fn close(&self) {
-        self.connection.close(0, b"");
+        self.connection.close(VarInt::from_u32(0), b"");
+    }
+}
+
+/// Fails a WebTransport handshake that takes longer than [`HANDSHAKE_TIMEOUT`].
+async fn connect_within_timeout(
+    endpoint: &backend::Endpoint<endpoint_side::Client>,
+    url: &str,
+) -> Result<backend::Connection, Error> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, endpoint.connect(url))
+        .await
+        .map_err(|_| Error::new("WebTransport handshake timed out"))?
+        .map_err(|e| Error::new(e.to_string()))
+}
+
+/// Trust servers by certificate SHA-256 hashes, as browsers do for `serverCertificateHashes`.
+/// The same rules apply: an ECDSA P-256 certificate valid for at most two weeks.
+pub fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u8; 32]>) -> ClientConfig {
+    ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes(hashes.into_iter().map(backend::tls::Sha256Digest::new))
+        .build()
+}
+
+/// The quinn server configuration for a WebTransport endpoint with the listener's limits.
+pub fn server_config(
+    certificates: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<quinn::ServerConfig, Error> {
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| Error::new(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .map_err(|e| Error::new(e.to_string()))?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
+    ));
+    config
+        .max_incoming(MAX_PENDING_HANDSHAKES)
+        .incoming_buffer_size_total(MAX_ENDPOINT_MEMORY);
+    Ok(config)
+}
+
+/// Counts a handshake until it completes, fails or is dropped.
+struct PendingHandshake(Arc<AtomicUsize>);
+
+impl PendingHandshake {
+    fn start(pending: &Arc<AtomicUsize>) -> Option<Self> {
+        // Dropping the guard undoes the increment when the limit is already reached.
+        let handshake = Self(pending.clone());
+        (pending.fetch_add(1, Ordering::AcqRel) < MAX_PENDING_HANDSHAKES).then_some(handshake)
+    }
+}
+
+impl Drop for PendingHandshake {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -202,7 +293,8 @@ pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
     raw: Option<Mutex<mpsc::Receiver<AuthenticatedStream>>>,
-    connections: Arc<StdMutex<Vec<backend::Session>>>,
+    connections: Arc<StdMutex<Vec<backend::Connection>>>,
+    endpoint: quinn::Endpoint,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -223,8 +315,8 @@ impl Listener {
     pub async fn with_certificate(
         router: Router,
         addr: SocketAddr,
-        certificates: Vec<rustls::pki_types::CertificateDer<'static>>,
-        key: rustls::pki_types::PrivateKeyDer<'static>,
+        certificates: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
         path: Option<String>,
     ) -> Result<Self, Error> {
         Self::with_certificate_and_serializers(router, addr, certificates, key, path, Vec::new()).await
@@ -235,8 +327,8 @@ impl Listener {
     pub async fn with_certificate_and_serializers(
         router: Router,
         addr: SocketAddr,
-        certificates: Vec<rustls::pki_types::CertificateDer<'static>>,
-        key: rustls::pki_types::PrivateKeyDer<'static>,
+        certificates: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
         path: Option<String>,
         serializers: Vec<SerializerID>,
     ) -> Result<Self, Error> {
@@ -244,106 +336,69 @@ impl Listener {
             .first()
             .ok_or_else(|| Error::new("empty certificate chain"))?
             .to_vec();
-        let mut transport = backend::quion::TransportConfig::default();
-        transport
-            .set_reset_stream_at(true)
-            .set_max_datagram_frame_size(Some(backend::quion::VarInt::from_u32(65_535)))
-            .set_retry_enabled(false)
-            .set_max_connections(1024)
-            .set_max_pending_handshakes(256)
-            .set_max_endpoint_memory_bytes(64 * 1024 * 1024);
-        let server = backend::ServerBuilder::new()
-            .with_transport_config(transport)
-            .with_addr(addr)
-            .with_handshake_timeout(std::time::Duration::from_secs(10))
-            .with_max_pending_handshakes(std::num::NonZeroUsize::new(256).unwrap())
-            .with_certificate(certificates, key)
-            .map_err(|e| Error::new(e.to_string()))?;
-        Self::bind_with_server(router, server, certificate, path, serializers).await
+        let endpoint =
+            quinn::Endpoint::server(server_config(certificates, key)?, addr).map_err(|e| Error::new(e.to_string()))?;
+        Self::bind_with_endpoint(router, endpoint, certificate, path, serializers)
     }
 
-    pub async fn with_server(router: Router, server: backend::Server, certificate: Vec<u8>) -> Result<Self, Error> {
-        Self::with_server_path(router, server, certificate, None).await
+    /// Serve WebTransport on an endpoint whose server configuration negotiates [`ALPN`].
+    pub async fn with_server(router: Router, endpoint: quinn::Endpoint, certificate: Vec<u8>) -> Result<Self, Error> {
+        Self::with_server_path(router, endpoint, certificate, None).await
     }
 
     /// Restrict CONNECT requests to the configured path before accepting a session.
     pub async fn with_server_path(
         router: Router,
-        server: backend::Server,
+        endpoint: quinn::Endpoint,
         certificate: Vec<u8>,
         path: Option<String>,
     ) -> Result<Self, Error> {
-        Self::bind_with_server(router, server, certificate, path, Vec::new()).await
+        Self::bind_with_endpoint(router, endpoint, certificate, path, Vec::new())
     }
 
-    async fn bind_with_server(
+    fn bind_with_endpoint(
         router: Router,
-        mut server: backend::Server,
+        endpoint: quinn::Endpoint,
         certificate: Vec<u8>,
         path: Option<String>,
         serializers: Vec<SerializerID>,
     ) -> Result<Self, Error> {
-        let local_addr = server.local_addr().map_err(|e| Error::new(e.to_string()))?;
+        let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (tx, raw) = mpsc::channel(64);
-        let connections = Arc::new(StdMutex::new(Vec::<backend::Session>::new()));
+        let connections = Arc::new(StdMutex::new(Vec::<backend::Connection>::new()));
         let peers = connections.clone();
         let serializers: Arc<[SerializerID]> = serializers.into();
+        let incoming = endpoint.clone();
         let task = tokio::spawn(async move {
+            let pending = Arc::new(AtomicUsize::new(0));
             let mut handlers = tokio::task::JoinSet::new();
 
             loop {
                 tokio::select! {
-                    request = server.accept() => {
-                        let request = match request {
-                            Some(Ok(request)) => request,
-                            Some(Err(_)) => continue,
-                            None => break,
-                        };
-                        if path.as_ref().is_some_and(|path| request.url().path() != path) {
-                            handlers.spawn(async move {
-                                let _ = request.close(tungstenite::http::StatusCode::NOT_FOUND).await;
-                            });
+                    connection = incoming.accept() => {
+                        let Some(connection) = connection else { break };
+                        if incoming.open_connections() >= MAX_CONNECTIONS {
+                            connection.refuse();
                             continue;
                         }
+                        let Some(handshake) = PendingHandshake::start(&pending) else {
+                            connection.refuse();
+                            continue;
+                        };
                         let router = router.clone();
                         let raw = tx.clone();
                         let serializers = serializers.clone();
                         let peers = peers.clone();
+                        let path = path.clone();
                         handlers.spawn(async move {
-                            let Ok(connection) = request.ok().await else {
-                                return;
-                            };
-                            {
-                                let mut peers = peers.lock().unwrap();
-                                peers.retain(|peer| peer.close_reason().is_none());
-                                peers.push(connection.clone());
-                            }
-
-                            let (authenticated, _) = watch::channel(None);
-                            let mut streams = tokio::task::JoinSet::new();
-
-                            loop {
-                                tokio::select! {
-                                    incoming = connection.accept_bi() => {
-                                        let Ok((send, recv)) = incoming else { break };
-                                        let router = router.clone();
-                                        let raw = raw.clone();
-                                        let serializers = serializers.clone();
-                                        let auth = authenticated.clone();
-                                        streams.spawn(async move {
-                                            let _ = super::multiplex::serve_stream(
-                                                router,
-                                                Box::new(Stream { send, recv }),
-                                                auth,
-                                                raw,
-                                                &serializers,
-                                            )
-                                                .await;
-                                        });
-                                    }
-                                    Some(_) = streams.join_next(), if !streams.is_empty() => {}
-                                }
-                            }
+                            let request = tokio::time::timeout(
+                                HANDSHAKE_TIMEOUT,
+                                IncomingSessionFuture::with_quic_incoming(connection),
+                            )
+                            .await;
+                            drop(handshake);
+                            let Ok(Ok(request)) = request else { return };
+                            serve_request(request, path, router, raw, serializers, peers).await;
                         });
                     }
                     Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
@@ -355,6 +410,7 @@ impl Listener {
             certificate,
             raw: Some(Mutex::new(raw)),
             connections,
+            endpoint,
             task,
         })
     }
@@ -370,16 +426,135 @@ impl Listener {
 
     pub fn close(&self) {
         for peer in self.connections.lock().unwrap().drain(..) {
-            peer.close(0, b"");
+            peer.close(VarInt::from_u32(0), b"");
         }
 
+        self.endpoint.close(0u32.into(), b"");
         self.task.abort();
     }
 
+    /// A client configuration that trusts exactly this listener's certificate.
     pub fn client_config(&self) -> Result<ClientConfig, Error> {
-        backend::ClientBuilder::new()
-            .with_handshake_timeout(std::time::Duration::from_secs(10))
-            .with_server_certificates(vec![rustls::pki_types::CertificateDer::from(self.certificate.clone())])
-            .map_err(|e| Error::new(e.to_string()))
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| Error::new(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate {
+                certificate: self.certificate.clone(),
+                provider,
+            }))
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let local = if self.local_addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        Ok(ClientConfig::builder()
+            .with_bind_address(local.parse().unwrap())
+            .with_custom_tls(tls)
+            .build())
+    }
+}
+
+async fn serve_request(
+    request: backend::endpoint::SessionRequest,
+    path: Option<String>,
+    router: Router,
+    raw: mpsc::Sender<AuthenticatedStream>,
+    serializers: Arc<[SerializerID]>,
+    peers: Arc<StdMutex<Vec<backend::Connection>>>,
+) {
+    let requested = request.path().split(['?', '#']).next().unwrap_or_default();
+    if path.as_ref().is_some_and(|path| requested != path) {
+        request.not_found().await;
+        return;
+    }
+    let Ok(connection) = request.accept().await else {
+        return;
+    };
+    {
+        let mut peers = peers.lock().unwrap();
+        peers.retain(|peer| peer.quic_connection().close_reason().is_none());
+        peers.push(connection.clone());
+    }
+
+    let (authenticated, _) = watch::channel(None);
+    let mut streams = tokio::task::JoinSet::new();
+
+    loop {
+        tokio::select! {
+            incoming = connection.accept_bi() => {
+                let Ok((send, recv)) = incoming else { break };
+                let router = router.clone();
+                let raw = raw.clone();
+                let serializers = serializers.clone();
+                let auth = authenticated.clone();
+                streams.spawn(async move {
+                    let _ = super::multiplex::serve_stream(
+                        router,
+                        Box::new(Stream { send, recv }),
+                        auth,
+                        raw,
+                        &serializers,
+                    )
+                    .await;
+                });
+            }
+            Some(_) = streams.join_next(), if !streams.is_empty() => {}
+        }
+    }
+}
+
+/// Trusts exactly one certificate, whatever its names or validity period.
+#[derive(Debug)]
+struct PinnedCertificate {
+    certificate: Vec<u8>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl PinnedCertificate {
+    fn algorithms(&self) -> &WebPkiSupportedAlgorithms {
+        &self.provider.signature_verification_algorithms
+    }
+}
+
+impl ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if end_entity.as_ref() == self.certificate {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::CertificateError::UnknownIssuer.into())
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, signature, self.algorithms())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, signature, self.algorithms())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms().supported_schemes()
     }
 }

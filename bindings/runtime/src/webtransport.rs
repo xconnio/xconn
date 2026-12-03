@@ -8,7 +8,7 @@ use crate::{
     values::{handle_field, session_fields, string_field},
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::async_::webtransport::{Connection, Listener, backend};
+use xconn::async_::webtransport::{Connection, Listener};
 
 pub(super) enum Resource {
     Connection(Arc<Connection>),
@@ -48,31 +48,15 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
                     _ => Err("expected DER certificate".to_string()),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let certificate = certificates.first().ok_or("empty certificate chain")?.to_vec();
             let Some(Value::Bytes(key)) = fields.get("private_key") else {
                 return Err("expected DER private key".into());
             };
             let key = rustls::pki_types::PrivateKeyDer::try_from(key.0.clone()).map_err(str::to_string)?;
-            let mut transport = backend::quion::TransportConfig::default();
-            transport
-                .set_reset_stream_at(true)
-                .set_max_datagram_frame_size(Some(backend::quion::VarInt::from_u32(65_535)))
-                .set_retry_enabled(false)
-                .set_max_connections(1024)
-                .set_max_pending_handshakes(256)
-                .set_max_endpoint_memory_bytes(64 * 1024 * 1024);
-            let server = backend::ServerBuilder::new()
-                .with_addr(address)
-                .with_transport_config(transport)
-                .with_handshake_timeout(std::time::Duration::from_secs(10))
-                .with_max_pending_handshakes(std::num::NonZeroUsize::new(256).unwrap())
-                .with_certificate(certificates, key)
-                .map_err(|e| e.to_string())?;
             let path = string_field(&fields, "path")?;
             if !path.starts_with('/') {
                 return Err("WebTransport path must start with /".into());
             }
-            let listener = Listener::with_server_path(router, server, certificate, Some(path))
+            let listener = Listener::with_certificate(router, address, certificates, key, Some(path))
                 .await
                 .map_err(|e| e.to_string())?;
             let fields = HashMap::from([

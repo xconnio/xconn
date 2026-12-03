@@ -103,11 +103,11 @@ impl Trust {
         tls: Option<(ClientConfig, Arc<CertificateCheck>)>,
     ) -> Result<Session> {
         if let Some(hash) = &self.cert_hash {
-            let hash = STANDARD.decode(hash)?;
-            if hash.len() != 32 {
-                return Err("--cert-hash must contain a base64-encoded SHA-256 fingerprint".into());
-            }
-            let config = webtransport::backend::ClientBuilder::new().with_server_certificate_hashes(vec![hash])?;
+            let hash: [u8; 32] = STANDARD
+                .decode(hash)?
+                .try_into()
+                .map_err(|_| "--cert-hash must contain a base64-encoded SHA-256 fingerprint")?;
+            let config = webtransport::client_config_with_certificate_hashes([hash]);
             let connection = webtransport::Connection::connect(url.as_str(), config).await?;
             return Ok(connection.open_session(realm, serializer, authenticator).await?);
         }
@@ -126,9 +126,10 @@ impl Trust {
             }
             "https" => {
                 let result = webtransport::Connection::connect_with_tls(url.as_str(), tls).await;
-                // The backend may report a certificate failure as a framing error.
                 // A successful handshake or an HTTP error takes precedence over another address's certificate failure.
-                if !matches!(&result, Err(error) if error.message == "transport error: FrameEncodingError" || error.message == "connection timed out")
+                // A timeout does not: the last attempt to fail may be one that timed out.
+                if !matches!(&result, Err(error) if error.message.contains("invalid peer certificate")
+                    || error.message.contains("timed out"))
                 {
                     check.take_error();
                 }

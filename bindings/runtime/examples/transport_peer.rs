@@ -72,21 +72,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(7);
     let key = rcgen::KeyPair::generate()?;
     let cert = params.self_signed(&key)?;
-    let mut transport = webtransport::backend::quion::TransportConfig::default();
-    transport
-        .set_retry_enabled(false)
-        .set_reset_stream_at(true)
-        .set_max_datagram_frame_size(Some(webtransport::backend::quion::VarInt::from_u32(65535)));
-    let backend = webtransport::backend::ServerBuilder::new()
-        .with_transport_config(transport)
-        .with_addr("127.0.0.1:0".parse()?)
-        .with_certificate(
+    let wt = Arc::new(
+        webtransport::Listener::with_certificate(
+            router.clone(),
+            "127.0.0.1:0".parse()?,
             vec![cert.der().clone()],
             rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )?;
-    let wt = Arc::new(
-        webtransport::Listener::with_server_path(router.clone(), backend, cert.der().to_vec(), Some("/wamp".into()))
-            .await?,
+            Some("/wamp".into()),
+        )
+        .await?,
     );
     let provider = Arc::new(
         Provider::start(

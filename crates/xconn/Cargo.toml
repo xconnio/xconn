@@ -18,7 +18,7 @@ sync = ["mio", "async"]
 async = ["tokio", "tokio-tungstenite", "futures-util", "async-trait"]
 
 quic = ["async", "dep:quinn", "dep:rcgen"]
-webtransport = ["async", "dep:webtrans-quion", "dep:rcgen"]
+webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen"]
 
 router = ["quic", "webtransport", "yamux", "rpc-streams", "dep:base64", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:sha2", "dep:time", "dep:clap", "dep:clap_complete", "dep:serde", "dep:serde_json", "dep:serde_yaml_ng", "dep:tokio-rustls", "dep:rustls-pemfile", "dep:tracing", "dep:tracing-subscriber"]
 
@@ -44,7 +44,7 @@ async-trait = { version = "0.1.88", optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.13", optional = true }
-webtrans-quion = { version = "0.6", optional = true }
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"], optional = true }
 
 base64 = { version = "0.22", optional = true }
 http-body-util = { version = "0.1", optional = true }
