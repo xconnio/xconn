@@ -31,36 +31,13 @@ class Router:
         self.address = f"{host}:{port}"
         config = {
             "version": "1",
-            "config": {"management": False},
-            "realms": [
-                {
-                    "name": self.realm,
-                    "roles": [
-                        {
-                            "name": "anonymous",
-                            "permissions": [
-                                {
-                                    "uri": "",
-                                    "match": "prefix",
-                                    "allow_call": True,
-                                    "allow_register": True,
-                                    "allow_publish": True,
-                                    "allow_subscribe": True,
-                                }
-                            ],
-                        }
-                    ],
+            "listen": {transport: self.address},
+            "realms": {
+                self.realm: {
+                    "anonymous_role": "anonymous",
+                    "roles": {"anonymous": [{"uri": "", "allow": ["call", "register", "publish", "subscribe"]}]},
                 }
-            ],
-            "transports": [
-                {
-                    "type": transport,
-                    "listener": "tcp",
-                    "address": self.address,
-                    "serializers": ["json", "cbor", "msgpack"],
-                }
-            ],
-            "authenticators": {"anonymous": [{"authid": "anonymous", "realm": self.realm, "role": "anonymous"}]},
+            },
         }
         path = Path(self._directory.name) / "config.yaml"
         path.write_text(json.dumps(config))

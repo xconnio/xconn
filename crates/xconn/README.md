@@ -119,10 +119,80 @@ xconn router start
 
 `init` creates `xconn/xconn.yaml`, the hex-encoded cryptosign keys
 `router.key` and `router.pub`, and a local TLS certificate and key
-(`tls-cert.pem` and `tls-key.pem`). The starter listeners use plaintext.
-To enable TLS, reference the generated PEM files in a listener's `tls` block.
+(`tls-cert.pem` and `tls-key.pem`). The starter config serves WebSocket and
+RawSocket on TCP port 8080 and Yamux on 8081 in plaintext, and QUIC on UDP port
+8080 with the generated certificate. Uncomment the `tls:` block to serve every
+listener over TLS.
 The certificate is valid for one year and covers `localhost`, `127.0.0.1`, and
 `::1`. `init` refuses to overwrite existing files.
+
+The configuration names each transport under `listen:` and each realm under
+`realms:`:
+
+```yaml
+version: '1'
+loglevel: info
+
+tls:                          # optional: the certificate of every TCP and UDP listener
+  cert: tls-cert.pem
+  key: tls-key.pem
+
+listen:
+  websocket: 127.0.0.1:8080   # wss://, as tls: is set
+  rawsocket: 127.0.0.1:8080   # rss://, sharing the WebSocket port
+  yamux: /run/xconn.sock      # an address with a slash is a Unix socket, never TLS
+  quic: 127.0.0.1:8082
+
+realms:
+  realm1:
+    anonymous_role: guest     # the role of anonymous logins; leave out to refuse them
+    roles:
+      guest:
+        - uri: com.example.public.
+          allow: [call, subscribe]
+      admin:
+        - uri: com.example.
+          allow: [call, register, publish, subscribe]
+    users:
+      - authid: alice
+        role: admin
+        authorized_keys: [<public key from xconn keygen>]
+      - authid: bob
+        role: admin
+        ticket: replace-with-a-secret
+```
+
+- `listen:` takes `websocket`, `rawsocket`, `yamux`, `quic` and `webtransport`.
+  A value is an address, a listener with options, or a list of those. WebSocket
+  and RawSocket on the same address share one port.
+- With a top-level `tls:`, every TCP and UDP listener uses TLS, except a
+  WebTransport listener with `cert_hash_address`, which generates its own
+  certificate. Unix sockets never use TLS. A listener can have its own
+  certificate with `cert` and `key`, both required, and a TCP listener can opt
+  out with `tls: false`:
+
+  ```yaml
+  listen:
+    websocket:
+      address: 0.0.0.0:8443
+      cert: fullchain.pem
+      key: privkey.pem
+    rawsocket:
+      address: 127.0.0.1:8081
+      tls: false
+  ```
+
+  Without a certificate, WebSocket, RawSocket and Yamux are plaintext and
+  QUIC refuses to start.
+- `serializers` defaults to JSON, CBOR and MessagePack; list them to narrow it.
+- A permission's `match` is `prefix` by default, or `exact` or `wildcard`.
+  `allow` lists any of `call`, `register`, `publish` and `subscribe`.
+- A user logs in with each credential it has: `ticket`, `secret` (WAMP-CRA,
+  optionally with `derive_secret`, `salt`, `iterations` and `keylen`) or
+  `authorized_keys` (CryptoSign). Every user needs at least one.
+  An anonymous session that asks for the auth ID `anonymous`, or for the one
+  set with `anonymous_authid`, gets it; any other gets a random auth ID.
+- A realm may set `meta_api: true` and `disclose_caller: true`.
 
 `start` and `validate` look for `xconn/xconn.yaml` and `xconn.yaml` relative
 to the current directory, so they also work from inside `xconn/`. If both
@@ -132,26 +202,22 @@ resolved from the config file's directory.
 `validate` checks the YAML and TLS files without opening listeners. `start`
 runs in the foreground and logs to stderr. At `info` level, the logs show
 listener URLs, realms and roles, the config path, and shutdown. Set
-`config.loglevel` in the YAML or override it with
+`loglevel` in the YAML or override it with
 `xconn router start --log-level debug`.
 
-To use an existing router configuration, run
-`xconn router start --config .nxt/config.yaml`.
-
-Add a QUIC listener for WAMP and RPC streams over UDP:
+QUIC carries WAMP and RPC streams over UDP. It needs an IP socket address
+and a certificate, the top-level `tls:` or its own:
 
 ```yaml
-transports:
-  - type: quic
-    listener: udp
-    address: 127.0.0.1:8081
+listen:
+  quic:
+    address: 127.0.0.1:8082
     serializers: [cbor, msgpack]
-    tls:
-      certificate: tls-cert.pem
-      key: tls-key.pem
+    cert: tls-cert.pem
+    key: tls-key.pem
 ```
 
-Use an IP socket address and a PEM certificate and key. For local
+For local
 development, use the files from `router init` and pass
 `--ca-cert xconn/tls-cert.pem` to the client. Omitting `serializers` allows JSON,
 CBOR, and MessagePack on QUIC, WebTransport, and Yamux.
@@ -160,32 +226,30 @@ WebTransport also uses a UDP listener and negotiates a serializer per WAMP
 stream. The default CONNECT path is `/wamp`, which can be changed with `path`.
 
 ```yaml
-transports:
-  - type: webtransport
-    listener: udp
-    address: 127.0.0.1:8082
+listen:
+  webtransport:
+    address: 127.0.0.1:8084
     serializers: [cbor]
     path: /wamp
-    cert_hash_address: 127.0.0.1:8083
+    cert_hash_address: 127.0.0.1:8085
 ```
 
-With no `tls` configuration, WebTransport uses a short-lived self-signed
+WebTransport uses the top-level `tls:` or its own `cert` and `key`. Without
+either, or with `cert_hash_address`, it uses a short-lived self-signed
 certificate generated on startup. The optional `cert_hash_address` serves
 `GET /wt-cert-hash` over HTTP with a base64 SHA-256 fingerprint in the JSON
 `hash` field. Serve this endpoint to browsers through a trusted HTTPS reverse
 proxy so they can use the fingerprint with `serverCertificateHashes`. Restart
 the router before its generated certificate expires. For a CA-issued
-certificate, supply `tls` as in the QUIC example and omit `cert_hash_address`.
+certificate, give it `cert` and `key` as in the QUIC example and omit
+`cert_hash_address`.
 
-Add a Yamux listener for multiplexed sessions over TCP or a Unix socket.
-Use `yamux://` for TCP, `yamuxs://` for TCP with TLS, or `unix+yamux://`
-for a Unix socket.
+Yamux multiplexes sessions over TCP or a Unix socket: clients connect with
+`yamux://`, `yamuxs://` when TLS is on, or `unix+yamux://` for a socket path.
 
 ```yaml
-transports:
-  - type: yamux
-    listener: tcp
-    address: 127.0.0.1:8084
+listen:
+  yamux: [127.0.0.1:8083, /run/xconn.sock]
 ```
 
 For Bash completion with a Cargo-installed CLI, add
@@ -257,33 +321,20 @@ public keys and TLS file paths before validating or running it.
 ### Router management
 
 The router executable can expose the library's management WAMP procedures.
-Set `management: true` under `config`, add a realm named `io.xconn.mgmt`, and configure
-its roles and credentials in the same YAML file. For example, merge these
-entries into your existing configuration:
+Add a `management:` section with the roles and users of the `io.xconn.mgmt`
+realm:
 
 ```yaml
-config:
-  management: true
-
-realms:
-  - name: io.xconn.mgmt
-    roles:
-      - name: operator
-        permissions:
-          - uri: io.xconn.mgmt.realm.list
-            match: exact
-            allow_call: true
-          - uri: io.xconn.mgmt.session.list
-            match: exact
-            allow_call: true
-          - uri: io.xconn.mgmt.session.kill
-            match: exact
-            allow_call: true
-
-authenticators:
-  ticket:
+management:
+  roles:
+    operator:
+      - uri: io.xconn.mgmt.realm.list
+        match: exact
+        allow: [call]
+      - uri: io.xconn.mgmt.session.
+        allow: [call]
+  users:
     - authid: operator
-      realm: io.xconn.mgmt
       role: operator
       ticket: replace-with-a-secret
 ```
@@ -302,32 +353,28 @@ To let an operator provision realms, grant call permissions for
 prefix permission for `io.xconn.mgmt.realm.` also covers both procedures.
 
 `io.xconn.mgmt.realm.create` takes the realm name as its first argument and
-a configuration dictionary as its second. The dictionary uses the same
-`roles`, optional `meta_api`, and `authenticators` fields as the router
-configuration. Each credential must reference the new realm and one of its
-roles. To create `example.temporary`, pass this dictionary as the second
-argument:
+a configuration dictionary as its second. The dictionary takes the same
+`roles`, `users`, `anonymous_role`, `anonymous_authid` and `meta_api` fields as a realm of the router
+configuration. To create `example.temporary`, pass this dictionary as the
+second argument:
 
 ```yaml
 roles:
-  - name: member
-    permissions:
-      - uri: example.echo
-        match: exact
-        allow_call: true
-authenticators:
-  ticket:
-    - authid: member
-      realm: example.temporary
-      role: member
-      ticket: replace-with-a-secret
+  member:
+    - uri: example.echo
+      match: exact
+      allow: [call]
+users:
+  - authid: member
+    role: member
+    ticket: replace-with-a-secret
 ```
 
 `io.xconn.mgmt.realm.remove` takes the name of a realm created through this
 API and disconnects its sessions. The router keeps provisioned realms in
 memory until an operator removes them or the process exits.
 
-Management is off by default. The management realm requires authenticated
+Management is off unless the `management:` section is present. The management realm requires authenticated
 credentials and reserves the `trusted` role for the internal session. The
 management realm is reachable through the configured listeners. Keep plaintext
 listeners local and use TLS-protected listeners for remote access.

@@ -214,7 +214,7 @@ pub(super) fn generate_loopback_tls_identity(validity: time::Duration) -> Result
 }
 
 fn tls_identity(tls: &Tls) -> Result<TlsIdentity> {
-    let certificates = rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(&tls.certificate)?))
+    let certificates = rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(&tls.cert)?))
         .collect::<std::io::Result<Vec<_>>>()?;
     let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(std::fs::File::open(&tls.key)?))?
         .ok_or("TLS private key missing")?;

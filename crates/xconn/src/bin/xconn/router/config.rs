@@ -1,6 +1,8 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::MapAccess};
 use std::{
     collections::{HashMap, HashSet},
+    fmt,
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,19 +20,115 @@ use xconn::{
 };
 
 pub(super) const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+const TRANSPORTS: [&str; 5] = ["websocket", "rawsocket", "yamux", "quic", "webtransport"];
+const SERIALIZERS: [&str; 3] = ["json", "cbor", "msgpack"];
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+struct File {
     version: String,
     #[serde(default)]
-    config: Settings,
+    loglevel: String,
+    tls: Option<Tls>,
+    listen: serde_yaml_ng::Mapping,
+    #[serde(deserialize_with = "named")]
+    realms: Vec<(String, RealmFile)>,
+    management: Option<ManagementFile>,
+    realm_source: Option<RealmSourceConfig>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListenerFile {
+    address: String,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    tls: Option<bool>,
+    serializers: Option<Vec<String>>,
+    path: Option<String>,
+    cert_hash_address: Option<std::net::SocketAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RealmFile {
+    anonymous_role: Option<String>,
+    anonymous_authid: Option<String>,
+    #[serde(deserialize_with = "named")]
+    roles: Vec<(String, Vec<Permission>)>,
+    #[serde(default)]
+    users: Vec<User>,
+    #[serde(default)]
+    meta_api: bool,
+    #[serde(default)]
+    disclose_caller: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagementFile {
+    #[serde(deserialize_with = "named")]
+    roles: Vec<(String, Vec<Permission>)>,
+    users: Vec<User>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct User {
+    authid: String,
+    role: String,
+    ticket: Option<String>,
+    secret: Option<String>,
+    #[serde(default)]
+    derive_secret: bool,
+    #[serde(default)]
+    salt: String,
+    #[serde(default)]
+    iterations: u32,
+    #[serde(default)]
+    keylen: usize,
+    #[serde(default)]
+    authorized_keys: Vec<String>,
+}
+
+/// Deserializes a map keyed by name into its entries, in file order.
+fn named<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<(String, T)>, D::Error> {
+    struct Entries<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Entries<T> {
+        type Value = Vec<(String, T)>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a map keyed by name")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some(entry) = map.next_entry()? {
+                entries.push(entry);
+            }
+            Ok(entries)
+        }
+    }
+    deserializer.deserialize_map(Entries(PhantomData))
+}
+
+fn named_roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<Role>, D::Error> {
+    Ok(named(deserializer)?
+        .into_iter()
+        .map(|(name, permissions)| Role { name, permissions })
+        .collect())
+}
+
+pub struct Config {
+    loglevel: String,
+    management: bool,
     realms: Vec<Realm>,
     pub transports: Vec<Transport>,
     pub realm_source: Option<RealmSourceConfig>,
-    #[serde(default)]
     authenticators: Authenticators,
 }
 
@@ -53,52 +151,49 @@ pub struct RpcAuthenticationConfig {
     pub cryptosign: Option<String>,
     #[serde(default)]
     pub control_roles: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "named_roles")]
     pub realm_roles: Vec<Role>,
     pub realm_machine_role: Option<Role>,
     pub control_machine_role: Option<Role>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Settings {
-    loglevel: String,
-    management: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Realm {
     name: String,
     roles: Vec<Role>,
-    #[serde(default)]
     meta_api: bool,
-    #[serde(default)]
     disclose_caller: bool,
 }
 
+/// A realm created through the management API: a realm of the config file, without `disclose_caller`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RealmProvision {
-    roles: Vec<Role>,
+    anonymous_role: Option<String>,
+    anonymous_authid: Option<String>,
+    #[serde(deserialize_with = "named")]
+    roles: Vec<(String, Vec<Permission>)>,
+    #[serde(default)]
+    users: Vec<User>,
     #[serde(default)]
     meta_api: bool,
-    authenticators: Authenticators,
 }
 
 pub fn provision_realm(name: &str, spec: &Value) -> std::result::Result<RealmConfig, xconn::Error> {
-    let provision: RealmProvision = serde_yaml_ng::to_value(spec)
-        .and_then(serde_yaml_ng::from_value)
-        .map_err(|error| xconn::Error::new(error.to_string()))?;
-    let realm = Realm {
-        name: name.into(),
-        roles: provision.roles,
-        meta_api: provision.meta_api,
-        disclose_caller: false,
+    let provision = || -> Result<RealmConfig> {
+        let provision: RealmProvision = serde_yaml_ng::from_value(serde_yaml_ng::to_value(spec)?)?;
+        let (realm, authenticators) = Realm::from_file(
+            name,
+            provision.roles,
+            provision.anonymous_role,
+            provision.anonymous_authid,
+            provision.users,
+            provision.meta_api,
+            false,
+        )?;
+        validate_realms(std::slice::from_ref(&realm), &authenticators, false)?;
+        realm.router_config(authenticators)
     };
-    validate_realms(std::slice::from_ref(&realm), &provision.authenticators, false)
-        .and_then(|()| realm.router_config(provision.authenticators))
-        .map_err(|error| xconn::Error::new(error.to_string()))
+    provision().map_err(|error| xconn::Error::new(error.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -112,36 +207,45 @@ pub struct Role {
 #[serde(deny_unknown_fields)]
 struct Permission {
     uri: String,
-    #[serde(rename = "match")]
+    #[serde(rename = "match", default = "prefix")]
     matching: String,
-    #[serde(default)]
-    allow_call: bool,
-    #[serde(default)]
-    allow_register: bool,
-    #[serde(default)]
-    allow_publish: bool,
-    #[serde(default)]
-    allow_subscribe: bool,
+    allow: Vec<Action>,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+fn prefix() -> String {
+    "prefix".into()
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Action {
+    Call,
+    Register,
+    Publish,
+    Subscribe,
+}
+
+impl Permission {
+    fn allows(&self, action: Action) -> bool {
+        self.allow.contains(&action)
+    }
+}
+
+#[derive(Clone)]
 pub struct Transport {
-    #[serde(rename = "type")]
     pub kind: String,
     pub listener: String,
     pub address: String,
     pub serializers: Option<Vec<String>>,
-    #[serde(default)]
     pub tls: Option<Tls>,
     pub path: Option<String>,
     pub cert_hash_address: Option<std::net::SocketAddr>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tls {
-    pub certificate: PathBuf,
+    pub cert: PathBuf,
     pub key: PathBuf,
 }
 
@@ -203,17 +307,85 @@ pub fn sourced_realm_config() -> RealmConfig {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut value: Self = serde_yaml_ng::from_str(&std::fs::read_to_string(path)?)?;
+        Self::parse(&std::fs::read_to_string(path)?, path.parent().unwrap_or(Path::new(".")))
+    }
 
-        for transport in &mut value.transports {
-            if let Some(tls) = &mut transport.tls {
-                for file in [&mut tls.certificate, &mut tls.key] {
-                    if file.is_relative() {
-                        *file = path.parent().unwrap_or(Path::new(".")).join(&*file);
-                    }
-                }
+    fn parse(text: &str, base: &Path) -> Result<Self> {
+        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+        for (key, new) in [
+            ("transports", "listen:"),
+            ("authenticators", "users: in each realm"),
+            ("config", "loglevel: and management: at the top level"),
+        ] {
+            if value.get(key).is_some() {
+                return Err(format!(
+                    "`{key}:` is replaced by {new}; `xconn router init` writes a sample of the current format"
+                )
+                .into());
             }
+        }
+        let file: File = serde_yaml_ng::from_str(text)?;
+        if file.version != "1" {
+            return Err("only configuration version '1' is supported".into());
+        }
 
+        let resolve = |file: &mut PathBuf| {
+            if file.is_relative() {
+                *file = base.join(&*file);
+            }
+        };
+        let mut global = file.tls;
+        if let Some(tls) = &mut global {
+            resolve(&mut tls.cert);
+            resolve(&mut tls.key);
+        }
+
+        let mut transports = Vec::new();
+        for (kind, value) in file.listen {
+            let kind = kind.as_str().unwrap_or_default().to_owned();
+            if !TRANSPORTS.contains(&kind.as_str()) {
+                return Err(format!(
+                    "unknown transport {kind:?} in listen; expected one of {}",
+                    TRANSPORTS.join(", ")
+                )
+                .into());
+            }
+            let items = match value {
+                serde_yaml_ng::Value::Sequence(items) => items,
+                item => vec![item],
+            };
+            for item in items {
+                let mut listener = match item {
+                    serde_yaml_ng::Value::String(address) => ListenerFile {
+                        address,
+                        ..ListenerFile::default()
+                    },
+                    item => serde_yaml_ng::from_value(item).map_err(|error| format!("listen.{kind}: {error}"))?,
+                };
+                for file in listener.cert.iter_mut().chain(listener.key.iter_mut()) {
+                    resolve(file);
+                }
+                transports.push(Transport::from_file(&kind, listener, global.as_ref())?);
+            }
+        }
+        if transports.is_empty() {
+            return Err("listen requires at least one transport".into());
+        }
+        let mut transports = universal(transports)?;
+        // TCP and UDP ports are separate; port 0 asks for a new port per listener.
+        let mut bound = HashSet::new();
+        for transport in &transports {
+            let udp = transport.listener == "udp";
+            if !transport.address.ends_with(":0") && !bound.insert((udp, transport.address.as_str())) {
+                return Err(format!(
+                    "{} is listed twice in listen; only websocket and rawsocket can share an address",
+                    transport.address
+                )
+                .into());
+            }
+        }
+
+        for transport in &mut transports {
             if transport.listener == "unix" {
                 if let Some(rest) = transport.address.strip_prefix("~/") {
                     transport.address = PathBuf::from(std::env::var("HOME")?)
@@ -221,34 +393,59 @@ impl Config {
                         .to_string_lossy()
                         .into_owned();
                 } else if Path::new(&transport.address).is_relative() {
-                    transport.address = path
-                        .parent()
-                        .unwrap_or(Path::new("."))
-                        .join(&transport.address)
-                        .to_string_lossy()
-                        .into_owned();
+                    transport.address = base.join(&transport.address).to_string_lossy().into_owned();
                 }
             }
         }
 
-        value.validate()?;
-        Ok(value)
+        let mut realms = Vec::new();
+        let mut authenticators = Authenticators::default();
+        for (name, realm) in file.realms {
+            if name == management::REALM {
+                return Err(format!("realm {name} is configured in the management: section").into());
+            }
+            let (realm, credentials) = Realm::from_file(
+                &name,
+                realm.roles,
+                realm.anonymous_role,
+                realm.anonymous_authid,
+                realm.users,
+                realm.meta_api,
+                realm.disclose_caller,
+            )?;
+            realms.push(realm);
+            authenticators.extend(credentials);
+        }
+        let management = file.management.is_some();
+        if let Some(section) = file.management {
+            let (realm, credentials) =
+                Realm::from_file(management::REALM, section.roles, None, None, section.users, false, true)?;
+            realms.push(realm);
+            authenticators.extend(credentials);
+        }
+
+        let config = Self {
+            loglevel: file.loglevel,
+            management,
+            realms,
+            transports,
+            realm_source: file.realm_source,
+            authenticators,
+        };
+        config.validate()?;
+        Ok(config)
     }
 
     fn validate(&self) -> Result<()> {
-        if self.version != "1" {
-            return Err("only configuration version '1' is supported".into());
-        }
-
-        if !self.config.loglevel.is_empty() && !LOG_LEVELS.contains(&self.config.loglevel.as_str()) {
-            return Err(format!("Invalid config.loglevel. Expected one of {}.", LOG_LEVELS.join(", ")).into());
+        if !self.loglevel.is_empty() && !LOG_LEVELS.contains(&self.loglevel.as_str()) {
+            return Err(format!("Invalid loglevel. Expected one of {}.", LOG_LEVELS.join(", ")).into());
         }
 
         if self.realms.is_empty() || self.transports.is_empty() {
             return Err("at least one realm and transport are required".into());
         }
 
-        validate_realms(&self.realms, &self.authenticators, self.config.management)?;
+        validate_realms(&self.realms, &self.authenticators, self.management)?;
 
         if let Some(source) = &self.realm_source {
             let control = self
@@ -256,7 +453,7 @@ impl Config {
                 .iter()
                 .find(|realm| realm.name == source.control_realm)
                 .ok_or("realm_source requires a configured control realm")?;
-            if !control.disclose_caller || (self.config.management && control.name == management::REALM) {
+            if !control.disclose_caller || (self.management && control.name == management::REALM) {
                 return Err("realm_source requires a control realm with disclose_caller enabled".into());
             }
             let role = control
@@ -276,12 +473,12 @@ impl Config {
             {
                 return Err("realm_source requires distinct list, add and remove procedure URIs".into());
             }
-            let allows = |uri: &str, enabled: fn(&Permission) -> bool| {
+            let allows = |uri: &str, action: Action| {
                 role.permissions.iter().any(|rule| {
-                    enabled(rule) && matching(&rule.matching).is_ok_and(|policy| policy.matches(&rule.uri, uri))
+                    rule.allows(action) && matching(&rule.matching).is_ok_and(|policy| policy.matches(&rule.uri, uri))
                 })
             };
-            if !allows(&source.list, |rule| rule.allow_call) {
+            if !allows(&source.list, Action::Call) {
                 return Err(format!(
                     "realm_source role {} must be allowed to call {}",
                     role.name, source.list
@@ -289,7 +486,7 @@ impl Config {
                 .into());
             }
             for uri in [&source.add, &source.remove] {
-                if !allows(uri, |rule| rule.allow_register) {
+                if !allows(uri, Action::Register) {
                     return Err(format!("realm_source role {} must be allowed to register {uri}", role.name).into());
                 }
             }
@@ -301,7 +498,7 @@ impl Config {
                     if !valid_uri(uri) || [&source.list, &source.add, &source.remove].contains(&uri) {
                         return Err("invalid realm source authentication procedure URI".into());
                     }
-                    if !allows(uri, |rule| rule.allow_call) {
+                    if !allows(uri, Action::Call) {
                         return Err(format!("realm_source role {} must be allowed to call {uri}", role.name).into());
                     }
                 }
@@ -400,7 +597,7 @@ impl Config {
     }
 
     pub fn log_level(&self) -> tracing::Level {
-        self.config.loglevel.parse().unwrap_or(tracing::Level::INFO)
+        self.loglevel.parse().unwrap_or(tracing::Level::INFO)
     }
 
     pub fn log_realms(&self) {
@@ -435,7 +632,7 @@ impl Config {
 
         for realm in &self.realms {
             let mut config = realm.router_config(self.authenticators.for_realm(&realm.name))?;
-            if self.config.management && realm.name == management::REALM {
+            if self.management && realm.name == management::REALM {
                 config.roles.insert(management::INTERNAL_ROLE.into(), vec![Rule::all()]);
                 config.disclose_caller = true;
                 management_config = Some(config);
@@ -448,7 +645,174 @@ impl Config {
     }
 }
 
+impl Transport {
+    fn from_file(kind: &str, file: ListenerFile, global: Option<&Tls>) -> Result<Self> {
+        let address = &file.address;
+        let context = |message: &str| format!("listen.{kind} {address}: {message}");
+        let datagram = matches!(kind, "quic" | "webtransport");
+        // host:port never contains a slash; a Unix socket path always does.
+        let unix = address.contains('/');
+        let port = address.rsplit_once(':').and_then(|(_, port)| port.parse::<u16>().ok());
+        if !unix && port.is_none() {
+            return Err(
+                context("expected host:port, or a path with a slash such as ./xconn.sock for a Unix socket").into(),
+            );
+        }
+        let own = match (file.cert, file.key) {
+            (Some(cert), Some(key)) => Some(Tls { cert, key }),
+            (None, None) => None,
+            _ => return Err(context("cert and key are both required").into()),
+        };
+        if unix && (own.is_some() || file.tls == Some(true)) {
+            return Err(context("a Unix socket never uses TLS").into());
+        }
+        if file.tls == Some(false) && (datagram || own.is_some()) {
+            return Err(context("tls: false is only for TCP listeners without their own certificate").into());
+        }
+        // The cert hash endpoint serves the hash of a generated certificate, so that listener never inherits tls:.
+        let inherits = !unix && file.tls != Some(false) && file.cert_hash_address.is_none();
+        let tls = own.or_else(|| global.filter(|_| inherits).cloned());
+        if file.tls == Some(true) && file.cert_hash_address.is_some() {
+            return Err(context(
+                "cert_hash_address serves a generated certificate, so it can't be combined with tls: true",
+            )
+            .into());
+        }
+        if file.tls == Some(true) && tls.is_none() {
+            return Err(context("tls: true requires a certificate: a top-level tls: or its own cert and key").into());
+        }
+        let serializers = match kind {
+            "websocket" | "rawsocket" => Some(
+                file.serializers
+                    .unwrap_or_else(|| SERIALIZERS.iter().map(|name| (*name).into()).collect()),
+            ),
+            _ => file.serializers,
+        };
+        Ok(Self {
+            kind: kind.into(),
+            listener: if datagram {
+                "udp"
+            } else if unix {
+                "unix"
+            } else {
+                "tcp"
+            }
+            .into(),
+            address: file.address,
+            serializers,
+            tls,
+            path: file.path,
+            cert_hash_address: file.cert_hash_address,
+        })
+    }
+}
+
+/// Serves WebSocket and RawSocket listeners on the same address from one port.
+fn universal(transports: Vec<Transport>) -> Result<Vec<Transport>> {
+    let stream = |transport: &Transport| matches!(transport.kind.as_str(), "websocket" | "rawsocket");
+    let mut merged: Vec<Transport> = Vec::new();
+    for transport in transports {
+        // Port 0 asks for a new port per listener, so those never share one.
+        let other = merged.iter_mut().find(|other| {
+            stream(&transport)
+                && stream(other)
+                && other.kind != transport.kind
+                && other.address == transport.address
+                && !transport.address.ends_with(":0")
+        });
+        let Some(other) = other else {
+            merged.push(transport);
+            continue;
+        };
+        if other.tls != transport.tls || other.serializers != transport.serializers {
+            return Err(format!(
+                "websocket and rawsocket on {} share the port, so they need the same TLS and serializers",
+                transport.address
+            )
+            .into());
+        }
+        other.kind = "universal".into();
+    }
+    Ok(merged)
+}
+
 impl Realm {
+    fn from_file(
+        name: &str,
+        roles: Vec<(String, Vec<Permission>)>,
+        anonymous_role: Option<String>,
+        anonymous_authid: Option<String>,
+        users: Vec<User>,
+        meta_api: bool,
+        disclose_caller: bool,
+    ) -> Result<(Self, Authenticators)> {
+        let mut authenticators = Authenticators::default();
+        let credential = |authid: &str, role: &str| Credential {
+            authid: authid.into(),
+            realm: name.into(),
+            role: role.into(),
+            ticket: String::new(),
+            secret: String::new(),
+            derive_secret: false,
+            salt: String::new(),
+            iterations: 0,
+            keylen: 0,
+            authorized_keys: Vec::new(),
+        };
+        match (anonymous_role, anonymous_authid) {
+            (Some(role), authid) => authenticators
+                .anonymous
+                .push(credential(authid.as_deref().unwrap_or("anonymous"), &role)),
+            (None, Some(_)) => return Err(format!("realm {name}: anonymous_authid requires anonymous_role").into()),
+            (None, None) => {}
+        }
+        let mut authids = HashSet::new();
+        for user in users {
+            let context = |message: &str| format!("realm {name}, user {}: {message}", user.authid);
+            if !authids.insert(user.authid.clone()) {
+                return Err(context("authid is listed twice").into());
+            }
+            if user.secret.is_none()
+                && (user.derive_secret || !user.salt.is_empty() || user.iterations != 0 || user.keylen != 0)
+            {
+                return Err(context("derive_secret, salt, iterations and keylen are only for a secret").into());
+            }
+            if user.ticket.is_none() && user.secret.is_none() && user.authorized_keys.is_empty() {
+                return Err(context("no credential: give ticket, secret or authorized_keys").into());
+            }
+            let base = credential(&user.authid, &user.role);
+            if let Some(ticket) = user.ticket {
+                authenticators.ticket.push(Credential { ticket, ..base.clone() });
+            }
+            if let Some(secret) = user.secret {
+                authenticators.wampcra.push(Credential {
+                    secret,
+                    derive_secret: user.derive_secret,
+                    salt: user.salt,
+                    iterations: user.iterations,
+                    keylen: user.keylen,
+                    ..base.clone()
+                });
+            }
+            if !user.authorized_keys.is_empty() {
+                authenticators.cryptosign.push(Credential {
+                    authorized_keys: user.authorized_keys,
+                    ..base
+                });
+            }
+        }
+        let realm = Self {
+            name: name.into(),
+            roles: roles
+                .into_iter()
+                .map(|(name, permissions)| Role { name, permissions })
+                .collect(),
+            meta_api,
+            disclose_caller,
+        };
+        Ok((realm, authenticators))
+    }
+
     fn router_config(&self, auth: Authenticators) -> Result<RealmConfig> {
         let mut roles = HashMap::new();
 
@@ -489,10 +853,10 @@ impl Role {
                 Ok(Rule {
                     uri: authid.map_or_else(|| permission.uri.clone(), |id| permission.uri.replace("{authid}", id)),
                     matching,
-                    call: permission.allow_call,
-                    register: permission.allow_register,
-                    publish: permission.allow_publish,
-                    subscribe: permission.allow_subscribe,
+                    call: permission.allows(Action::Call),
+                    register: permission.allows(Action::Register),
+                    publish: permission.allows(Action::Publish),
+                    subscribe: permission.allows(Action::Subscribe),
                 })
             })
             .collect()
@@ -520,14 +884,13 @@ fn validate_realms(realm_configs: &[Realm], authenticators: &Authenticators, man
 
             for permission in &role.permissions {
                 matching(&permission.matching)?;
+                if permission.allow.is_empty() {
+                    return Err(format!("role {}: a permission must allow at least one action", role.name).into());
+                }
             }
         }
 
         realms.insert(realm.name.clone(), roles);
-    }
-
-    if management_enabled && !realms.contains_key(management::REALM) {
-        return Err(format!("config.management requires a {} realm", management::REALM).into());
     }
 
     for (method, credentials) in authenticators.entries() {
@@ -577,7 +940,7 @@ fn validate_realms(realm_configs: &[Realm], authenticators: &Authenticators, man
             .iter()
             .any(|(_, items)| items.iter().any(|i| i.realm == realm.name))
         {
-            return Err(format!("realm {} has no authenticators", realm.name).into());
+            return Err(format!("realm {} has no users and no anonymous role", realm.name).into());
         }
     }
 
@@ -612,6 +975,13 @@ impl Credential {
 }
 
 impl Authenticators {
+    fn extend(&mut self, other: Self) {
+        self.anonymous.extend(other.anonymous);
+        self.ticket.extend(other.ticket);
+        self.wampcra.extend(other.wampcra);
+        self.cryptosign.extend(other.cryptosign);
+    }
+
     fn for_realm(&self, realm: &str) -> Self {
         let credentials = |items: &[Credential]| items.iter().filter(|item| item.realm == realm).cloned().collect();
         Self {
@@ -703,27 +1073,120 @@ impl ServerAuthenticator for Authenticators {
 mod tests {
     use super::*;
 
+    fn parse(text: &str) -> Result<Config> {
+        Config::parse(text, Path::new("/etc/xconn"))
+    }
+
     #[test]
     fn invalid_configuration_fails_before_listening() {
         let sample = include_str!("config.yaml");
         let cases = [
             sample.replace("version: '1'", "version: '2'"),
-            sample.replace("management: false", "management: true"),
             sample.replace("loglevel: info", "loglevel: nonsense"),
-            sample.replace("realm: realm1", "realm: absent"),
-            sample.replace("role: anonymous", "role: absent"),
-            sample.replace("type: websocket", "type: nonsense"),
-            sample.replace("- msgpack", "- protobuf"),
-            sample.replace("match: prefix", "match: nonsense"),
+            sample.replace("anonymous_role: anonymous", "anonymous_role: absent"),
+            sample.replace("  websocket: 127.0.0.1:8080", "  nonsense: 127.0.0.1:8080"),
+            sample.replace("    cert: tls-cert.pem\n    key: tls-key.pem\n", ""),
+            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: xconn.sock"),
+            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: 127.0.0.1:8080"),
+            sample.replace(
+                "  rawsocket: 127.0.0.1:8080",
+                "  rawsocket: [127.0.0.1:8080, 127.0.0.1:8080]",
+            ),
+            sample.replace("            - call", "            - nonsense"),
+            sample.replace("        - uri: ''", "        - uri: ''\n          match: nonsense"),
+            sample.replace("realm1", "io.xconn.mgmt"),
+            sample.replace("    anonymous_role: anonymous", ""),
+            sample.replace("listen:", "transports:"),
         ];
 
         for text in cases {
-            let config: Config = serde_yaml_ng::from_str(&text).unwrap();
-            assert!(config.validate().is_err());
+            assert!(parse(&text).is_err(), "{text}");
         }
 
-        let config: Config = serde_yaml_ng::from_str(sample).unwrap();
-        assert!(config.validate().is_ok());
+        assert!(parse(sample).is_ok());
+    }
+
+    // It includes a Unix socket, which other platforms refuse.
+    #[cfg(unix)]
+    #[test]
+    fn listeners_use_the_global_certificate_unless_they_have_their_own() {
+        let config = parse(
+            "version: '1'
+tls: {cert: global.pem, key: global-key.pem}
+listen:
+  websocket: 0.0.0.0:8080
+  rawsocket: 0.0.0.0:8080
+  yamux: [0.0.0.0:8083, /run/xconn.sock, {address: 0.0.0.0:8085, tls: false}]
+  quic: 0.0.0.0:8082
+  webtransport: {address: 0.0.0.0:8084, cert: own.pem, key: own-key.pem}
+realms: {realm1: {anonymous_role: guest, roles: {guest: [{uri: '', allow: [call]}]}}}
+",
+        )
+        .unwrap();
+        let tls = |kind: &str, address: &str| {
+            let transport = config
+                .transports
+                .iter()
+                .find(|transport| transport.kind == kind && transport.address == address)
+                .unwrap();
+            transport
+                .tls
+                .as_ref()
+                .map(|tls| tls.cert.to_string_lossy().into_owned())
+        };
+        let global = Some("/etc/xconn/global.pem".to_owned());
+        assert_eq!(config.transports.len(), 6);
+        assert_eq!(tls("universal", "0.0.0.0:8080"), global);
+        assert_eq!(tls("yamux", "0.0.0.0:8083"), global);
+        assert_eq!(tls("yamux", "/run/xconn.sock"), None);
+        assert_eq!(tls("yamux", "0.0.0.0:8085"), None);
+        assert_eq!(tls("quic", "0.0.0.0:8082"), global);
+        assert_eq!(
+            tls("webtransport", "0.0.0.0:8084"),
+            Some("/etc/xconn/own.pem".to_owned())
+        );
+    }
+
+    #[test]
+    fn users_need_a_credential_and_unique_authids() {
+        let realm = |users: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {{websocket: 127.0.0.1:8080}}
+realms: {{realm1: {{roles: {{admin: [{{uri: '', allow: [call]}}]}}, users: [{users}]}}}}
+"
+            ))
+        };
+        let key = "a".repeat(64);
+        assert!(
+            realm(&format!(
+                "{{authid: alice, role: admin, ticket: t, authorized_keys: [{key}]}}"
+            ))
+            .is_ok()
+        );
+        assert!(realm("{authid: alice, role: admin}").is_err());
+        assert!(realm("{authid: alice, role: admin, ticket: t, salt: s}").is_err());
+        assert!(realm("{authid: alice, role: admin, ticket: t}, {authid: alice, role: admin, secret: s}").is_err());
+    }
+
+    #[test]
+    fn anonymous_logins_need_a_role_and_may_name_an_authid() {
+        let realm = |anonymous: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {{websocket: 127.0.0.1:8080}}
+realms: {{realm1: {{{anonymous}roles: {{cli: [{{uri: '', allow: [call]}}]}}}}}}
+"
+            ))
+        };
+        let config = realm("anonymous_role: cli, anonymous_authid: deskconn-cli, ").unwrap();
+        assert_eq!(config.authenticators.anonymous[0].authid, "deskconn-cli");
+        assert_eq!(config.authenticators.anonymous[0].role, "cli");
+        assert_eq!(
+            realm("anonymous_role: cli, ").unwrap().authenticators.anonymous[0].authid,
+            "anonymous"
+        );
+        assert!(realm("anonymous_authid: deskconn-cli, ").is_err());
     }
 
     #[test]
