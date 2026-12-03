@@ -3,7 +3,7 @@ import threading
 
 import pytest
 from router_fixture import Router
-from xconn import AsyncClient, AsyncSession, Client, JSONSerializer, Session, auth, serializers
+from xconn import AsyncClient, AsyncSession, Client, Component, JSONSerializer, Session, auth, serializers
 from xconn.async_client import connect as connect_async
 from xconn.client import connect
 from xconn.exception import ApplicationError
@@ -34,6 +34,23 @@ async def test_connection_helpers_use_client_defaults_and_config(monkeypatch):
     for serializer, actual_config in (blocking, asynchronous):
         assert isinstance(serializer, serializers.CBORSerializer)
         assert actual_config is config
+
+
+def test_component_decorators_preserve_handlers():
+    component = Component()
+
+    @component.register("example.echo")
+    def echo():
+        return "echo"
+
+    @component.subscribe("example.event")
+    def on_event():
+        return "event"
+
+    assert echo is component.procedures["example.echo"]
+    assert on_event is component.topics["example.event"]
+    assert echo() == "echo"
+    assert on_event() == "event"
 
 
 def test_original_sync_api_and_lifecycle():

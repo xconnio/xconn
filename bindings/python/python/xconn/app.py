@@ -120,6 +120,7 @@ class Component(IComponent):
             func.__xconn_allowed_roles__ = allowed_roles if isinstance(allowed_roles, list) else []
             func.__xconn_register_options__ = options
             self._procedures[procedure] = func
+            return func
 
         return _register
 
@@ -130,6 +131,7 @@ class Component(IComponent):
 
             func.__xconn_subscribe_options__ = options
             self._topics[topic] = func
+            return func
 
         return _subscribe
 
