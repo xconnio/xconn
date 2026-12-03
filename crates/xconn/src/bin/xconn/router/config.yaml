@@ -1,47 +1,54 @@
 version: '1'
+loglevel: info
 
-config:
-  loglevel: info
-  management: false
+# The certificate every TCP and UDP listener uses for TLS: wss://, rss://, yamuxs://, QUIC and WebTransport.
+# router init generated this one: self-signed, valid for a year.
+# tls:
+#   cert: tls-cert.pem
+#   key: tls-key.pem
+
+# The transports to serve. TCP and UDP ports are separate, so QUIC and WebTransport reuse the numbers.
+# An address with a slash is a Unix socket, which never uses TLS.
+listen:
+  websocket: 127.0.0.1:8080       # TCP 8080, shared with RawSocket
+  rawsocket: 127.0.0.1:8080
+  yamux: 127.0.0.1:8081           # TCP 8081
+  quic:                           # UDP 8080, with its own certificate; cert and key are both required
+    address: 127.0.0.1:8080
+    cert: tls-cert.pem
+    key: tls-key.pem
+  # webtransport: 127.0.0.1:8081  # UDP 8081, uses tls: or generates a short-lived certificate
 
 realms:
-  - name: realm1
+  realm1:
+    anonymous_role: anonymous   # the role of anonymous logins; leave out to refuse them
     roles:
-      - name: anonymous
-        permissions:
-          - uri: ''
-            match: prefix
-            allow_call: true
-            allow_register: true
-            allow_publish: true
-            allow_subscribe: true
+      anonymous:
+        - uri: ''
+          allow:
+            - call
+            - register
+            - publish
+            - subscribe
+    # Users who log in with a credential: a ticket, a WAMP-CRA secret or CryptoSign keys.
+    # users:
+    #   - authid: alice
+    #     role: anonymous             # any role of this realm
+    #     ticket: <a long random secret>
+    #   - authid: bob
+    #     role: anonymous
+    #     authorized_keys:
+    #       - <public key from: xconn keygen>
 
-transports:
-  - type: websocket
-    listener: tcp
-    address: 127.0.0.1:8080
-    serializers:
-      - json
-      - cbor
-      - msgpack
-
-  - type: rawsocket
-    listener: tcp
-    address: 127.0.0.1:8081
-    serializers:
-      - json
-      - cbor
-      - msgpack
-
-  - type: quic
-    listener: udp
-    address: 127.0.0.1:8082
-    tls:
-      certificate: tls-cert.pem
-      key: tls-key.pem
-
-authenticators:
-  anonymous:
-    - authid: anonymous
-      realm: realm1
-      role: anonymous
+# Management API: list, create and remove realms, list and end sessions.
+# management:
+#   roles:
+#     admin:
+#       - uri: io.xconn.mgmt.
+#         allow:
+#           - call
+#   users:
+#     - authid: ops
+#       role: admin
+#       authorized_keys:
+#         - <public key from: xconn keygen>

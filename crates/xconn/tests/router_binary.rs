@@ -22,19 +22,36 @@ impl Files {
     }
 
     fn config(&self, kind: &str, serializers: &str) -> PathBuf {
-        let text = include_str!("../src/bin/xconn/router/config.yaml").replace("realm1", "realm");
-        let start = text.find("transports:").unwrap();
-        let end = text.find("authenticators:").unwrap();
-        let text = format!(
-            "{}transports:\n  - type: {kind}\n    listener: tcp\n    address: 127.0.0.1:0\n    serializers: [{serializers}]\n{}",
-            &text[..start],
-            &text[end..]
-        );
+        let listener = |kind: &str, address: &str| {
+            format!("  {kind}:\n    address: {address}\n    serializers: [{serializers}]\n")
+        };
+        let listen = if kind == "universal" {
+            // WebSocket and RawSocket share a port when both name it; port 0 never shares.
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let address = format!("127.0.0.1:{port}");
+            listener("websocket", &address) + &listener("rawsocket", &address)
+        } else {
+            listener(kind, "127.0.0.1:0")
+        };
+        let text = format!("version: '1'\nloglevel: info\nlisten:\n{listen}{REALM}");
         let path = self.0.join("config.yaml");
         std::fs::write(&path, text).unwrap();
         path
     }
 }
+
+const REALM: &str = "realms:
+  realm:
+    anonymous_role: anonymous
+    roles:
+      anonymous:
+        - uri: ''
+          allow: [call, register, publish, subscribe]
+";
 impl Drop for Files {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -273,13 +290,13 @@ async fn xconn_router_initializes_validates_and_starts() {
 
     let path = files.0.join("xconn/xconn.yaml");
     let mut text = std::fs::read_to_string(&path).unwrap();
-    for port in 8080..=8082 {
+    for port in [8080, 8081] {
         text = text.replace(&format!("127.0.0.1:{port}"), "127.0.0.1:0");
     }
     std::fs::write(&path, text).unwrap();
     let (mut child, listeners) = start_listeners(&path).await;
     let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
-    assert_eq!(kinds, ["WebSocket", "RawSocket", "QUIC"]);
+    assert_eq!(kinds, ["WebSocket", "RawSocket", "Yamux", "QUIC"]);
     let _session = client(Box::new(JSONSerializerSpec))
         .connect(&listeners[0].1, "realm1")
         .await
@@ -348,7 +365,12 @@ async fn original_go_client_against_executable() {
             Value::Str(v) => v,
             _ => panic!(),
         };
-        text.push_str(&format!("  ticket:\n    - {{authid: interop, realm: realm, role: anonymous, ticket: secret}}\n  wampcra:\n    - {{authid: interop, realm: realm, role: anonymous, secret: secret}}\n    - {{authid: salted, realm: realm, role: anonymous, secret: secret, derive_secret: true, salt: interop-salt, iterations: 1000, keylen: 32}}\n  cryptosign:\n    - authid: interop\n      realm: realm\n      role: anonymous\n      authorized_keys: ['{key}']\n"));
+        text.push_str(&format!(
+            "    users:
+      - {{authid: interop, role: anonymous, ticket: secret, secret: secret, authorized_keys: ['{key}']}}
+      - {{authid: salted, role: anonymous, secret: secret, derive_secret: true, salt: interop-salt, iterations: 1000, keylen: 32}}
+"
+        ));
         std::fs::write(&path, text).unwrap();
         let (mut child, address) = start(&path).await;
         let scheme = if kind == "websocket" { "ws" } else { "rs" };
@@ -372,9 +394,10 @@ async fn original_go_client_against_executable() {
 async fn role_permissions_are_enforced_by_executable() {
     let files = Files::new();
     let path = files.config("websocket", "json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("allow_register: true", "allow_register: false");
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "allow: [call, register, publish, subscribe]",
+        "allow: [call, publish, subscribe]",
+    );
     std::fs::write(&path, text).unwrap();
     let (mut child, address) = start(&path).await;
     let session = client(Box::new(JSONSerializerSpec))
@@ -400,7 +423,6 @@ async fn unix_listener_routes_and_removes_its_socket() {
     let socket = files.0.join("router.sock");
     let text = std::fs::read_to_string(&path)
         .unwrap()
-        .replace("listener: tcp", "listener: unix")
         .replace("127.0.0.1:0", socket.to_str().unwrap());
     std::fs::write(&path, text).unwrap();
     let (mut child, _) = start(&path).await;
@@ -447,7 +469,7 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
             std::fs::write(files.0.join("key.pem"), generated.key_pair.serialize_pem()).unwrap();
             let text = std::fs::read_to_string(&path).unwrap().replace(
                 "    serializers: [json]",
-                "    serializers: [json]\n    tls: {certificate: cert.pem, key: key.pem}",
+                "    serializers: [json]\n    cert: cert.pem\n    key: key.pem",
             );
             std::fs::write(&path, text).unwrap();
             let (mut child, address) = start(&path).await;
@@ -692,13 +714,10 @@ async fn quic_listener_routes_rpc_streams() {
         let files = Files::new();
         let path = files.config("quic", "json");
         let config = quic_test_identity(&files);
-        let text = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("listener: tcp", "listener: udp")
-            .replace(
-                "serializers: [json]",
-                "serializers: [cbor]\n    tls: {certificate: cert.pem, key: key.pem}",
-            );
+        let text = std::fs::read_to_string(&path).unwrap().replace(
+            "serializers: [json]",
+            "serializers: [cbor]\n    cert: cert.pem\n    key: key.pem",
+        );
         std::fs::write(&path, text).unwrap();
         let (child, address) = start(&path).await;
         let address = address.parse().unwrap();
@@ -755,14 +774,13 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         let quic_config = quic_test_identity(&files);
         let text = std::fs::read_to_string(&path)
             .unwrap()
-            .replace("listener: tcp", "listener: udp")
             .replace(
                 "serializers: [json]",
                 "serializers: [cbor]\n    path: /terminal\n    cert_hash_address: 127.0.0.1:0",
             )
             .replace(
-                "authenticators:",
-                "  - type: quic\n    listener: udp\n    address: 127.0.0.1:0\n    tls: {certificate: cert.pem, key: key.pem}\nauthenticators:",
+                "realms:",
+                "  quic:\n    address: 127.0.0.1:0\n    cert: cert.pem\n    key: key.pem\nrealms:",
             );
         std::fs::write(&path, text).unwrap();
         let (child, listeners) = start_listeners(&path).await;
@@ -869,34 +887,24 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
 
 fn management_config(files: &Files) -> PathBuf {
     let path = files.config("websocket", "json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("management: false", "management: true")
-        .replace(
-            "transports:",
-            r#"  - name: io.xconn.mgmt
-    roles:
-      - name: admin
-        permissions:
-          - uri: io.xconn.mgmt.
-            match: prefix
-            allow_call: true
-      - name: viewer
-        permissions:
-          - uri: io.xconn.mgmt.realm.list
-            match: exact
-            allow_call: true
-transports:"#,
-        );
-    std::fs::write(
-        &path,
-        format!(
-            "{text}  ticket:\n    - {{authid: admin, realm: io.xconn.mgmt, role: admin, ticket: admin-secret}}\n    - {{authid: viewer, realm: io.xconn.mgmt, role: viewer, ticket: viewer-secret}}\n"
-        ),
-    )
-    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}{MANAGEMENT}")).unwrap();
     path
 }
+
+const MANAGEMENT: &str = "management:
+  roles:
+    admin:
+      - uri: io.xconn.mgmt.
+        allow: [call]
+    viewer:
+      - uri: io.xconn.mgmt.realm.list
+        match: exact
+        allow: [call]
+  users:
+    - {authid: admin, role: admin, ticket: admin-secret}
+    - {authid: viewer, role: viewer, ticket: viewer-secret}
+";
 
 #[test]
 fn management_configuration_rejects_anonymous_and_reserved_roles() {
@@ -913,17 +921,19 @@ fn management_configuration_rejects_anonymous_and_reserved_roles() {
     assert!(validate().status.success());
     std::fs::write(
         &path,
-        text.replace("role: anonymous", "role: admin")
-            .replace("realm: realm\n", "realm: io.xconn.mgmt\n"),
+        text.replace(
+            "management:\n  roles:",
+            "management:\n  anonymous_role: admin\n  roles:",
+        ),
     )
     .unwrap();
     let rejected = validate();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("requires authenticated credentials"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `anonymous_role`"));
 
     std::fs::write(
         &path,
-        text.replace("name: admin", "name: trusted")
+        text.replace("    admin:\n", "    trusted:\n")
             .replace("role: admin", "role: trusted"),
     )
     .unwrap();
@@ -1024,25 +1034,17 @@ async fn executable_exposes_management_only_to_authorized_roles() {
 #[tokio::test]
 async fn management_procedures_are_absent_when_disabled() {
     use wampproto::authenticators::ticket::TicketAuthenticator;
-    use xconn::async_::management::{LIST_REALMS, REALM};
+    use xconn::async_::management::REALM;
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();
-        let path = management_config(&files);
-        let text = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("management: true", "management: false");
-        std::fs::write(&path, text).unwrap();
+        let path = files.config("websocket", "json");
         let (mut child, address) = start(&path).await;
         let admin = Client::new(
             Box::new(JSONSerializerSpec),
             Box::new(TicketAuthenticator::new("admin", "admin-secret", Default::default())),
-        )
-        .connect(&format!("ws://{address}"), REALM)
-        .await
-        .unwrap();
-        let reply = admin.call(LIST_REALMS).send().await.unwrap();
-        assert_eq!(reply.error.unwrap().uri, "wamp.error.no_such_procedure");
+        );
+        assert!(admin.connect(&format!("ws://{address}"), REALM).await.is_err());
         child.kill().await.unwrap();
     })
     .await
@@ -1081,18 +1083,14 @@ async fn management_provisions_and_removes_realms() {
         let spec: Value = serde_yaml_ng::from_str(
             r#"
 roles:
-  - name: member
-    permissions:
-      - uri: echo
-        match: exact
-        allow_call: true
-        allow_register: true
-authenticators:
-  ticket:
-    - authid: member
-      realm: test.created
-      role: member
-      ticket: member-secret
+  member:
+    - uri: echo
+      match: exact
+      allow: [call, register]
+users:
+  - authid: member
+    role: member
+    ticket: member-secret
 "#,
         )
         .unwrap();
@@ -1286,43 +1284,42 @@ async fn realm_source_applies_updates_received_during_inventory_loading() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();
         let path = management_config(&files);
-        let config = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("  - name: realm", "  - name: realm\n    disclose_caller: true")
-            .replace(
-                "  - name: io.xconn.mgmt",
-                r#"      - name: source
-        permissions:
-          - {uri: fixture.inventory., match: prefix, allow_call: true, allow_register: true}
-      - name: provider
-        permissions:
-          - {uri: fixture.inventory.list, match: exact, allow_register: true}
-          - {uri: fixture.inventory.add, match: exact, allow_call: true}
-          - {uri: fixture.inventory.remove, match: exact, allow_call: true}
-  - name: io.xconn.mgmt"#,
-            )
-            .replace(
-                "authenticators:",
-                r#"realm_source:
+        let config = format!(
+            r#"version: '1'
+listen:
+  websocket:
+    address: 127.0.0.1:0
+    serializers: [json]
+realms:
+  realm:
+    anonymous_role: anonymous
+    disclose_caller: true
+    roles:
+      anonymous:
+        - {{uri: '', allow: [call, register, publish, subscribe]}}
+      source:
+        - {{uri: fixture.inventory., allow: [call, register]}}
+      provider:
+        - {{uri: fixture.inventory.list, match: exact, allow: [register]}}
+        - {{uri: fixture.inventory.add, match: exact, allow: [call]}}
+        - {{uri: fixture.inventory.remove, match: exact, allow: [call]}}
+    users:
+      - {{authid: provider, role: provider, ticket: provider-secret}}
+realm_source:
   control_realm: realm
   role: source
   list: fixture.inventory.list
   add: fixture.inventory.add
   remove: fixture.inventory.remove
-authenticators:"#,
-            )
-            + "    - {authid: provider, realm: realm, role: provider, ticket: provider-secret}\n";
-        for (field, message) in [
-            ("allow_call", "must be allowed to call fixture.inventory.list"),
-            ("allow_register", "must be allowed to register fixture.inventory.add"),
+{MANAGEMENT}"#
+        );
+        for (allow, message) in [
+            ("[register]", "must be allowed to call fixture.inventory.list"),
+            ("[call]", "must be allowed to register fixture.inventory.add"),
         ] {
             let no_permission = config.replace(
-                "{uri: fixture.inventory., match: prefix, allow_call: true, allow_register: true}",
-                &format!(
-                    "{{uri: fixture.inventory., match: prefix, allow_call: {}, allow_register: {}}}",
-                    field != "allow_call",
-                    field != "allow_register"
-                ),
+                "{uri: fixture.inventory., allow: [call, register]}",
+                &format!("{{uri: fixture.inventory., allow: {allow}}}"),
             );
             std::fs::write(&path, no_permission).unwrap();
             let validation = std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
@@ -1465,19 +1462,18 @@ async fn rpc_authentication_preserves_static_bootstrap_and_applies_remote_roles(
         let config = r#"
 version: '1'
 realms:
-  - name: control
+  control:
     disclose_caller: true
     roles:
-      - name: provider
-        permissions:
-          - {uri: fixture., match: prefix, allow_register: true}
-          - {uri: fixture.remove, match: exact, allow_call: true}
-      - name: source
-        permissions:
-          - {uri: fixture., match: prefix, allow_call: true, allow_register: true}
-      - name: user:cra
-        permissions:
-          - {uri: fixture.echo, match: exact, allow_call: true}
+      provider:
+        - {uri: fixture., allow: [register]}
+        - {uri: fixture.remove, match: exact, allow: [call]}
+      source:
+        - {uri: fixture., allow: [call, register]}
+      user:cra:
+        - {uri: fixture.echo, match: exact, allow: [call]}
+    users:
+      - {authid: provider, role: provider, authorized_keys: ['PROVIDER_KEY']}
 realm_source:
   control_realm: control
   role: source
@@ -1490,22 +1486,18 @@ realm_source:
     wampcra: fixture.verify_password
     control_roles: [user:cra]
     realm_roles:
-      - name: user:member
-        permissions:
-          - {uri: fixture.echo, match: exact, allow_call: true}
+      user:member:
+        - {uri: fixture.echo, match: exact, allow: [call]}
     realm_machine_role:
       name: 'machine:{authid}'
       permissions:
-        - {uri: fixture.echo, match: exact, allow_register: true}
+        - {uri: fixture.echo, match: exact, allow: [register]}
     control_machine_role:
       name: 'machine:{authid}'
       permissions:
-        - {uri: 'fixture.machine.{authid}', match: exact, allow_call: true}
-transports:
-  - {type: websocket, listener: tcp, address: '127.0.0.1:0', serializers: [json]}
-authenticators:
-  cryptosign:
-    - {realm: control, role: provider, authid: provider, authorized_keys: ['PROVIDER_KEY']}
+        - {uri: 'fixture.machine.{authid}', match: exact, allow: [call]}
+listen:
+  websocket: {address: '127.0.0.1:0', serializers: [json]}
 "#;
         std::fs::write(&path, config.replace("PROVIDER_KEY", &provider_key)).unwrap();
 
