@@ -21,17 +21,6 @@ def connect(app, config, directory="."):
     return connect_app(app, config, directory=directory)
 
 
-try:
-    from wamp_msgs_capnp.serializer import CapnProtoSerializer
-except ImportError:
-
-    class CapnProtoSerializer:
-        def __init__(self, *args, **kwargs):
-            raise ImportError(
-                "Cap'n Proto serializer support is not installed. Install wampproto-messages-capnproto separately."
-            )
-
-
 __all__ = [
     "Endpoint",
     "Discovery",
@@ -52,7 +41,6 @@ __all__ = [
     "JSONSerializer",
     "MsgPackSerializer",
     "CBORSerializer",
-    "CapnProtoSerializer",
     "ApplicationError",
     "PayloadError",
     "Event",
