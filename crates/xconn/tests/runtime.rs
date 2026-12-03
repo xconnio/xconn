@@ -14,7 +14,6 @@ use xconn::{
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
-        types::SubscribeRequest,
     },
     *,
 };
@@ -437,21 +436,23 @@ async fn shared_subscription_handles_and_cancelled_futures() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let first_tx = tx.clone();
         let first = session
-            .subscribe_handle(SubscribeRequest::new("topic", move |_| {
+            .subscribe("topic", move |_| {
                 let tx = first_tx.clone();
                 async move {
                     let _ = tx.send(1);
                 }
-            }))
+            })
+            .send_handle()
             .await
             .unwrap();
         let second = session
-            .subscribe_handle(SubscribeRequest::new("topic", move |_| {
+            .subscribe("topic", move |_| {
                 let tx = tx.clone();
                 async move {
                     let _ = tx.send(2);
                 }
-            }))
+            })
+            .send_handle()
             .await
             .unwrap();
         assert_eq!(first.id, second.id);

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
+#[cfg(feature = "async")]
 use wampproto::messages::call::Call;
+#[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
 pub use wampproto::messages::types::Value;
 use wampproto::serializers::cbor::CBORSerializer;
@@ -177,15 +179,17 @@ impl _SerializerSpec for MsgPackSerializerSpec {
     }
 }
 
+#[cfg(feature = "async")]
 #[derive(Debug)]
-pub struct _OutgoingRequest {
+pub(crate) struct OutgoingRequest {
     uri: String,
     options: HashMap<String, Value>,
     args: Option<Vec<Value>>,
     kwargs: Option<HashMap<String, Value>>,
 }
 
-impl _OutgoingRequest {
+#[cfg(feature = "async")]
+impl OutgoingRequest {
     pub fn new<S: Into<String>>(uri: S) -> Self {
         Self {
             uri: uri.into(),
@@ -232,9 +236,12 @@ impl _OutgoingRequest {
     }
 }
 
-pub(crate) type CallRequest = _OutgoingRequest;
-pub type PublishRequest = _OutgoingRequest;
+#[cfg(feature = "async")]
+pub(crate) type CallRequest = OutgoingRequest;
+#[cfg(feature = "async")]
+pub(crate) type PublishRequest = OutgoingRequest;
 
+#[cfg(feature = "async")]
 impl CallRequest {
     pub(crate) fn to_call(&self, request_id: i64) -> Call {
         Call {
@@ -247,6 +254,7 @@ impl CallRequest {
     }
 }
 
+#[cfg(feature = "async")]
 impl PublishRequest {
     pub(crate) fn to_publish(&self, request_id: i64) -> Publish {
         Publish {

@@ -23,6 +23,13 @@ awaitable_request!(PublishBuilder, Option<crate::PublishResponse>);
 awaitable_request!(RegisterBuilder, crate::RegisterResponse);
 awaitable_request!(SubscribeBuilder, crate::SubscribeResponse);
 
+impl SubscribeBuilder<'_> {
+    /// Subscribe and return a handle that can unsubscribe this handler independently.
+    pub async fn send_handle(self) -> Result<super::session::Subscription, crate::Error> {
+        self.session.subscribe_handle(self.request).await
+    }
+}
+
 impl CallBuilder<'_> {
     /// Send a call, retrying `wamp.error.no_such_procedure` with capped backoff.
     /// The timeout covers all attempts and the wait for a reply.
