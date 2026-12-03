@@ -43,7 +43,7 @@ async def _setup(app: App, session: AsyncSession):
 
 async def _connect_async(app: App, config: ClientConfig, directory: str = "."):
     auth = select_authenticator(config)
-    client = AsyncClient(authenticator=auth, ws_config=config.websocket_config)
+    client = AsyncClient(authenticator=auth, config=config.websocket_config)
 
     async def wait_and_connect(previous_wait: float = INITIAL_WAIT):
         next_wait = min(random.uniform(INITIAL_WAIT, previous_wait * 3), MAX_WAIT)

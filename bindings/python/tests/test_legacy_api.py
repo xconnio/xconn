@@ -4,6 +4,7 @@ import threading
 import pytest
 from router_fixture import Router
 from xconn import AsyncClient, AsyncSession, Client, JSONSerializer, Session, auth, serializers
+from xconn.async_client import connect as connect_async
 from xconn.client import connect
 from xconn.exception import ApplicationError
 from xconn.types import (
@@ -14,7 +15,25 @@ from xconn.types import (
     RegisterOptions,
     Result,
     SubscribeOptions,
+    TransportConfig,
 )
+
+
+async def test_connection_helpers_use_client_defaults_and_config(monkeypatch):
+    def inspect_client(client, *_):
+        return client.serializer, client.config
+
+    async def inspect_async_client(client, *args):
+        return inspect_client(client, *args)
+
+    monkeypatch.setattr(Client, "connect", inspect_client)
+    monkeypatch.setattr(AsyncClient, "connect", inspect_async_client)
+    config = TransportConfig()
+    blocking = connect("uri", "realm", config=config)
+    asynchronous = await connect_async("uri", "realm", config=config)
+    for serializer, actual_config in (blocking, asynchronous):
+        assert isinstance(serializer, serializers.CBORSerializer)
+        assert actual_config is config
 
 
 def test_original_sync_api_and_lifecycle():

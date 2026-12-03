@@ -346,7 +346,7 @@ class Session:
 class Client:
     def __init__(self, authenticator=None, serializer=None, config=None):
         self.authenticator = authenticator
-        self.serializer = serializers.JSONSerializer() if serializer is None else serializer
+        self.serializer = serializers.CBORSerializer() if serializer is None else serializer
         self.config = TransportConfig() if config is None else config
 
     def connect(self, uri, realm, connect_callback=None, disconnect_callback=None):
@@ -407,5 +407,4 @@ def connect_anonymous(uri, realm):
 def connect(
     uri, realm, authenticator=None, serializer=None, config=None, connect_callback=None, disconnect_callback=None
 ):
-    serializer = serializers.CBORSerializer() if serializer is None else serializer
     return Client(authenticator, serializer, config).connect(uri, realm, connect_callback, disconnect_callback)
