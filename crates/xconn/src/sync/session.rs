@@ -1,6 +1,6 @@
 //! Blocking adapter over the single asynchronous session implementation.
 use super::types::{RegisterRequest, SubscribeRequest};
-use crate::async_::session::{CallStream as AsyncCallStream, Session as AsyncSession};
+use crate::async_::session::Session as AsyncSession;
 use crate::{
     CallRequest, Error, PublishRequest, PublishResponse, RegisterResponse, RpcResult, SessionDetails,
     SubscribeResponse, WampError,
@@ -111,10 +111,6 @@ impl Session {
         block_on(self.inner.execute_call(request))
     }
 
-    pub fn call_stream(&self, request: CallRequest) -> Result<CallStream, Error> {
-        block_on(self.inner.call_stream(request)).map(|inner| CallStream { inner })
-    }
-
     pub(crate) fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
         block_on(self.inner.execute_publish(request))
     }
@@ -189,30 +185,6 @@ impl Session {
 
     pub fn wait_disconnect(&self) {
         block_on(self.inner.wait_disconnect())
-    }
-}
-
-pub struct CallStream {
-    inner: AsyncCallStream,
-}
-
-impl CallStream {
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Result<Option<RpcResult>, Error> {
-        block_on(self.inner.next())
-    }
-
-    pub fn cancel(&self, mode: &str) -> Result<(), Error> {
-        block_on(self.inner.cancel(mode))
-    }
-
-    pub fn send_input(
-        &mut self,
-        args: Vec<crate::Value>,
-        kwargs: std::collections::HashMap<String, crate::Value>,
-        more: bool,
-    ) -> Result<(), Error> {
-        block_on(self.inner.send_input(args, kwargs, more))
     }
 }
 

@@ -4,8 +4,8 @@ use crate::{
     callbacks::{ForeignPeer, SharedPeer, authenticator, codec, get_callbacks},
     close, id,
     resources::{
-        CallInput, Cleanup, ForeignBase, ForeignCall, ForeignSession, InvocationGuard, Output, Resource, get_base,
-        get_call, get_resource, get_router, get_session,
+        Cleanup, ForeignBase, ForeignSession, InvocationGuard, Output, Resource, get_base, get_resource, get_router,
+        get_session,
     },
     values::{
         call_response, connection_timeout, dictionary, duration_field, handle_field, object_value, request,
@@ -16,7 +16,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, atomic::Ordering},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use xconn::{
     Result as RpcResult, WampError,
     async_::{client::Client, session::Session},
@@ -199,33 +199,6 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 }
             }
         }
-        "call_next" => {
-            let call = get_call(handle_field(&f, "handle")?)?;
-            let response = call
-                .output
-                .lock()
-                .await
-                .recv()
-                .await
-                .ok_or("call stream finished")?
-                .map_err(|e| e.to_string())?;
-            plain(call_response(response))
-        }
-        "call_input" => {
-            let call = get_call(handle_field(&f, "handle")?)?;
-            let (reply, receiver) = oneshot::channel();
-            call.input
-                .send(CallInput {
-                    args: request_args(&f)?,
-                    kwargs: request_kwargs(&f)?,
-                    more: f.get("more") == Some(&Value::Bool(true)),
-                    reply,
-                })
-                .await
-                .map_err(|_| "call input finished")?;
-            receiver.await.map_err(|_| "call input cancelled")??;
-            plain(Value::Null)
-        }
         "invocation_progress" => {
             let session = get_session(handle_field(&f, "handle")?)?;
             let context = session
@@ -315,65 +288,14 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                         },
                         timeout: duration_field(&f, "timeout", None)?,
                     };
-                    let call = xconn::async_::call::Call::open(&s.session, request(&f)?, options)
+                    let call = request(&s.session, &f)?
+                        .stream_with(options)
                         .await
                         .map_err(|error| error.to_string())?;
                     Ok(Output::resource(Resource::Stream(call), HashMap::new()))
                 }
-                "call_open" => {
-                    let mut stream = s.session.call_stream(request(&f)?).await.map_err(|e| e.to_string())?;
-                    let (input, mut commands) = mpsc::channel::<CallInput>(16);
-                    let (output, receiver) = mpsc::channel(16);
-                    let task = tokio::spawn(async move {
-                        loop {
-                            tokio::select! {
-                                command = commands.recv() => {
-                                    let Some(command) = command else {
-                                        break;
-                                    };
-                                    let result = stream
-                                        .send_input(command.args, command.kwargs, command.more)
-                                        .await
-                                        .map_err(|e| e.to_string());
-                                    let _ = command.reply.send(result);
-                                }
-                                response = stream.next() => {
-                                    match response {
-                                        Ok(Some(response)) => {
-                                            let finished = response.details.get("progress") != Some(&Value::Bool(true));
-
-                                            if output.send(Ok(response)).await.is_err() || finished {
-                                                break;
-                                            }
-                                        }
-                                        Ok(None) => break,
-                                        Err(error) => {
-                                            let _ = output.send(Err(error)).await;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    Ok(Output::resource(
-                        Resource::Call(Arc::new(ForeignCall {
-                            input,
-                            output: tokio::sync::Mutex::new(receiver),
-                            task: task.abort_handle(),
-                        })),
-                        HashMap::new(),
-                    ))
-                }
                 "call" => {
-                    let mut request = s.session.call(&string_field(&f, "uri")?).options(request_options(&f)?);
-                    if f.get("args").is_some_and(|value| !matches!(value, Value::Null)) {
-                        request = request.args(request_args(&f)?);
-                    }
-                    if f.get("kwargs").is_some_and(|value| !matches!(value, Value::Null)) {
-                        request = request.kwargs(request_kwargs(&f)?);
-                    }
-                    let response = request.send().await.map_err(|e| e.to_string())?;
+                    let response = request(&s.session, &f)?.send().await.map_err(|e| e.to_string())?;
                     plain(call_response(response))
                 }
                 "publish" => {

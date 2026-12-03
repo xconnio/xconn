@@ -37,7 +37,7 @@ fn blocking_api_uses_shared_runtime() {
 }
 
 #[test]
-fn blocking_progressive_callbacks() {
+fn blocking_progressive_results() {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let auth = || {
@@ -53,10 +53,10 @@ fn blocking_progressive_callbacks() {
         RpcResult::arg(2)
     })
     .unwrap();
-    let mut call = b.call_stream(CallRequest::new("progress")).unwrap();
-    assert_eq!(call.next().unwrap().unwrap().args.unwrap(), vec![Value::Int(1)]);
-    assert_eq!(call.next().unwrap().unwrap().args.unwrap(), vec![Value::Int(2)]);
-    assert!(call.next().unwrap().is_none());
+    let call = b.call("progress").stream().unwrap();
+    assert_eq!(call.receive().unwrap().unwrap().args.unwrap(), vec![Value::Int(1)]);
+    assert_eq!(call.receive().unwrap().unwrap().args.unwrap(), vec![Value::Int(2)]);
+    assert!(call.receive().unwrap().is_none());
     a.leave().unwrap();
     b.leave().unwrap();
     router.close();

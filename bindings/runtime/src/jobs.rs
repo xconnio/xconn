@@ -57,7 +57,6 @@ pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u6
                 | "listen"
                 | "register"
                 | "subscribe"
-                | "call_open"
                 | "stream_open"
                 | "callbacks_new"
                 | "connect_base"

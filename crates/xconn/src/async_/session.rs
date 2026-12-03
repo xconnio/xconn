@@ -213,7 +213,7 @@ impl Drop for PendingGuard {
 
 /// An RPC with progressive results and optional progressive input. Dropping an
 /// unfinished call requests killnowait cancellation and removes local correlation.
-pub struct CallStream {
+pub(super) struct CallStream {
     pub request_id: i64,
     procedure: String,
     receiver: mpsc::Receiver<Box<dyn Message>>,
@@ -226,7 +226,7 @@ pub struct CallStream {
 }
 
 impl CallStream {
-    pub async fn next(&mut self) -> Result<Option<RpcResult>, Error> {
+    pub(super) async fn next(&mut self) -> Result<Option<RpcResult>, Error> {
         if self.finished {
             return Ok(None);
         }
@@ -266,20 +266,7 @@ impl CallStream {
         }))
     }
 
-    pub async fn cancel(&self, mode: &str) -> Result<(), Error> {
-        if !matches!(mode, "skip" | "kill" | "killnowait") {
-            return Err(Error::new("invalid cancellation mode"));
-        }
-
-        self.session
-            .send(&Cancel {
-                request_id: self.request_id,
-                options: HashMap::from([("mode".into(), Value::Str(mode.into()))]),
-            })
-            .await
-    }
-
-    pub async fn send_input(
+    pub(super) async fn send_input(
         &mut self,
         args: Vec<Value>,
         kwargs: HashMap<String, Value>,
@@ -770,11 +757,7 @@ impl Session {
         }
     }
 
-    pub async fn call_stream(&self, request: CallRequest) -> Result<CallStream, Error> {
-        self.start_call(&request).await
-    }
-
-    async fn start_call(&self, request: &CallRequest) -> Result<CallStream, Error> {
+    pub(super) async fn start_call(&self, request: &CallRequest) -> Result<CallStream, Error> {
         if !self.connected() {
             return Err(Error::new("session not established"));
         }
@@ -1180,5 +1163,38 @@ impl Drop for SubscriptionOutput {
                 let _ = session.unsubscribe_token(response.subscription_id, Some(token)).await;
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{_SerializerSpec as _, JSONSerializerSpec, async_::peer::MemoryPeer};
+
+    #[tokio::test]
+    async fn pending_call_reply_queue_reports_overflow() {
+        let (peer, _remote) = MemoryPeer::pair(2);
+        let session = Session::new(
+            SessionDetails::new(1, "realm".into(), String::new(), String::new()),
+            peer,
+            JSONSerializerSpec.serializer(),
+        );
+        let mut call = session.start_call(&CallRequest::new("burst")).await.unwrap();
+        let capacity = call.receiver.max_capacity();
+
+        for _ in 0..=capacity {
+            let result = Result_ {
+                request_id: call.request_id,
+                details: HashMap::from([("progress".into(), Value::Bool(true))]),
+                args: None,
+                kwargs: None,
+            };
+            assert!(Session::receive(Box::new(result), &session.state, &session.serializer, &session.peer).await);
+        }
+
+        for _ in 0..capacity {
+            assert!(call.next().await.unwrap().unwrap().is_progress());
+        }
+        assert_eq!(call.next().await.unwrap_err().message, "call result queue overflow");
     }
 }

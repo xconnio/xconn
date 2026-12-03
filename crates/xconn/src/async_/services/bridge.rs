@@ -5,7 +5,7 @@ use crate::async_::{
     types::SubscribeRequest,
 };
 use crate::wampproto::messages::schema::WireValue;
-use crate::{CallRequest, Error, RpcResult, StreamOptions, Value, WampError};
+use crate::{Error, RpcResult, StreamOptions, Value, WampError};
 use std::{
     collections::HashMap,
     future::Future,
@@ -321,7 +321,7 @@ impl Forwarder {
         } else {
             procedure
         };
-        let mut request = CallRequest::new(procedure);
+        let mut request = target.call(&procedure);
         let mut args = context.payload_args().clone();
         let _input_relays = match self
             .forward_streams(context, &target, &mut args, StreamDirection::Input)
@@ -341,7 +341,7 @@ impl Forwarder {
             progressive_results: context.invocation.details.get("receive_progress") == Some(&Value::Bool(true)),
             ..Default::default()
         };
-        let call = match Call::open(&target, request, options).await {
+        let call = match request.stream_with(options).await {
             Ok(call) => call,
             Err(error) => return failure(error),
         };

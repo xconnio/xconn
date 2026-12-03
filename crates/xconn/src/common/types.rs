@@ -232,7 +232,7 @@ impl _OutgoingRequest {
     }
 }
 
-pub type CallRequest = _OutgoingRequest;
+pub(crate) type CallRequest = _OutgoingRequest;
 pub type PublishRequest = _OutgoingRequest;
 
 impl CallRequest {

@@ -275,7 +275,7 @@ async fn cancellation_and_dropping_consumers_cancel_remote_work() {
 }
 
 #[tokio::test]
-async fn underlying_reply_queue_reports_overflow_explicitly() {
+async fn undrained_stream_reports_overflow_explicitly() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (router, callee, caller) = sessions().await;
         let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
@@ -292,12 +292,12 @@ async fn underlying_reply_queue_reports_overflow_explicitly() {
             })
             .await
             .unwrap();
-        let mut call = caller.call_stream(xconn::CallRequest::new("burst")).await.unwrap();
+        let call = caller.call("burst").stream().await.unwrap();
         seen.recv().await.unwrap();
         // Synchronize with the session reader after the burst, without draining the call.
         assert!(caller.call("missing").send().await.unwrap().error.is_some());
         loop {
-            match call.next().await {
+            match call.receive().await {
                 Ok(Some(result)) => assert!(result.is_progress()),
                 Err(error) => {
                     assert!(error.message.contains("overflow"));
@@ -422,11 +422,11 @@ async fn concurrent_call_ids_follow_wire_order() {
             }),
             JSONSerializerSpec.serializer(),
         );
-        let first = session.call_stream(xconn::CallRequest::new("first"));
+        let first = session.call("first").stream();
         tokio::pin!(first);
         assert!(futures_util::poll!(&mut first).is_pending());
         entered.notified().await;
-        let second = session.call_stream(xconn::CallRequest::new("second"));
+        let second = session.call("second").stream();
         tokio::pin!(second);
         assert!(futures_util::poll!(&mut second).is_pending());
         assert!(observed.try_recv().is_err());

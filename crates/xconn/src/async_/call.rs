@@ -49,8 +49,7 @@ pub struct Call {
 }
 
 impl Call {
-    #[doc(hidden)]
-    pub async fn open(
+    pub(crate) async fn open(
         session: &Session,
         request: CallRequest,
         options: StreamOptions,
@@ -67,10 +66,10 @@ impl Call {
             .filter(|value| !value.is_zero())
             .map(|value| tokio::time::Instant::now() + value);
         let stream = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, session.call_stream(request))
+            Some(deadline) => tokio::time::timeout_at(deadline, session.start_call(&request))
                 .await
                 .map_err(|_| Error::new("call timed out"))??,
-            None => session.call_stream(request).await?,
+            None => session.start_call(&request).await?,
         };
         let (input, commands) = mpsc::channel(16);
         let (output, receiver) = mpsc::channel(options.buffer_size);
@@ -174,8 +173,8 @@ impl Call {
             return;
         }
 
-        self.inner.cancelled.store(true, Ordering::Release);
         *self.inner.error.lock().unwrap() = Some(Error::new("call cancelled"));
+        self.inner.cancelled.store(true, Ordering::Release);
         self.inner.task.abort();
     }
 
@@ -273,5 +272,37 @@ struct ResultsGuard(Call);
 impl Drop for ResultsGuard {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{_SerializerSpec as _, JSONSerializerSpec, SessionDetails, async_::peer::MemoryPeer};
+
+    #[tokio::test]
+    async fn cancellation_is_visible_only_after_the_error_is_stored() {
+        let (peer, _remote) = MemoryPeer::pair(1);
+        let session = Session::new(
+            SessionDetails::new(1, "realm".into(), String::new(), String::new()),
+            peer,
+            JSONSerializerSpec.serializer(),
+        );
+        let call = session.call("wait").stream().await.unwrap();
+
+        let cancelled_before_error = std::thread::scope(|scope| {
+            let error = call.inner.error.lock().unwrap();
+            scope.spawn(|| call.cancel());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while !call.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let cancelled = call.inner.cancelled.load(Ordering::Acquire);
+            drop(error);
+            cancelled
+        });
+        assert!(!cancelled_before_error);
+        assert_eq!(call.receive().await.unwrap_err().message, "call cancelled");
+        assert!(call.receive().await.unwrap().is_none());
     }
 }
