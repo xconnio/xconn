@@ -8,7 +8,6 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
 };
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
@@ -34,9 +33,7 @@ pub struct KeyPair {
 
 pub fn generate_key_pair() -> Result<KeyPair, Error> {
     let mut private = Zeroizing::new([0; KEY_SIZE]);
-    OsRng
-        .try_fill_bytes(private.as_mut())
-        .map_err(|error| Error(format!("key generation failed: {error}")))?;
+    getrandom::fill(private.as_mut()).map_err(|error| Error(format!("key generation failed: {error}")))?;
     let public = PublicKey::from(&StaticSecret::from(*private));
     Ok(KeyPair {
         public: public.to_bytes(),
@@ -72,12 +69,10 @@ pub fn derive_key(secret: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; KEY_SIZE]
 pub fn encrypt(plaintext: &[u8], key: &[u8], additional_data: &[u8]) -> Result<Vec<u8>, Error> {
     let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|_| Error("invalid encryption key length".into()))?;
     let mut nonce = [0; NONCE_SIZE];
-    OsRng
-        .try_fill_bytes(&mut nonce)
-        .map_err(|error| Error(format!("nonce generation failed: {error}")))?;
+    getrandom::fill(&mut nonce).map_err(|error| Error(format!("nonce generation failed: {error}")))?;
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: additional_data,
@@ -95,11 +90,14 @@ pub fn decrypt(packet: &[u8], key: &[u8], additional_data: &[u8]) -> Result<Vec<
         return Err(Error(format!("payload too short: {} bytes", packet.len())));
     }
     let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|_| Error("invalid encryption key length".into()))?;
+    let (nonce, ciphertext) = packet
+        .split_first_chunk::<NONCE_SIZE>()
+        .expect("the length check above covers the nonce");
     cipher
         .decrypt(
-            Nonce::from_slice(&packet[..NONCE_SIZE]),
+            &Nonce::from(*nonce),
             Payload {
-                msg: &packet[NONCE_SIZE..],
+                msg: ciphertext,
                 aad: additional_data,
             },
         )

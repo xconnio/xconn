@@ -5,9 +5,8 @@ use crate::messages::authenticate::Authenticate;
 use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
 use base64::{Engine as _, engine::general_purpose};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use std::collections::HashMap;
 
@@ -137,9 +136,7 @@ pub fn verify_wampcra_signature(signature: &str, challenge: &str, key: &[u8]) ->
 
 pub fn generate_wampcra_nonce() -> Result<String, Error> {
     let mut bytes = [0u8; 16];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|e| Error::new(format!("failed to generate nonce: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate nonce: {e}")))?;
     Ok(hex::encode(bytes))
 }
 

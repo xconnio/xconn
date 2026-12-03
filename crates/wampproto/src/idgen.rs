@@ -1,5 +1,4 @@
 use crate::messages::types::Error;
-use rand_core::{OsRng, RngCore};
 use std::sync::Mutex;
 
 pub const ID_MIN: i64 = 1;
@@ -7,9 +6,7 @@ pub const ID_MAX: i64 = 1 << 53;
 
 pub fn generate_session_id() -> Result<i64, Error> {
     let mut bytes = [0u8; 8];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .map_err(|e| Error::new(format!("failed to generate session ID: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate session ID: {e}")))?;
     // The domain has exactly 2^53 elements, so masking gives an unbiased sample.
     Ok((u64::from_le_bytes(bytes) & (ID_MAX as u64 - 1)) as i64 + 1)
 }
