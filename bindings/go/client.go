@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/xconnio/xconn/bindings/go/auth"
@@ -39,7 +38,7 @@ type Client struct {
 func (c *Client) fields() map[string]any {
 	serializer := c.Serializer
 	if serializer == "" {
-		serializer = codecJSON
+		serializer = codecCBOR
 	}
 
 	if c.SerializerSpec != nil {
@@ -62,7 +61,6 @@ func (c *Client) Connect(ctx context.Context, uri, realm string) (*Session, erro
 }
 
 func (c *Client) connect(ctx context.Context, method string, fields map[string]any) (*Session, error) {
-	uri := stringField(fields, "uri")
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -74,9 +72,6 @@ func (c *Client) connect(ctx context.Context, method string, fields map[string]a
 	}
 
 	f := c.fields()
-	if method == "connect" && c.Serializer == "" && c.SerializerSpec == nil && !strings.HasPrefix(uri, "ws") {
-		f["serializer"] = codecCBOR
-	}
 
 	callbacks, usesCustomCodec, err := c.configureCallbacks(ctx, f)
 	if err != nil {
