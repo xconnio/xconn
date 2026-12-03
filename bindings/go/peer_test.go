@@ -184,6 +184,49 @@ func TestPeerStopsWhenTheHubDisconnects(t *testing.T) {
 	require.Error(t, peer.Call("app.any").Send().Err)
 }
 
+func TestPeerOutlivesTheHubOnItsDirectConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	hubRouter, _ := peerRouter(t)
+	signaling, err := api.ConnectInMemory(hubRouter, "peer-test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = signaling.Close() })
+	edge, backend := peerRouter(t)
+	require.NoError(t, backend.Register("app.path", func(context.Context, *api.Invocation) *api.Result {
+		return api.NewResult("direct")
+	}).SendContext(ctx).Err)
+	peer := peerClient(t, hubRouter, &api.Client{Direct: &api.DirectConfig{
+		ICEServers: []api.WebRTCICEServer{}, RetryInterval: 10 * time.Millisecond, ConnectTimeout: time.Second,
+	}})
+	endpoint, err := signaling.Expose(ctx, edge, &api.ExposeConfig{ICEServers: []api.WebRTCICEServer{}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = endpoint.Close() })
+	require.Eventually(t, func() bool { return peer.Path() == api.PathDirect }, 5*time.Second, time.Millisecond)
+
+	// The hub goes away, as when it restarts: both the client's and the edge's sessions on it end.
+	hubRouter.Close()
+	select {
+	case <-signaling.Done():
+	case <-ctx.Done():
+		t.Fatal("the edge's hub session did not end")
+	}
+	require.Never(t, func() bool { return !peer.Connected() }, 300*time.Millisecond, 10*time.Millisecond,
+		"the direct connection keeps the session open")
+	require.Equal(t, api.PathDirect, peer.Path())
+	result := peer.Call("app.path").SendContext(ctx)
+	require.NoError(t, result.Err, "the edge keeps serving the direct peer it accepted")
+	require.Equal(t, "direct", result.ArgStringOr(0, ""))
+
+	require.NoError(t, endpoint.Close())
+	select {
+	case <-peer.Done():
+	case <-ctx.Done():
+		t.Fatal("the session did not end with its direct connection")
+	}
+	require.Equal(t, api.PathClosed, peer.Path())
+	require.Error(t, peer.Call("app.path").SendContext(ctx).Err)
+}
+
 func TestPeerPreservesPlainWAMPAndRejectsUnsupportedStreamFallback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

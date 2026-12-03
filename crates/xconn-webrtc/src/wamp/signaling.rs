@@ -82,6 +82,7 @@ pub struct Provider {
     registration: i64,
     subscription: i64,
     connections: Arc<std::sync::Mutex<std::collections::HashMap<String, Connection>>>,
+    ended: Arc<tokio::sync::watch::Sender<()>>,
     tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     closed: tokio::sync::watch::Sender<bool>,
     ice_servers: Arc<std::sync::RwLock<Vec<crate::webrtc::peer_connection::RTCIceServer>>>,
@@ -132,6 +133,8 @@ impl Provider {
         };
         let (raw_tx, raw) = tokio::sync::mpsc::channel(64);
         let stored = connections.clone();
+        let ended = Arc::new(tokio::sync::watch::channel(()).0);
+        let ending = ended.clone();
         let tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
         let workers = tasks.clone();
         let publisher = signaling.clone();
@@ -149,6 +152,7 @@ impl Provider {
                     let config = settings.clone();
                     let publisher = publisher.clone();
                     let workers = workers.clone();
+                    let ending = ending.clone();
                     let ice_servers = servers.read().unwrap().clone();
                     async move {
                         let offer = match context.invocation.args.first() {
@@ -191,6 +195,7 @@ impl Provider {
                                 }
 
                                 peers.lock().unwrap().remove(&id);
+                                ending.send_replace(());
                             }));
                             let trickle = connection.clone();
                             let id = request_id.clone();
@@ -225,6 +230,7 @@ impl Provider {
             registration: registration.registration_id,
             subscription: sub.subscription_id,
             connections,
+            ended,
             tasks,
             closed: tokio::sync::watch::channel(false).0,
             ice_servers,
@@ -234,6 +240,12 @@ impl Provider {
     /// Configure ICE servers for future connections without disturbing existing peers.
     pub fn update_ice_servers(&self, servers: Vec<crate::webrtc::peer_connection::RTCIceServer>) {
         *self.ice_servers.write().unwrap() = servers;
+    }
+
+    /// Waits until no peer connection is left.
+    pub async fn wait_idle(&self) {
+        let mut ended = self.ended.subscribe();
+        let _ = ended.wait_for(|_| self.connections.lock().unwrap().is_empty()).await;
     }
 
     pub async fn accept_raw(&self) -> Option<RawChannel> {

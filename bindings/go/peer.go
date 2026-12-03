@@ -223,7 +223,6 @@ func (s *Session) Expose(ctx context.Context, router *Router, config *ExposeConf
 	go func() {
 		select {
 		case <-ctx.Done():
-		case <-s.Done():
 		case <-endpoint.done:
 		}
 		_ = endpoint.CloseContext(context.WithoutCancel(ctx))

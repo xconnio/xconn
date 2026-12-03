@@ -166,6 +166,8 @@ pub(super) struct ForeignSession {
     pub(super) invocations: Mutex<HashMap<u64, oneshot::Sender<RpcResult>>>,
     pub(super) invocation_contexts: Mutex<HashMap<u64, xconn::async_::session::InvocationContext>>,
     pub(super) subscriptions: Mutex<HashMap<u64, Arc<Subscription>>>,
+    // A managed session's direct peer: the session ends once this has closed too.
+    pub(super) direct: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
 impl ForeignSession {
@@ -179,6 +181,15 @@ impl ForeignSession {
             invocations: Mutex::new(HashMap::new()),
             invocation_contexts: Mutex::new(HashMap::new()),
             subscriptions: Mutex::new(HashMap::new()),
+            direct: Mutex::new(None),
+        }
+    }
+
+    pub(super) async fn ended(&self) {
+        self.session.wait_disconnect().await;
+        let direct = self.direct.lock().unwrap().clone();
+        if let Some(mut closed) = direct {
+            let _ = closed.wait_for(|closed| *closed).await;
         }
     }
 }

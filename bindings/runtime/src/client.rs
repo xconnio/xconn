@@ -506,7 +506,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     let mut rx = s.receiver.lock().await;
                     tokio::select! {
                         event = rx.recv() => plain(event.unwrap_or(Value::Null)),
-                        _ = s.session.wait_disconnect() => plain(Value::Null),
+                        _ = s.ended() => plain(Value::Null),
                     }
                 }
                 "leave" => {

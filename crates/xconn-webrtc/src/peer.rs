@@ -155,11 +155,17 @@ impl Endpoint {
         let (finished, done) = watch::channel(false);
         // This worker owns cleanup, so canceling close() cannot interrupt it.
         tokio::spawn(async move {
+            // Peers outlive the signaling session: once it ends, serve them until they end.
+            let mut signaled = true;
             loop {
                 let raw = tokio::select! {
                     biased;
                     _ = stopping.wait_for(|stop| *stop) => break,
-                    _ = signaling.wait_disconnect() => break,
+                    _ = signaling.wait_disconnect(), if signaled => {
+                        signaled = false;
+                        continue;
+                    }
+                    _ = provider.wait_idle(), if !signaled => break,
                     raw = provider.accept_raw() => raw,
                 };
                 let Some(raw) = raw else {
