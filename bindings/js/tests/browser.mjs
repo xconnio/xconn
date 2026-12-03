@@ -247,20 +247,21 @@ export async function exercise(api, variant, uri) {
                 })
                 .send();
             const updates = [];
-            const result = await caller.call(`${procedure}.progress`).onProgress(async (value) => {
-                await caller.call("echo").args("progress callback").send();
-                updates.push(value.args[0]);
-            });
-            check(result.args[0] === "done" && updates.join() === "1,2", "progressive results lost or reordered");
-            const sentinel = new Error("progress callback failed");
-            await rejects(
-                () =>
-                    caller.call(`${procedure}.progress`).onProgress(() => {
-                        throw sentinel;
-                    }),
-                (error) => error === sentinel,
-                "progress callback error",
-            );
+            const progress = await caller.call(`${procedure}.progress`).stream();
+            let finalResult;
+            try {
+                for await (const value of progress) {
+                    if (value.progress) {
+                        await caller.call("echo").arg("during progress").send();
+                        updates.push(value.args[0]);
+                    } else {
+                        finalResult = value;
+                    }
+                }
+            } finally {
+                await progress.close();
+            }
+            check(finalResult?.args[0] === "done" && updates.join() === "1,2", "progressive results lost or reordered");
             await progressRegistration.unregister();
             const entered = deferred();
             const cancelled = deferred();

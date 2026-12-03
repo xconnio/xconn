@@ -20,7 +20,6 @@ export class Discovery {
         const request = this.session.call(`${this.prefix}.${action}`).args(...args);
         if (control.timeout !== undefined) request.timeout(control.timeout);
         if (control.signal !== undefined) request.signal(control.signal);
-        if (control.onProgress !== undefined) request.onProgress(control.onProgress);
         const result = await request;
         return result.arg(0);
     }

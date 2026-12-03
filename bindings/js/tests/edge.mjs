@@ -129,20 +129,6 @@ export async function exerciseEdges(api, uri) {
     {
         const base = new MemoryBase();
         const session = new Session(base, { closeTimeout: 10 });
-        base.responder = (wire) => {
-            if (wire[0] === 48) {
-                base.push([50, wire[1], { progress: true }, [1]]);
-                base.push([50, wire[1], {}, [2]]);
-            }
-        };
-        await rejects(
-            () =>
-                session.call("echo").onProgress(() => {
-                    throw undefined;
-                }),
-            (error) => error === undefined,
-            "undefined progress rejection",
-        );
         await session.close();
         const observed = deferred();
         const sentinel = new Error("late disconnect listener");

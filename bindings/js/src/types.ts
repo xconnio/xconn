@@ -170,5 +170,4 @@ export type EventHandler = (event: Event) => void | Promise<void>;
 export interface CallControl {
     signal?: AbortSignal;
     timeout?: number;
-    onProgress?: (result: Result) => void | Promise<void>;
 }

@@ -117,11 +117,6 @@ export class CallRequest extends OutgoingRequest<Result> {
         super();
     }
 
-    onProgress(receiver: NonNullable<CallControl["onProgress"]>): this {
-        this.control.onProgress = receiver;
-        return this;
-    }
-
     timeout(milliseconds: number): this {
         this.control.timeout = milliseconds;
         return this;
@@ -133,10 +128,6 @@ export class CallRequest extends OutgoingRequest<Result> {
     }
 
     async stream(options: StreamOptions = {}): Promise<Call> {
-        if (this.control.onProgress) {
-            throw new Error("streaming calls use receive() instead of callbacks");
-        }
-
         const capacity = options.bufferSize ?? 32;
 
         if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536) {

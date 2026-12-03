@@ -83,8 +83,7 @@ Register handlers may use `await invocation.sendProgress(args, kwargs)` when the
 caller requests progressive results. `invocation.signal` observes cancellation.
 Use `.stream({ progressiveInput: true })` to send additional chunks with
 `call.write(args, kwargs)` and close input with `call.end(args, kwargs)`. Receive
-results concurrently for long producers. For callback-based progress, use
-`await session.call(procedure).onProgress(handler)`.
+results concurrently for long producers.
 
 Connect timeout defaults to 20 seconds and covers WASM initialization, socket
 connection and authentication. Close timeout defaults to 10 seconds. Calls have
