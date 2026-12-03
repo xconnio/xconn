@@ -2,13 +2,12 @@ use super::{Result, certificate_check::CertificateCheck};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use rustls::{CertificateError, ClientConfig, RootCertStore, client::WebPkiServerVerifier, pki_types::ServerName};
-use std::{
-    io::{BufReader, ErrorKind},
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
+use rustls::{
+    CertificateError, ClientConfig, RootCertStore,
+    client::WebPkiServerVerifier,
+    pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
+use std::{io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 use url::{Position, Url};
 use xconn::{
     SerializerSpec,
@@ -160,8 +159,7 @@ impl Trust {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         if let Some(path) = &self.ca_cert {
-            let mut file = BufReader::new(std::fs::File::open(path)?);
-            let mut certificates = rustls_pemfile::certs(&mut file).peekable();
+            let mut certificates = CertificateDer::pem_file_iter(path)?.peekable();
             if certificates.peek().is_none() {
                 return Err(format!("No PEM certificates found in {}", path.display()).into());
             }

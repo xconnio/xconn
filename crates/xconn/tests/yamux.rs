@@ -48,7 +48,7 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
             .with_no_client_auth()
             .with_single_cert(
                 vec![certificate.clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der()).into(),
+                rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()).into(),
             )
             .unwrap();
         let mut roots = rustls::RootCertStore::empty();

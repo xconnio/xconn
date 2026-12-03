@@ -336,7 +336,7 @@ impl Listener {
     pub async fn bind(router: Router, addr: SocketAddr) -> Result<Self, Error> {
         let generated =
             rcgen::generate_simple_self_signed(vec!["localhost".into()]).map_err(|e| Error::new(e.to_string()))?;
-        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
         Self::with_certificate(router, addr, vec![generated.cert.der().clone()], key.into(), None).await
     }
 
