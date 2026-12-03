@@ -908,6 +908,102 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
     .unwrap();
 }
 
+#[tokio::test]
+async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use xconn::async_::webtransport::{Connection, client_config_with_certificate_hashes};
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let files = Files::new();
+        let quic_config = quic_test_identity(&files);
+        // QUIC and WebTransport share a port when both name it; port 0 never shares.
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let path = files.0.join("config.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "version: '1'\nloglevel: info\nlisten:
+  quic:
+    address: 127.0.0.1:{port}
+    cert: cert.pem
+    key: key.pem
+  webtransport:
+    address: 127.0.0.1:{port}
+    cert_hash_address: 127.0.0.1:0
+{REALM}"
+            ),
+        )
+        .unwrap();
+        let (mut child, listeners) = start_listeners(&path).await;
+        let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds, ["QUIC", "WebTransport", "cert-hash"]);
+        assert_eq!(listeners[0].1, format!("quic://127.0.0.1:{port}"));
+        assert_eq!(listeners[1].1, format!("https://127.0.0.1:{port}/xconn"));
+
+        let hash_url = url::Url::parse(&listeners[2].1).unwrap();
+        let mut stream = tokio::net::TcpStream::connect((hash_url.host_str().unwrap(), hash_url.port().unwrap()))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"GET /wt-cert-hash HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        let encoded = body
+            .strip_prefix(r#"{"hash":""#)
+            .unwrap()
+            .strip_suffix(r#""}"#)
+            .unwrap();
+        let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
+
+        let native = xconn::async_::quic::Connection::connect(
+            format!("127.0.0.1:{port}").parse().unwrap(),
+            "localhost",
+            quic_config,
+        )
+        .await
+        .unwrap();
+        let callee = native
+            .open_session(
+                "realm",
+                Box::new(JSONSerializerSpec),
+                Box::new(AnonymousAuthenticator::default()),
+            )
+            .await
+            .unwrap();
+        callee
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
+            .await
+            .unwrap();
+        let browser = Connection::connect(&listeners[1].1, client_config_with_certificate_hashes([hash]))
+            .await
+            .unwrap();
+        let caller = browser
+            .open_session(
+                "realm",
+                Box::new(JSONSerializerSpec),
+                Box::new(AnonymousAuthenticator::default()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            caller.call("echo").arg(5).send().await.unwrap().args.unwrap(),
+            vec![Value::Int(5)]
+        );
+        child.kill().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 fn management_config(files: &Files) -> PathBuf {
     let path = files.config("websocket", "json");
     let text = std::fs::read_to_string(&path).unwrap();

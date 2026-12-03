@@ -373,12 +373,15 @@ impl Config {
         }
         let mut transports = universal(transports)?;
         // TCP and UDP ports are separate; port 0 asks for a new port per listener.
+        // One QUIC and one WebTransport listener can share a UDP port.
         let mut bound = HashSet::new();
         for transport in &transports {
             let udp = transport.listener == "udp";
-            if !transport.address.ends_with(":0") && !bound.insert((udp, transport.address.as_str())) {
+            let kind = if udp { transport.kind.as_str() } else { "" };
+            if !transport.address.ends_with(":0") && !bound.insert((udp, kind, transport.address.as_str())) {
                 return Err(format!(
-                    "{} is listed twice in listen; only websocket and rawsocket can share an address",
+                    "{} is listed twice in listen; only websocket and rawsocket, or quic and webtransport, \
+                     can share an address",
                     transport.address
                 )
                 .into());
@@ -594,6 +597,22 @@ impl Config {
         }
 
         Ok(())
+    }
+
+    /// For each QUIC transport sharing its UDP port with WebTransport, the WebTransport one.
+    pub fn shared_udp_ports(&self) -> HashMap<usize, usize> {
+        let shared = |kind: &'static str| {
+            self.transports.iter().enumerate().filter(move |(_, transport)| {
+                transport.kind == kind && transport.listener == "udp" && !transport.address.ends_with(":0")
+            })
+        };
+        shared("quic")
+            .filter_map(|(quic, transport)| {
+                shared("webtransport")
+                    .find(|(_, other)| other.address == transport.address)
+                    .map(|(webtransport, _)| (quic, webtransport))
+            })
+            .collect()
     }
 
     pub fn log_level(&self) -> tracing::Level {
@@ -1157,6 +1176,36 @@ realms: {realm1: {anonymous_role: guest, roles: {guest: [{uri: '', allow: [call]
             tls("webtransport", "0.0.0.0:8084"),
             Some("/etc/xconn/own.pem".to_owned())
         );
+    }
+
+    #[test]
+    fn quic_and_webtransport_can_share_a_udp_address() {
+        let config = |listen: &str| {
+            parse(&format!(
+                "version: '1'
+tls: {{cert: global.pem, key: global-key.pem}}
+listen: {listen}
+realms: {{realm1: {{anonymous_role: guest, roles: {{guest: [{{uri: '', allow: [call]}}]}}}}}}
+"
+            ))
+        };
+        let shared = config("{quic: 0.0.0.0:8082, webtransport: 0.0.0.0:8082, websocket: 0.0.0.0:8082}").unwrap();
+        let kinds: Vec<_> = shared
+            .transports
+            .iter()
+            .map(|transport| transport.kind.as_str())
+            .collect();
+        assert_eq!(kinds, ["quic", "webtransport", "websocket"]);
+        assert_eq!(shared.shared_udp_ports(), HashMap::from([(0, 1)]));
+
+        let apart = config("{quic: 0.0.0.0:8082, webtransport: 0.0.0.0:8084}").unwrap();
+        assert!(apart.shared_udp_ports().is_empty());
+        // Port 0 asks for a new port per listener, so those never share one.
+        let fresh = config("{quic: 127.0.0.1:0, webtransport: 127.0.0.1:0}").unwrap();
+        assert!(fresh.shared_udp_ports().is_empty());
+
+        let error = config("{webtransport: [0.0.0.0:8084, 0.0.0.0:8084]}").err().unwrap();
+        assert!(error.to_string().contains("is listed twice"), "{error}");
     }
 
     #[test]
