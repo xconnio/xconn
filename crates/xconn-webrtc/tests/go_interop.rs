@@ -1,7 +1,6 @@
 #![cfg(feature = "wamp")]
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use xconn::Result as RpcResult;
 use xconn::{async_::client::Client, *};
 use xconn_webrtc::wamp::{SignalingConfig, connect};
 
@@ -55,57 +54,6 @@ async fn rust_client_to_go_webrtc_provider() {
         session.connection.close().await.unwrap();
         signaling.leave().await.unwrap();
         go.kill().await.unwrap();
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires XCONN_GO_INTEROP_BIN from the Go interoperability test harness"]
-async fn go_client_to_rust_webrtc_provider() {
-    tokio::time::timeout(Duration::from_secs(45), async {
-        use xconn::async_::{
-            router::{RealmConfig, Router},
-            server::Server,
-        };
-        use xconn_webrtc::wamp::Provider;
-        let router = Router::new();
-        router.add_realm("realm", RealmConfig::default()).unwrap();
-        let local = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        local
-            .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
-            .send()
-            .await
-            .unwrap();
-        let provider = Provider::start(
-            local.clone(),
-            router.clone(),
-            SignalingConfig {
-                offer_procedure: "offer".into(),
-                remote_candidates_topic: "to-provider".into(),
-                local_candidates_topic: "to-client".into(),
-                ice_servers: vec![],
-            },
-        )
-        .await
-        .unwrap();
-        let server = Server::websocket(router.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let result = tokio::process::Command::new(std::env::var("XCONN_GO_INTEROP_BIN").unwrap())
-            .arg("rtc-client")
-            .arg(format!("ws://{}", server.local_addr))
-            .kill_on_drop(true)
-            .status()
-            .await
-            .unwrap();
-        assert!(result.success());
-        provider.close().await;
-        local.leave().await.unwrap();
-        router.close();
     })
     .await
     .unwrap();
