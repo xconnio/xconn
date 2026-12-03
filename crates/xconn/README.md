@@ -70,7 +70,7 @@ See the workspace guide at `docs/streaming.md` for ownership and buffering rules
 | `xconn register example.echo` | `xconn call example.echo 42 --kwarg ready=true` |
 | `xconn subscribe example.events` | `xconn publish example.events hello` |
 
-The client defaults to `ws://localhost:8080/ws`, realm `realm1`, and JSON.
+The client defaults to `ws://localhost:8080`, realm `realm1`, and JSON.
 Change these with `--url`, `--realm`, and `--serializer`. Run a command with
 `--help` to see all its options.
 
