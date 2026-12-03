@@ -240,6 +240,8 @@ pub struct Transport {
     pub tls: Option<Tls>,
     pub path: Option<String>,
     pub cert_hash_address: Option<std::net::SocketAddr>,
+    /// A WebSocket or RawSocket listener that also serves yamux on its port.
+    pub yamux: bool,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -371,7 +373,7 @@ impl Config {
         if transports.is_empty() {
             return Err("listen requires at least one transport".into());
         }
-        let mut transports = universal(transports)?;
+        let mut transports = yamux_on_shared_port(universal(transports)?)?;
         // TCP and UDP ports are separate; port 0 asks for a new port per listener.
         // One QUIC and one WebTransport listener can share a UDP port.
         let mut bound = HashSet::new();
@@ -379,12 +381,7 @@ impl Config {
             let udp = transport.listener == "udp";
             let kind = if udp { transport.kind.as_str() } else { "" };
             if !transport.address.ends_with(":0") && !bound.insert((udp, kind, transport.address.as_str())) {
-                return Err(format!(
-                    "{} is listed twice in listen; only websocket and rawsocket, or quic and webtransport, \
-                     can share an address",
-                    transport.address
-                )
-                .into());
+                return Err(listed_twice(&transport.address).into());
             }
         }
 
@@ -734,6 +731,7 @@ impl Transport {
             tls,
             path: file.path,
             cert_hash_address: file.cert_hash_address,
+            yamux: false,
         })
     }
 }
@@ -765,6 +763,69 @@ fn universal(transports: Vec<Transport>) -> Result<Vec<Transport>> {
         other.kind = "universal".into();
     }
     Ok(merged)
+}
+
+fn listed_twice(address: &str) -> String {
+    format!(
+        "{address} is listed twice in listen; only websocket, rawsocket and yamux, or quic and webtransport, \
+         can share an address"
+    )
+}
+
+/// Serves yamux from the WebSocket or RawSocket listener on the same address.
+/// Shared yamux entries are removed before validation, so they are checked here.
+fn yamux_on_shared_port(mut transports: Vec<Transport>) -> Result<Vec<Transport>> {
+    // Yamux without serializers allows them all, as WebSocket and RawSocket do by default.
+    let codecs = |transport: &Transport| {
+        let mut codecs = transport
+            .serializers
+            .clone()
+            .unwrap_or_else(|| SERIALIZERS.iter().map(|name| (*name).into()).collect());
+        codecs.sort();
+        codecs
+    };
+    let mut shared = Vec::new();
+    for (index, transport) in transports.iter().enumerate() {
+        // Port 0 asks for a new port per listener, so those never share one.
+        if transport.kind != "yamux" || transport.address.ends_with(":0") {
+            continue;
+        }
+        if transport.path.is_some() || transport.cert_hash_address.is_some() {
+            return Err("path and cert_hash_address are only supported for WebTransport".into());
+        }
+        let Some(other) = transports.iter().position(|other| {
+            matches!(other.kind.as_str(), "websocket" | "rawsocket" | "universal")
+                && other.listener == transport.listener
+                && other.address == transport.address
+        }) else {
+            continue;
+        };
+        if shared.iter().any(|&(_, listener)| listener == other) {
+            return Err(listed_twice(&transport.address).into());
+        }
+        if transports[other].tls != transport.tls || codecs(&transports[other]) != codecs(transport) {
+            let kind = match transports[other].kind.as_str() {
+                "universal" => "websocket and rawsocket",
+                kind => kind,
+            };
+            return Err(format!(
+                "yamux and {kind} on {} share the port, so they need the same TLS and serializers",
+                transport.address
+            )
+            .into());
+        }
+        shared.push((index, other));
+    }
+    for &(_, other) in &shared {
+        transports[other].yamux = true;
+    }
+    let mut index = 0;
+    transports.retain(|_| {
+        let keep = !shared.iter().any(|&(yamux, _)| yamux == index);
+        index += 1;
+        keep
+    });
+    Ok(transports)
 }
 
 impl Realm {
@@ -1118,7 +1179,7 @@ mod tests {
             sample.replace("  websocket: 127.0.0.1:8080", "  nonsense: 127.0.0.1:8080"),
             sample.replace("    cert: tls-cert.pem\n    key: tls-key.pem\n", ""),
             sample.replace("  yamux: 127.0.0.1:8081", "  yamux: xconn.sock"),
-            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: 127.0.0.1:8080"),
+            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: [127.0.0.1:8081, 127.0.0.1:8081]"),
             sample.replace(
                 "  rawsocket: 127.0.0.1:8080",
                 "  rawsocket: [127.0.0.1:8080, 127.0.0.1:8080]",
@@ -1205,6 +1266,64 @@ realms: {{realm1: {{anonymous_role: guest, roles: {{guest: [{{uri: '', allow: [c
         assert!(fresh.shared_udp_ports().is_empty());
 
         let error = config("{webtransport: [0.0.0.0:8084, 0.0.0.0:8084]}").err().unwrap();
+        assert!(error.to_string().contains("is listed twice"), "{error}");
+    }
+
+    #[test]
+    fn yamux_shares_the_websocket_and_rawsocket_port() {
+        let config = |listen: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {listen}
+realms: {{realm1: {{anonymous_role: guest, roles: {{guest: [{{uri: '', allow: [call]}}]}}}}}}
+"
+            ))
+        };
+        let listeners = |config: &Config| {
+            config
+                .transports
+                .iter()
+                .map(|transport| (transport.kind.clone(), transport.address.clone(), transport.yamux))
+                .collect::<Vec<_>>()
+        };
+        let shared =
+            config("{yamux: [0.0.0.0:8083, 0.0.0.0:8080], websocket: 0.0.0.0:8080, rawsocket: 0.0.0.0:8080}").unwrap();
+        assert_eq!(
+            listeners(&shared),
+            [
+                ("yamux".into(), "0.0.0.0:8083".into(), false),
+                ("universal".into(), "0.0.0.0:8080".into(), true),
+            ]
+        );
+        let alone = config("{rawsocket: 0.0.0.0:8080, yamux: 0.0.0.0:8080}").unwrap();
+        assert_eq!(listeners(&alone), [("rawsocket".into(), "0.0.0.0:8080".into(), true)]);
+        // Port 0 asks for a new port per listener, so those never share one.
+        let fresh = config("{websocket: 127.0.0.1:0, yamux: 127.0.0.1:0}").unwrap();
+        assert_eq!(fresh.transports.len(), 2);
+
+        let error = config("{websocket: {address: 0.0.0.0:8080, serializers: [json]}, yamux: 0.0.0.0:8080}")
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("need the same TLS and serializers"),
+            "{error}"
+        );
+        let error = config(
+            "{websocket: 0.0.0.0:8080, rawsocket: 0.0.0.0:8080, yamux: {address: 0.0.0.0:8080, serializers: [json]}}",
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error.to_string().starts_with("yamux and websocket and rawsocket on"),
+            "{error}"
+        );
+        let error = config("{websocket: 0.0.0.0:8080, yamux: {address: 0.0.0.0:8080, path: /yamux}}")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("only supported for WebTransport"), "{error}");
+        let error = config("{websocket: 0.0.0.0:8080, yamux: [0.0.0.0:8080, 0.0.0.0:8080]}")
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("is listed twice"), "{error}");
     }
 

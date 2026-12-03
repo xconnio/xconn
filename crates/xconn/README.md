@@ -163,9 +163,10 @@ realms:
 ```
 
 - `listen:` takes `websocket`, `rawsocket`, `yamux`, `quic` and `webtransport`.
-  A value is an address, a listener with options, or a list of those. WebSocket
-  and RawSocket on the same address share one port, and so do QUIC and
-  WebTransport; each keeps its own certificate and serializers.
+  A value is an address, a listener with options, or a list of those. WebSocket,
+  RawSocket and yamux on the same address share one port, as long as they have
+  the same TLS and serializers. QUIC and WebTransport on the same address also
+  share one port, and each keeps its own certificate and serializers.
 - With a top-level `tls:`, every TCP and UDP listener uses TLS, except a
   WebTransport listener with `cert_hash_address`, which generates its own
   certificate. Unix sockets never use TLS. A listener can have its own
