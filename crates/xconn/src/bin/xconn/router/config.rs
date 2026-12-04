@@ -1184,7 +1184,8 @@ mod tests {
 
     #[test]
     fn invalid_configuration_fails_before_listening() {
-        let sample = include_str!("config.yaml");
+        // Windows checkouts may have CRLF line endings, which the replacements below would miss.
+        let sample = &include_str!("config.yaml").replace("\r\n", "\n");
         let cases = [
             sample.replace("version: '1'", "version: '2'"),
             sample.replace("loglevel: info", "loglevel: nonsense"),
