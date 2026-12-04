@@ -59,6 +59,7 @@ pub struct Status {
 
 /// Borrows the hub session and owns only its direct connections and retry worker.
 /// Subscriptions and registrations belong on the original hub session.
+/// A direct connection outlives the hub session; the peer closes once neither is left.
 pub struct Peer<C: DirectConnection> {
     hub: Session,
     direct: Arc<Mutex<Option<Arc<C>>>>,
@@ -115,13 +116,15 @@ impl<C: DirectConnection> Peer<C> {
                         tokio::select! {
                             biased;
                             _ = stopping.wait_for(|stop| *stop) => {},
-                            _ = upstream.wait_disconnect() => {},
                             _ = connection.session().wait_disconnect() => {},
                         }
                         active.lock().unwrap().take();
                         connection.close().await;
                         delay = policy.initial;
                     }
+                }
+                if !upstream.connected() {
+                    break;
                 }
                 tokio::select! {
                     biased;
@@ -192,10 +195,15 @@ impl<C: DirectConnection> Peer<C> {
     }
 
     pub fn ensure_open(&self) -> Result<(), Error> {
-        if *self.stop.borrow() || *self.done.borrow() || !self.hub.connected() {
+        let hub_or_direct = self.hub.connected() || self.direct.lock().unwrap().is_some();
+        if *self.stop.borrow() || *self.done.borrow() || !hub_or_direct {
             return Err(Error::new("peer is closed"));
         }
         Ok(())
+    }
+
+    pub fn closed(&self) -> watch::Receiver<bool> {
+        self.done.clone()
     }
 
     pub async fn wait_closed(&self) {
@@ -325,6 +333,56 @@ mod tests {
         assert!(hub.connected());
         assert_eq!(closed.load(Ordering::SeqCst), 2);
         hub.close().await.unwrap();
+        hub_backend.close().await.unwrap();
+        direct_backend.close().await.unwrap();
+        hub_router.close();
+        direct_router.close();
+    }
+
+    #[tokio::test]
+    async fn direct_outlives_the_hub_and_the_peer_closes_after_it() {
+        let hub_router = Router::new();
+        let hub_backend = routed(&hub_router, "hub").await;
+        let direct_router = Router::new();
+        let direct_backend = routed(&direct_router, "direct").await;
+        let hub = joined(&hub_router).await;
+        let direct = joined(&direct_router).await;
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (session, counter) = (direct.clone(), closed.clone());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let peer = Peer::start(
+            hub.clone(),
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let (session, closed) = (session.clone(), counter.clone());
+                Box::pin(async move { Ok(Direct { session, closed }) })
+            }),
+            RetryPolicy {
+                initial: Duration::from_millis(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        until(|| peer.direct().is_some()).await;
+
+        hub.close().await.unwrap();
+        assert!(peer.ensure_open().is_ok(), "the direct connection keeps the peer open");
+        assert_eq!(peer.status().path, ConnectionPath::Direct);
+        assert_eq!(
+            peer.session().unwrap().call("app.path").send().await.unwrap().args,
+            Some(vec!["direct".into()])
+        );
+        assert_eq!(closed.load(Ordering::SeqCst), 0, "the direct connection is kept");
+
+        direct.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer.wait_closed())
+            .await
+            .unwrap();
+        assert!(peer.session().is_err());
+        assert_eq!(peer.status().path, ConnectionPath::Closed);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "no hub to negotiate another");
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
         hub_backend.close().await.unwrap();
         direct_backend.close().await.unwrap();
         hub_router.close();

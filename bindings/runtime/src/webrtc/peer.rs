@@ -45,6 +45,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             let hub = get_session(hub_handle)?;
             let manager = xconn::async_::services::peer::Peer::start(hub.session.clone(), connect, policy)
                 .map_err(|error| error.to_string())?;
+            *hub.direct.lock().unwrap() = Some(manager.closed());
             Ok(Output::resource(
                 BridgeResource::WebRTC(Resource::Peer(Arc::new(ManagedPeer { manager, hub_handle }))),
                 HashMap::new(),
