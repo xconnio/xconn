@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "wampproto"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "xconn"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-crypto"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.3",
@@ -3433,14 +3433,14 @@ dependencies = [
 
 [[package]]
 name = "xconn-ffi"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "xconn-binding-runtime",
 ]
 
 [[package]]
 name = "xconn-framing"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytes",
 ]
