@@ -152,7 +152,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             let mut config = quinn::ClientConfig::new(Arc::new(
                 quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?,
             ));
-            let mut transport = quinn::TransportConfig::default();
+            let mut transport = xconn::quic::transport_config();
             transport.keep_alive_interval(Some(std::time::Duration::from_secs(15)));
             config.transport_config(Arc::new(transport));
             let addresses = tokio::net::lookup_host(string_field(&f, "address")?)

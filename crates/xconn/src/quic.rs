@@ -1,5 +1,6 @@
 //! WAMP and authenticated raw streams over QUIC (ALPN wamp.2.quic).
 pub use super::multiplex::AuthenticatedStream;
+pub use super::udp::transport_config;
 use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
 use crate::{Error, SerializerSpec};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
@@ -179,9 +180,10 @@ impl Listener {
             .with_single_cert(vec![generated.cert.der().clone()], key.into())
             .map_err(|e| Error::new(e.to_string()))?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
-        let config = quinn::ServerConfig::with_crypto(Arc::new(
+        let mut config = quinn::ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
         ));
+        config.transport_config(Arc::new(transport_config()));
         Self::with_config(router, addr, config, certificate).await
     }
 
@@ -221,9 +223,10 @@ impl Listener {
             )
             .map_err(|e| Error::new(e.to_string()))?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
-        let config = quinn::ServerConfig::with_crypto(Arc::new(
+        let mut config = quinn::ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
         ));
+        config.transport_config(Arc::new(transport_config()));
         Self::bind_with_config(router, addr, config, certificate, serializers).await
     }
 
@@ -380,8 +383,10 @@ impl Listener {
             .with_root_certificates(roots)
             .with_no_client_auth();
         tls.alpn_protocols = vec![ALPN.to_vec()];
-        Ok(quinn::ClientConfig::new(Arc::new(
+        let mut config = quinn::ClientConfig::new(Arc::new(
             quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
-        )))
+        ));
+        config.transport_config(Arc::new(transport_config()));
+        Ok(config)
     }
 }
