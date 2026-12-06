@@ -1,0 +1,45 @@
+[package]
+name = "xconn-cli"
+version = "0.8.1"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "XConn command-line tools: router executable and client commands"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "xconn"
+path = "src/main.rs"
+# Same name as the xconn library: keep `cargo doc` from overwriting its docs.
+doc = false
+
+[dependencies]
+xconn = { version = "0.8.1", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams"] }
+wampproto = { version = "0.8.1", path = "../wampproto" }
+
+async-trait = "0.1.88"
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
+futures-util = "0.3.31"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+sha2 = "0.11"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+url = "2.5.4"

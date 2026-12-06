@@ -1,4 +1,3 @@
-#![cfg(feature = "router")]
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},

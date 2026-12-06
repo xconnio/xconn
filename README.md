@@ -63,7 +63,7 @@ Browser clients use WASM for the protocol engine and browser APIs for networking
 See the [transport support matrix](bindings/README.md#transport-support) for details.
 
 Follow the language guides above for installation and examples, or run the
-[Rust router](crates/xconn/README.md#router-executable).
+[Rust router](crates/xconn-cli/README.md#router-executable).
 
 ## Architecture
 

@@ -26,18 +26,13 @@ parts:
     plugin: rust
     source: .
     rust-path:
-      - crates/xconn
-    rust-features:
-      - router
-    rust-cargo-parameters:
-      - --bin
-      - xconn
+      - crates/xconn-cli
     build-packages:
       - build-essential
       - git
     override-build: |
       set -eu
-      version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/xconn/Cargo.toml)
+      version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/xconn-cli/Cargo.toml)
 
       if ! revision=$(git -C "$CRAFT_PROJECT_DIR" -c safe.directory="$CRAFT_PROJECT_DIR" \
         rev-parse --verify HEAD); then

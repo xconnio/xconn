@@ -20,6 +20,7 @@ def prepare_release(version, root=ROOT):
     # Compute all edits first, so a malformed manifest leaves the tree unchanged.
     edits = {}
     own_manifests = [root / f"crates/{crate}/Cargo.toml" for crate in CRATES]
+    own_manifests.append(root / "crates/xconn-cli/Cargo.toml")
     own_manifests.append(root / "bindings/ffi/Cargo.toml")
     manifests = [
         root / "Cargo.toml",
@@ -46,7 +47,7 @@ def prepare_release(version, root=ROOT):
 
     path = root / "Cargo.lock"
     source = path.read_text(encoding="utf-8")
-    for crate in (*CRATES, "xconn-ffi"):
+    for crate in (*CRATES, "xconn-cli", "xconn-ffi"):
         source, count = re.subn(
             rf'(\[\[package\]\]\nname = "{crate}"\nversion = ")[^"]+("\n)',
             rf"\g<1>{version}\2",
