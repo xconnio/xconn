@@ -80,7 +80,7 @@ pub struct Connection {
 impl Connection {
     pub async fn connect(addr: SocketAddr, name: &str, config: quinn::ClientConfig) -> Result<Self, Error> {
         let bind = if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-        let mut endpoint = quinn::Endpoint::client(bind.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?;
+        let mut endpoint = super::udp::endpoint(bind.parse().unwrap(), None).map_err(|e| Error::new(e.to_string()))?;
         endpoint.set_default_client_config(config);
         let connection = endpoint
             .connect(addr, name)
@@ -243,7 +243,7 @@ impl Listener {
         certificate: Vec<u8>,
         serializers: Vec<SerializerID>,
     ) -> Result<Self, Error> {
-        let endpoint = quinn::Endpoint::server(config, addr).map_err(|e| Error::new(e.to_string()))?;
+        let endpoint = super::udp::endpoint(addr, Some(config)).map_err(|e| Error::new(e.to_string()))?;
         Self::with_source(router, endpoint, Source::Endpoint, certificate, serializers)
     }
 
