@@ -11,6 +11,7 @@ readme = "README.md"
 [features]
 services = ["async", "dep:tracing"]
 rpc-streams = ["async"]
+stun = ["async"]
 yamux = ["async", "dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
 default = ["async"]

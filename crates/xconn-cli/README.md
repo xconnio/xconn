@@ -48,6 +48,29 @@ span multiple lines. Status messages and errors go to stderr.
 means the client sent the request. A failure can occur after a request succeeds
 or after key files are written.
 
+## Network check
+
+`xconn doctor` asks STUN servers for this host's public address and reports
+whether direct UDP connections can work. It uses Google's and Cloudflare's
+servers unless given others with `--stun [stun:]<host>[:port]` (port 3478 by default),
+once or twice:
+
+```text
+$ xconn doctor
+STUN server     74.125.250.129:3478
+UDP             ok (36 ms)
+Local address   192.168.1.10:50000
+Public address  198.51.100.7:40001
+Second server   162.159.207.0:3478 (saw 198.51.100.7:40001)
+NAT             endpoint-independent ("cone": the same public port for every destination)
+
+Direct connections: likely. UDP hole punching should work.
+```
+
+The NAT type needs a second answer, from a second server or from the first
+server's alternate port, which most public servers don't have. Exits 1 when UDP
+is blocked or the NAT is symmetric, and 2 when the check can't run. `--json` for scripts.
+
 ## Router executable
 
 From the repository root, run `make build` to build `target/debug/xconn`.

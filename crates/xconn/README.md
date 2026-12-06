@@ -54,6 +54,7 @@ invocations, and RPC results share the `Payload` parsing helpers.
 | `sync` | Blocking client and router adapters (opt-in, enables `async`) |
 | `quic` | QUIC connections and multiplexed byte streams |
 | `webtransport` | WebTransport connections and multiplexed byte streams |
+| `stun` | STUN client that detects the NAT type (`xconn::stun`) |
 
 `stream()` starts an owned progressive RPC call. Progressive input and results
 are configured independently with `StreamOptions`. These RPCs are distinct

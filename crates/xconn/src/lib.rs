@@ -67,6 +67,9 @@ pub mod yamux;
 #[cfg(feature = "rpc-streams")]
 mod rpc_streams;
 
+#[cfg(feature = "stun")]
+pub mod stun;
+
 #[cfg(feature = "async")]
 pub use client::Client;
 #[cfg(feature = "async")]

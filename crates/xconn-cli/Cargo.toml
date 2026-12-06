@@ -16,12 +16,12 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-xconn = { version = "0.8.1", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams"] }
+xconn = { version = "0.8.1", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams", "stun"] }
 wampproto = { version = "0.8.1", path = "../wampproto" }
 
 async-trait = "0.1.88"
 base64 = "0.23"
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
 clap_complete = "4.6"
 futures-util = "0.3.31"
 http-body-util = "0.1"

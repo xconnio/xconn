@@ -1,4 +1,5 @@
 mod client;
+mod doctor;
 mod keygen;
 mod router;
 
@@ -73,11 +74,28 @@ enum Command {
         /// Topic URI.
         topic: String,
     },
+    /// Check whether this network allows direct UDP connections.
+    ///
+    /// Ask two STUN servers for this host's public address and NAT type.
+    /// Exit with 1 when UDP is blocked or the NAT is symmetric, and 2 when the check can't run.
+    Doctor {
+        /// STUN server, given once or twice
+        ///
+        /// A host, host:port, IP address or stun: URL; the port defaults to 3478.
+        /// The NAT type needs two servers unless the first has an alternate port.
+        #[arg(long = "stun", value_name = "HOST", default_values = doctor::DEFAULT_SERVERS)]
+        stun: Vec<String>,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate an Ed25519 key pair for cryptosign authentication.
     ///
     /// Print both keys by default. Use --output-file to write the keys to separate files.
     Keygen {
-        /// Write the private key to NAME and the public key to NAME.pub. Omit NAME to use "key".
+        /// Write the keys to NAME and NAME.pub
+        ///
+        /// NAME gets the private key and NAME.pub the public key. Omit NAME to use "key".
         #[arg(short = 'O', long, value_name = "NAME", num_args = 0..=1, default_missing_value = "key")]
         output_file: Option<String>,
     },
@@ -144,6 +162,17 @@ fn main() {
             sessions,
             topic,
         } => client::run(connection, Operation::Subscribe(&topic), Some(sessions)),
+        Command::Doctor { stun, json } => {
+            match doctor::run(&stun, json) {
+                Ok(true) => {}
+                Ok(false) => std::process::exit(1),
+                Err(error) => {
+                    let _ = writeln!(io::stderr().lock(), "xconn doctor: {error}");
+                    std::process::exit(2);
+                }
+            }
+            return;
+        }
         Command::Keygen { output_file } => keygen::run(output_file),
         Command::Router { config, command } => {
             if let Err(error) = router::run(command, config) {
