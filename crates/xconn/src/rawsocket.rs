@@ -8,8 +8,21 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, Wr
 use tokio::sync::{Mutex, watch};
 use wampproto::transports::rawsocket::{self as rs, SerializerID};
 
-pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {
+    /// Returns the concrete stream, so a relay can use a transport-specific fast path.
+    /// On a `BoxStream`, call [`concrete`] instead: the box is a `Stream` too and
+    /// would return itself.
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+pub fn concrete(stream: &mut BoxStream) -> &mut dyn std::any::Any {
+    (**stream).as_any_mut()
+}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
 pub type BoxStream = Box<dyn Stream>;
 
 pub struct RawSocketPeer {

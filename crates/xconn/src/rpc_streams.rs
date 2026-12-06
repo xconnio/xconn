@@ -299,15 +299,280 @@ impl Registry {
 
 // EOF half-closes the opposite writer while the remaining reply drains.
 pub(crate) async fn forward(mut source: BoxStream, mut destination: BoxStream) -> Result<(u64, u64), Error> {
+    #[cfg(any(feature = "quic", feature = "webtransport"))]
+    if let (Some(source), Some(destination)) = (quinn_halves(&mut source), quinn_halves(&mut destination)) {
+        let QuinnHalves {
+            send: source_send,
+            recv: source_recv,
+            buffered: source_buffered,
+        } = source;
+        let QuinnHalves {
+            send: destination_send,
+            recv: destination_recv,
+            buffered: destination_buffered,
+        } = destination;
+        return tokio::try_join!(
+            relay_chunks(source_buffered, source_recv, destination_send),
+            relay_chunks(destination_buffered, destination_recv, source_send)
+        )
+        .map_err(|error| Error::new(error.to_string()));
+    }
     tokio::io::copy_bidirectional(&mut source, &mut destination)
         .await
         .map_err(|error| Error::new(error.to_string()))
+}
+
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+struct QuinnHalves<'a> {
+    send: &'a mut quinn::SendStream,
+    recv: &'a mut quinn::RecvStream,
+    /// Bytes the router's BufReader already read from `recv`. They are relayed first.
+    buffered: Vec<u8>,
+}
+
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+fn quinn_halves(stream: &mut BoxStream) -> Option<QuinnHalves<'_>> {
+    use tokio::io::BufReader;
+    let stream = crate::rawsocket::concrete(stream);
+    if stream.is::<BufReader<BoxStream>>() {
+        let reader = stream.downcast_mut::<BufReader<BoxStream>>()?;
+        // Copy instead of consuming: if the other stream isn't QUIC, the copy path
+        // still reads these bytes through the reader.
+        let buffered = reader.buffer().to_vec();
+        let mut halves = quinn_halves(reader.get_mut())?;
+        halves.buffered.splice(0..0, buffered);
+        return Some(halves);
+    }
+    #[cfg(feature = "quic")]
+    if stream.is::<crate::quic::Stream>() {
+        let stream = stream.downcast_mut::<crate::quic::Stream>()?;
+        return Some(QuinnHalves {
+            send: &mut stream.send,
+            recv: &mut stream.recv,
+            buffered: Vec::new(),
+        });
+    }
+    #[cfg(feature = "webtransport")]
+    if let Some(stream) = stream.downcast_mut::<crate::webtransport::Stream>() {
+        let (send, recv) = stream.quinn_halves();
+        return Some(QuinnHalves {
+            send,
+            recv,
+            buffered: Vec::new(),
+        });
+    }
+    None
+}
+
+/// One direction of a relay. If it is dropped before finishing, on error or on
+/// cancellation, it resets its send stream and stops its receive stream. Otherwise
+/// quinn would finish the dropped stream cleanly, and the receiver would treat a
+/// truncated stream as complete.
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+struct Direction<'a> {
+    recv: &'a mut quinn::RecvStream,
+    send: &'a mut quinn::SendStream,
+    code: quinn::VarInt,
+    finished: bool,
+}
+
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+impl Drop for Direction<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.send.reset(self.code);
+            let _ = self.recv.stop(self.code);
+        }
+    }
+}
+
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+async fn relay_chunks(
+    buffered: Vec<u8>,
+    recv: &mut quinn::RecvStream,
+    send: &mut quinn::SendStream,
+) -> std::io::Result<u64> {
+    let mut direction = Direction {
+        recv,
+        send,
+        code: quinn::VarInt::from_u32(0),
+        finished: false,
+    };
+    let mut total = buffered.len() as u64;
+    let mut pending = (!buffered.is_empty()).then(|| buffered.into());
+    loop {
+        let bytes = match pending.take() {
+            Some(bytes) => bytes,
+            None => match direction.recv.read_chunk(usize::MAX, true).await {
+                Ok(Some(chunk)) => {
+                    total += chunk.bytes.len() as u64;
+                    chunk.bytes
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    if let quinn::ReadError::Reset(code) = error {
+                        direction.code = code;
+                    }
+                    return Err(error.into());
+                }
+            },
+        };
+        if let Err(error) = direction.send.write_chunk(bytes).await {
+            if let quinn::WriteError::Stopped(code) = error {
+                direction.code = code;
+            }
+            return Err(error.into());
+        }
+    }
+    direction.send.finish()?;
+    direction.finished = true;
+    Ok(total)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::duplex;
+
+    #[cfg(feature = "quic")]
+    async fn quic_pair() -> (quinn::Connection, quinn::Connection) {
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
+        let tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![generated.cert.der().clone()], key.into())
+            .unwrap();
+        let server = quinn::Endpoint::server(
+            quinn::ServerConfig::with_crypto(std::sync::Arc::new(
+                quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+            )),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(generated.cert.der().clone()).unwrap();
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(std::sync::Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+        )));
+        let connecting = client.connect(server.local_addr().unwrap(), "localhost").unwrap();
+        let (client, server) = tokio::join!(connecting, async { server.accept().await.unwrap().await });
+        (client.unwrap(), server.unwrap())
+    }
+
+    /// Accepts a stream the way the router does: through a BufReader that already
+    /// holds the stream's first bytes.
+    #[cfg(feature = "quic")]
+    async fn accept(connection: &quinn::Connection) -> BoxStream {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (send, recv) = connection.accept_bi().await.unwrap();
+        let mut reader = BufReader::new(Box::new(crate::quic::Stream { send, recv }) as BoxStream);
+        reader.fill_buf().await.unwrap();
+        Box::new(reader)
+    }
+
+    #[cfg(feature = "quic")]
+    #[tokio::test]
+    async fn a_reset_reaches_the_other_end_as_a_reset() {
+        let (caller, caller_hub) = quic_pair().await;
+        let (callee, callee_hub) = quic_pair().await;
+        let (mut caller_send, _caller_recv) = caller.open_bi().await.unwrap();
+        caller_send.write_all(b"partial request").await.unwrap();
+        let (mut callee_send, mut callee_recv) = callee.open_bi().await.unwrap();
+        callee_send.write_all(b"r").await.unwrap();
+        let (source, destination) = (accept(&caller_hub).await, accept(&callee_hub).await);
+        let relay = tokio::spawn(forward(source, destination));
+
+        let mut start = [0; 15];
+        callee_recv.read_exact(&mut start).await.unwrap();
+        assert_eq!(&start, b"partial request");
+        caller_send.reset(quinn::VarInt::from_u32(7)).unwrap();
+        assert!(relay.await.unwrap().is_err());
+        let error = callee_recv.read_to_end(usize::MAX).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                quinn::ReadToEndError::Read(quinn::ReadError::Reset(code)) if code == quinn::VarInt::from_u32(7)
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(feature = "quic")]
+    #[tokio::test]
+    async fn a_cancelled_relay_resets_instead_of_finishing() {
+        let (caller, caller_hub) = quic_pair().await;
+        let (callee, callee_hub) = quic_pair().await;
+        let (mut caller_send, _caller_recv) = caller.open_bi().await.unwrap();
+        caller_send.write_all(b"partial request").await.unwrap();
+        let (mut callee_send, mut callee_recv) = callee.open_bi().await.unwrap();
+        callee_send.write_all(b"r").await.unwrap();
+        let (source, destination) = (accept(&caller_hub).await, accept(&callee_hub).await);
+        let relay = tokio::spawn(forward(source, destination));
+
+        let mut start = [0; 15];
+        callee_recv.read_exact(&mut start).await.unwrap();
+        relay.abort();
+        assert!(relay.await.unwrap_err().is_cancelled());
+        assert!(callee_recv.read_to_end(usize::MAX).await.is_err());
+    }
+
+    #[cfg(feature = "quic")]
+    #[tokio::test]
+    async fn quic_streams_are_relayed_chunk_by_chunk() {
+        let (caller, caller_hub) = quic_pair().await;
+        let (callee, callee_hub) = quic_pair().await;
+        // The callee replies only after the request's EOF, so the relay must forward
+        // EOF as soon as it arrives.
+        let request: Vec<u8> = (0..1 << 20).map(|index| index as u8).collect();
+        let reply: Vec<u8> = (0..1 << 20).map(|index| (index * 7) as u8).collect();
+        let caller = tokio::spawn({
+            let request = request.clone();
+            async move {
+                let (mut send, mut recv) = caller.open_bi().await.unwrap();
+                send.write_all(&request).await.unwrap();
+                send.finish().unwrap();
+                let reply = recv.read_to_end(usize::MAX).await.unwrap();
+                // Closing the connection now would discard undelivered bytes.
+                send.stopped().await.unwrap();
+                reply
+            }
+        });
+        let callee = tokio::spawn({
+            let reply = reply.clone();
+            async move {
+                let (mut send, mut recv) = callee.open_bi().await.unwrap();
+                // The hub sees a stream only once data arrives on it.
+                send.write_all(&reply[..1]).await.unwrap();
+                let request = recv.read_to_end(usize::MAX).await.unwrap();
+                send.write_all(&reply[1..]).await.unwrap();
+                send.finish().unwrap();
+                send.stopped().await.unwrap();
+                request
+            }
+        });
+
+        let (mut source, mut destination) = (accept(&caller_hub).await, accept(&callee_hub).await);
+        let halves = quinn_halves(&mut source).unwrap();
+        assert!(!halves.buffered.is_empty());
+        assert!(quinn_halves(&mut destination).is_some());
+        let mut other: BoxStream = Box::new(duplex(64).0);
+        assert!(quinn_halves(&mut other).is_none());
+
+        let forwarded = tokio::time::timeout(Duration::from_secs(10), forward(source, destination));
+        assert_eq!(forwarded.await.unwrap().unwrap(), (1 << 20, 1 << 20));
+        assert_eq!(caller.await.unwrap(), reply);
+        assert_eq!(callee.await.unwrap(), request);
+    }
 
     #[test]
     fn references_are_strict_and_cannot_replace_an_existing_grant() {

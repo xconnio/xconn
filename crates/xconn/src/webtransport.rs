@@ -50,6 +50,13 @@ pub struct Stream {
     recv: backend::RecvStream,
 }
 
+#[cfg(feature = "rpc-streams")]
+impl Stream {
+    pub(crate) fn quinn_halves(&mut self) -> (&mut quinn::SendStream, &mut quinn::RecvStream) {
+        (self.send.quic_stream_mut(), self.recv.quic_stream_mut())
+    }
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         mut self: Pin<&mut Self>,
