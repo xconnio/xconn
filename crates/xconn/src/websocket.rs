@@ -1,5 +1,5 @@
 use super::ping::PingState;
-use crate::async_::peer::Peer;
+use crate::peer::Peer;
 use crate::{Error, TRANSPORT_WEB_SOCKET, TransportType};
 use async_trait::async_trait;
 use futures_util::{

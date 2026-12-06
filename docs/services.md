@@ -21,7 +21,7 @@ credential files, enrollment server, or local socket architecture.
 
 ## RPC bridges
 
-`async_::services::bridge::Bridge` owns forwarding registrations. It can forward
+`services::bridge::Bridge` owns forwarding registrations. It can forward
 to a shared target session or use an application-supplied factory that creates
 an owned target session for each disclosed caller. It preserves payloads,
 progressive inputs/results, and WAMP application errors, and propagates call
@@ -45,7 +45,7 @@ sessions open. See [RPC stream forwarding](rpc-streams.md#rpc-bridges).
 
 ## Attachment lifecycle
 
-`async_::services::attachment::supervise` runs application-provided attachment
+`services::attachment::supervise` runs application-provided attachment
 cycles with bounded exponential retry backoff. A disconnected established
 attachment resets backoff. A detached outcome returns control to the application
 so it can apply enrollment and credential policy.
@@ -108,7 +108,7 @@ persistence format.
 
 ## Managed direct connections
 
-The optional `async_::services::peer::Peer` owns direct connections and retry
+The optional `services::peer::Peer` owns direct connections and retry
 scheduling while borrowing a hub session. Select once before starting an RPC;
 existing calls and streams are never migrated or replayed. Go supplies
 automatic routing through `Client.Connect` and realm-scoped `Session.Expose`. See

@@ -19,7 +19,7 @@ use std::{
 use tokio::sync::oneshot;
 use xconn::{
     Result as RpcResult, WampError,
-    async_::{client::Client, session::Session},
+    {client::Client, session::Session},
 };
 
 pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
@@ -449,7 +449,7 @@ mod compensation_tests {
     use crate::{cancel, ready, runtime, submit};
     use xconn::{
         JSONSerializerSpec,
-        async_::router::{RealmConfig, Router},
+        router::{RealmConfig, Router},
         wampproto::authenticators::anonymous::AnonymousAuthenticator,
     };
 

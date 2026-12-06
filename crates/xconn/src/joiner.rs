@@ -1,7 +1,7 @@
-use crate::async_::peer::Peer;
-use crate::async_::rawsocket::connect_rawsocket;
-use crate::async_::websocket::WebSocketPeer;
 use crate::common::types::{Error, JSONSerializerSpec, SerializerSpec, SessionDetails};
+use crate::peer::Peer;
+use crate::rawsocket::connect_rawsocket;
+use crate::websocket::WebSocketPeer;
 use futures_util::{StreamExt, TryFutureExt};
 use tokio_tungstenite::connect_async_tls_with_config;
 use tungstenite::ClientRequestBuilder;

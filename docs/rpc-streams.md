@@ -132,7 +132,7 @@ bridge, err := upstream.Bridge(ctx, xconn.BridgeConfig{
 })
 ```
 
-Rust uses the existing `async_::services::bridge::Bridge` and `BridgeRoute` APIs.
+Rust uses the existing `services::bridge::Bridge` and `BridgeRoute` APIs.
 Uploads, downloads and duplex endpoints keep the same application APIs on either
 side; no application-level stream relay is required.
 

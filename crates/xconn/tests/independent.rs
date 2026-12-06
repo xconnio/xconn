@@ -15,13 +15,13 @@ use wampproto::authenticators::{
 };
 use xconn::Result as RpcResult;
 use xconn::{
-    async_::{
+    *,
+    {
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
         session::Session,
     },
-    *,
 };
 
 fn credentials(method: &str, bad: bool) -> Box<dyn ClientAuthenticator + Send + Sync> {

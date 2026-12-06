@@ -8,12 +8,12 @@ use tokio::sync::watch;
 use xconn::wampproto::messages::schema::WireValue;
 use xconn::{
     Error, Result as RpcResult, SerializerSpec, Value,
-    async_::{
+    wampproto::authenticators::authenticator::ClientAuthenticator,
+    {
         router::Router,
         services::peer::{Connector, Peer, RetryPolicy},
         session::Session,
     },
-    wampproto::authenticators::authenticator::ClientAuthenticator,
 };
 
 pub const RESOLVE: &str = "io.xconn.peer.resolve";

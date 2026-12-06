@@ -6,7 +6,7 @@ owned `Call`. Do not append `send()` to `stream()`.
 ```rust,no_run
 use xconn::StreamOptions;
 
-# async fn example(session: &xconn::async_::session::Session) -> Result<(), xconn::Error> {
+# async fn example(session: &xconn::session::Session) -> Result<(), xconn::Error> {
 let call = session.call("process").arg("first").stream_with(StreamOptions {
     progressive_input: true,
     progressive_results: true,

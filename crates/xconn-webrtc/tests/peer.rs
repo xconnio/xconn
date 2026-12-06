@@ -3,12 +3,12 @@
 use std::time::Duration;
 use xconn::{
     CBORSerializerSpec, Result as RpcResult,
-    async_::{
+    wampproto::authenticators::anonymous::AnonymousAuthenticator,
+    {
         router::{RealmConfig, Router},
         services::peer::RetryPolicy,
         session::Session,
     },
-    wampproto::authenticators::anonymous::AnonymousAuthenticator,
 };
 use xconn_webrtc::peer::{self, Config, Endpoint};
 

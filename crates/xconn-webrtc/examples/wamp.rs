@@ -2,7 +2,7 @@
 use std::time::Duration;
 use xconn::{
     CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult,
-    async_::router::{RealmConfig, Router},
+    router::{RealmConfig, Router},
     wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator},
 };
 use xconn_webrtc::wamp::{Provider, SignalingConfig, Timeouts, connect_with_timeouts};

@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use xconn::{
     JSONSerializerSpec,
-    async_::{
+    {
         router::{RealmConfig, Router},
         server::Server,
         services::discovery::DiscoveryService,

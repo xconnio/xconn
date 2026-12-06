@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use wampproto::transports::rawsocket::{self as rs, SerializerID};
-use xconn::async_::{
+use xconn::{
     quic,
     quic_webtransport::{self, Identity},
     rawsocket::{BoxStream, RawSocketPeer},
@@ -182,7 +182,7 @@ impl Listener {
 
 enum Established {
     Yamux(BoxStream),
-    Session(Box<dyn xconn::async_::peer::Peer>, SerializerID),
+    Session(Box<dyn xconn::peer::Peer>, SerializerID),
 }
 
 pub struct StreamListener {
@@ -367,7 +367,7 @@ impl StreamListener {
 
                             match tokio::time::timeout(Duration::from_secs(10), establish).await {
                                 Ok(Ok(Established::Yamux(stream))) => {
-                                    let _ = xconn::async_::yamux::serve_with_serializers(router, stream, &codecs(&config)).await;
+                                    let _ = xconn::yamux::serve_with_serializers(router, stream, &codecs(&config)).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
                                     let _ = router.accept(peer, serializer(codec)).await;
@@ -436,10 +436,7 @@ async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
     })
 }
 
-async fn negotiate(
-    stream: BoxStream,
-    config: &Transport,
-) -> Result<(Box<dyn xconn::async_::peer::Peer>, SerializerID)> {
+async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xconn::peer::Peer>, SerializerID)> {
     let mut stream = tokio::io::BufReader::new(stream);
     let websocket = if config.kind == "universal" {
         use tokio::io::AsyncBufReadExt;

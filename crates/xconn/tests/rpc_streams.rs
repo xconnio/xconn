@@ -4,11 +4,11 @@ use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::{
     JSONSerializerSpec, Result as RpcResult,
-    async_::{
+    wampproto::authenticators::anonymous::AnonymousAuthenticator,
+    {
         quic::{Connection, Listener},
         router::{RealmConfig, Router},
     },
-    wampproto::authenticators::anonymous::AnonymousAuthenticator,
 };
 
 #[tokio::test]

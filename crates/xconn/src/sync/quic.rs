@@ -5,12 +5,12 @@ use super::{
 use crate::{Error, SerializerSpec};
 
 pub struct Connection {
-    inner: crate::async_::quic::Connection,
+    inner: crate::quic::Connection,
 }
 
 impl Connection {
     pub fn connect(addr: std::net::SocketAddr, name: &str, config: quinn::ClientConfig) -> Result<Self, crate::Error> {
-        block_on(crate::async_::quic::Connection::connect(addr, name, config)).map(|inner| Self { inner })
+        block_on(crate::quic::Connection::connect(addr, name, config)).map(|inner| Self { inner })
     }
 
     pub fn open_session(
@@ -36,12 +36,12 @@ impl Connection {
 }
 
 pub struct Listener {
-    inner: crate::async_::quic::Listener,
+    inner: crate::quic::Listener,
 }
 
 impl Listener {
     pub fn bind(router: &super::router::Router, addr: std::net::SocketAddr) -> Result<Self, Error> {
-        block_on(crate::async_::quic::Listener::bind(router.as_async().clone(), addr)).map(|inner| Self { inner })
+        block_on(crate::quic::Listener::bind(router.as_async().clone(), addr)).map(|inner| Self { inner })
     }
 
     pub fn local_addr(&self) -> std::net::SocketAddr {

@@ -1169,7 +1169,7 @@ impl Drop for SubscriptionOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{_SerializerSpec as _, JSONSerializerSpec, async_::peer::MemoryPeer};
+    use crate::{_SerializerSpec as _, JSONSerializerSpec, peer::MemoryPeer};
 
     #[tokio::test]
     async fn pending_call_reply_queue_reports_overflow() {

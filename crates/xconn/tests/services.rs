@@ -2,14 +2,14 @@
 use xconn::_SerializerSpec as _;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use xconn::async_::{
+use xconn::{CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult, Value};
+use xconn::{
     router::{RealmConfig, Router},
     services::{
         bridge::{Bridge, BridgeRoute},
         discovery::{DiscoveryClient, DiscoveryService, Endpoint},
     },
 };
-use xconn::{CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult, Value};
 
 #[tokio::test]
 async fn bridge_preserves_errors_payloads_and_releases_registrations() {
@@ -340,7 +340,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     use tokio::sync::Notify;
     use xconn::{
         Error, StreamOptions, TransportType,
-        async_::{peer::Peer, session::Session},
+        {peer::Peer, session::Session},
     };
 
     #[derive(Debug)]
@@ -444,7 +444,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
 
 #[tokio::test]
 async fn bridge_replaces_a_caller_session_that_ended() {
-    use xconn::async_::services::bridge::SessionFactory;
+    use xconn::services::bridge::SessionFactory;
 
     tokio::time::timeout(Duration::from_secs(5), async {
         let router = Arc::new(Router::new());

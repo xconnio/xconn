@@ -7,7 +7,7 @@ remain in `wampproto`.
 ## Client
 
 ```rust,no_run
-use xconn::async_::client::connect_anonymous;
+use xconn::client::connect_anonymous;
 
 #[tokio::main]
 async fn main() -> Result<(), xconn::Error> {
@@ -22,7 +22,7 @@ async fn main() -> Result<(), xconn::Error> {
 
 ```rust,no_run
 use xconn::{JSONSerializerSpec, Result as RpcResult};
-use xconn::async_::router::{RealmConfig, Router};
+use xconn::router::{RealmConfig, Router};
 
 # async fn example() -> Result<(), xconn::Error> {
 let router = Router::new();

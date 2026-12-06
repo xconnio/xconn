@@ -108,7 +108,7 @@ async fn real_data_channels_and_multiple_streams() {
 async fn multiple_wamp_sessions_share_connection() {
     tokio::time::timeout(Duration::from_secs(30), async {
         use xconn::{
-            async_::router::{RealmConfig, Router},
+            router::{RealmConfig, Router},
             *,
         };
         use xconn_webrtc::wamp::{WebRTCSession, accept_channel};
@@ -158,7 +158,7 @@ async fn multiple_wamp_sessions_share_connection() {
 async fn wamp_signaling_provider_and_client() {
     tokio::time::timeout(Duration::from_secs(30), async {
         use xconn::{
-            async_::router::{RealmConfig, Router},
+            router::{RealmConfig, Router},
             *,
         };
         use xconn_webrtc::wamp::{Provider, SignalingConfig, connect};

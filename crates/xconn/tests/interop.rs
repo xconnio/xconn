@@ -3,12 +3,12 @@ use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use xconn::Result as RpcResult;
 use xconn::{
-    async_::{
+    *,
+    {
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
     },
-    *,
 };
 
 fn auth() -> Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync> {
@@ -116,11 +116,11 @@ async fn go_rust_quic_and_webtransport() {
                 .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-        tls.alpn_protocols = vec![xconn::async_::quic::ALPN.to_vec()];
+        tls.alpn_protocols = vec![xconn::quic::ALPN.to_vec()];
         let config = quinn::ClientConfig::new(std::sync::Arc::new(
             quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
         ));
-        let connection = xconn::async_::quic::Connection::connect(info["quic"].parse().unwrap(), "localhost", config)
+        let connection = xconn::quic::Connection::connect(info["quic"].parse().unwrap(), "localhost", config)
             .await
             .unwrap();
         for spec in [
@@ -134,8 +134,8 @@ async fn go_rust_quic_and_webtransport() {
         }
         connection.close();
         let hash: [u8; 32] = decode(&info["wt_hash"]).try_into().unwrap();
-        let config = xconn::async_::webtransport::client_config_with_certificate_hashes([hash]);
-        let connection = xconn::async_::webtransport::Connection::connect(&info["wt"], config)
+        let config = xconn::webtransport::client_config_with_certificate_hashes([hash]);
+        let connection = xconn::webtransport::Connection::connect(&info["wt"], config)
             .await
             .unwrap();
         for spec in [
@@ -160,7 +160,7 @@ async fn go_rust_quic_and_webtransport() {
             .send()
             .await
             .unwrap();
-        let quic = xconn::async_::quic::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
+        let quic = xconn::quic::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
         let encode = |s: &[u8]| -> String { s.iter().map(|byte| format!("{byte:02x}")).collect() };

@@ -17,7 +17,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
 };
-use xconn::async_::{peer::StreamOpener, rawsocket::BoxStream};
+use xconn::{peer::StreamOpener, rawsocket::BoxStream};
 
 pub(crate) const PROTOCOL: &str = "xconn.rpc.stream.v1";
 const DATA: u8 = 0;

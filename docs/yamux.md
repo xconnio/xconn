@@ -42,7 +42,7 @@ Clients do not need their own TLS certificate. WAMP supplies client authenticati
 The async `Client::connect` accepts all three URI schemes. Listeners use
 `Server::yamux`, `Server::yamux_tls`, or Unix-only `UnixServer::yamux`.
 
-`async_::yamux::connect` and `serve` also accept a Tokio `BoxStream`, so callers
+`yamux::connect` and `serve` also accept a Tokio `BoxStream`, so callers
 can supply an already-configured TLS or other ordered byte connection.
 
 ## Lifecycle and limits

@@ -9,11 +9,11 @@ use std::{
 };
 use xconn::{
     JSONSerializerSpec, Payload, Result as RpcResult, StreamOptions, Value,
-    async_::{
+    wampproto::authenticators::anonymous::AnonymousAuthenticator,
+    {
         router::{RealmConfig, Router},
         session::Session,
     },
-    wampproto::authenticators::anonymous::AnonymousAuthenticator,
 };
 
 async fn sessions() -> (Router, Session, Session) {
@@ -375,7 +375,7 @@ async fn progressive_inputs_and_results_are_independent() {
 
 #[tokio::test]
 async fn concurrent_call_ids_follow_wire_order() {
-    use xconn::{_SerializerSpec, Error, SessionDetails, async_::peer::Peer};
+    use xconn::{_SerializerSpec, Error, SessionDetails, peer::Peer};
     #[derive(Debug)]
     struct DelayedPeer {
         entered: Arc<tokio::sync::Notify>,
@@ -444,7 +444,7 @@ async fn concurrent_call_ids_follow_wire_order() {
 
 #[tokio::test]
 async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
-    use xconn::{_SerializerSpec as _, SessionDetails, async_::peer::MemoryPeer};
+    use xconn::{_SerializerSpec as _, SessionDetails, peer::MemoryPeer};
     tokio::time::timeout(Duration::from_secs(5), async {
         let (peer, remote) = MemoryPeer::pair(8);
         let session = Session::new(

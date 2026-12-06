@@ -2,7 +2,7 @@
 use super::session::block_on;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub struct Stream(pub(crate) crate::async_::rawsocket::BoxStream);
+pub struct Stream(pub(crate) crate::rawsocket::BoxStream);
 
 impl std::io::Read for Stream {
     fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {

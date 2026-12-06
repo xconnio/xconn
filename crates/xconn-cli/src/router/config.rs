@@ -13,7 +13,7 @@ use wampproto::{
 };
 use xconn::{
     Value,
-    async_::{
+    {
         management,
         router::{Permission as Rule, RealmConfig, Router},
     },

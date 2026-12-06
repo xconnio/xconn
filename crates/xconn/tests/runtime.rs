@@ -10,12 +10,12 @@ use wampproto::authenticators::{
 };
 use xconn::Result as RpcResult;
 use xconn::{
-    async_::{
+    *,
+    {
         client::Client,
         router::{RealmConfig, Router},
         server::Server,
     },
-    *,
 };
 
 fn auth() -> Box<dyn ClientAuthenticator + Send + Sync> {
@@ -491,7 +491,7 @@ async fn shared_subscription_handles_and_cancelled_futures() {
 #[tokio::test]
 async fn portable_management_is_protected_and_controls_sessions() {
     bounded(async {
-        use xconn::async_::management::*;
+        use xconn::management::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let management = Management::start(router.clone(), None).await.unwrap();
@@ -755,7 +755,7 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
 
 #[test]
 fn websocket_negotiation_honors_offered_order_and_supported_filter() {
-    use xconn::async_::server::{select_websocket_protocol, websocket_protocols};
+    use xconn::server::{select_websocket_protocol, websocket_protocols};
     let supported = websocket_protocols();
     assert_eq!(
         select_websocket_protocol(" unknown, wamp.2.cbor, wamp.2.json ", &supported),
@@ -813,10 +813,10 @@ async fn welcome_meta_api_features_follow_the_selected_realm() {
 
 #[tokio::test]
 async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport() {
-    use xconn::async_::peer::MemoryPeer;
+    use xconn::peer::MemoryPeer;
     bounded(async {
         let (peer, remote) = MemoryPeer::pair(8);
-        let session = xconn::async_::session::Session::new(
+        let session = xconn::session::Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
             JSONSerializerSpec.serializer(),

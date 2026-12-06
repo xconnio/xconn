@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::{
     CBORSerializerSpec, Result as RpcResult,
-    async_::{
+    {
         router::{RealmConfig, Router},
         services::bridge::{Bridge, BridgeRoute},
     },
@@ -99,7 +99,7 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
 async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
     use std::{collections::HashMap, sync::Arc};
     use tokio::sync::{Notify, mpsc};
-    use xconn::{StreamOptions, async_::session::Session};
+    use xconn::{StreamOptions, session::Session};
 
     async fn join(router: &Router, realm: &str) -> Session {
         router
@@ -133,7 +133,7 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
                     tokio::spawn(async move {
                         let _ = tokio::io::copy(&mut remote, &mut tokio::io::sink()).await;
                     });
-                    Ok(Box::new(stream) as xconn::async_::rawsocket::BoxStream)
+                    Ok(Box::new(stream) as xconn::rawsocket::BoxStream)
                 })
             })
         });

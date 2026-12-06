@@ -1,7 +1,7 @@
 #![cfg(feature = "async")]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xconn::async_::rawsocket::{RawSocketPeer, client_handshake};
+use xconn::rawsocket::{RawSocketPeer, client_handshake};
 use xconn::wampproto::transports::rawsocket::{self as rs, SerializerID};
 
 #[tokio::test]

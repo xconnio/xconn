@@ -14,7 +14,7 @@ use wampproto::{
         types::{Error, Value},
     },
 };
-use xconn::async_::{router::AsyncAuthenticator, session::Session};
+use xconn::{router::AsyncAuthenticator, session::Session};
 
 pub struct RpcAuthentication {
     pub config: RpcAuthenticationConfig,

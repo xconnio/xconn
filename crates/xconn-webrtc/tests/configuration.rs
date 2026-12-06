@@ -100,7 +100,7 @@ mod wamp {
     use std::sync::Arc;
     use xconn::{
         JSONSerializerSpec,
-        async_::router::{RealmConfig, Router},
+        router::{RealmConfig, Router},
         wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator},
     };
     use xconn_webrtc::DataChannel;

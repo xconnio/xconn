@@ -278,7 +278,7 @@ impl Drop for ResultsGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{_SerializerSpec as _, JSONSerializerSpec, SessionDetails, async_::peer::MemoryPeer};
+    use crate::{_SerializerSpec as _, JSONSerializerSpec, SessionDetails, peer::MemoryPeer};
 
     #[tokio::test]
     async fn cancellation_is_visible_only_after_the_error_is_stored() {

@@ -2,11 +2,74 @@
 
 //! WAMP client and router runtime built on the sans-I/O `wampproto` engine.
 //!
-//! The `async_` module is enabled by default. Enable the `sync` feature for
-//! blocking APIs. Optional features enable the QUIC, WebTransport and yamux
-//! transports, RPC byte streams, and connectivity services.
+//! The async API (enabled by default) lives at the crate root. Enable the `sync`
+//! feature for blocking APIs in the `sync` module. Optional features enable the
+//! QUIC, WebTransport and yamux transports, RPC byte streams, and connectivity
+//! services.
 #[cfg(feature = "async")]
-pub mod async_;
+pub mod client;
+#[cfg(feature = "async")]
+pub mod joiner;
+#[cfg(feature = "async")]
+pub mod peer;
+#[cfg(feature = "async")]
+pub mod rawsocket;
+#[cfg(feature = "async")]
+pub mod session;
+#[cfg(feature = "async")]
+pub mod types;
+#[cfg(feature = "async")]
+pub mod websocket;
+
+#[cfg(feature = "async")]
+pub use types::{EventFn, RegisterFn};
+
+#[cfg(feature = "async")]
+pub mod router;
+#[cfg(feature = "async")]
+pub mod server;
+
+#[cfg(any(
+    feature = "quic",
+    feature = "webtransport",
+    all(feature = "yamux", feature = "rpc-streams")
+))]
+mod multiplex;
+
+#[cfg(feature = "quic")]
+pub mod quic;
+
+#[cfg(feature = "webtransport")]
+pub mod webtransport;
+
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+pub mod quic_webtransport;
+
+#[cfg(feature = "async")]
+pub mod management;
+
+#[cfg(feature = "async")]
+pub mod call;
+#[cfg(feature = "async")]
+mod ping;
+#[cfg(feature = "async")]
+pub mod requests;
+
+#[cfg(feature = "services")]
+pub mod services;
+
+#[cfg(feature = "yamux")]
+pub mod yamux;
+
+#[cfg(feature = "rpc-streams")]
+mod rpc_streams;
+
+#[cfg(feature = "async")]
+pub use client::Client;
+#[cfg(feature = "async")]
+pub use router::Router;
+#[cfg(feature = "async")]
+pub use session::Session;
 
 #[cfg(feature = "sync")]
 pub mod sync;
