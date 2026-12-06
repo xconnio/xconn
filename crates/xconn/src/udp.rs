@@ -4,6 +4,16 @@ use std::{io, net::SocketAddr};
 pub(crate) const BUFFER: usize = 4 << 20;
 const MIN_BUFFER: usize = 256 << 10;
 
+/// Flow-control windows for relaying: quinn's 1.25 MB stream window caps a stream at 60 MB/s over a 20 ms round trip.
+pub fn transport_config() -> quinn::TransportConfig {
+    let mut config = quinn::TransportConfig::default();
+    config
+        .stream_receive_window(quinn::VarInt::from_u32(8 << 20))
+        .receive_window(quinn::VarInt::from_u32(32 << 20))
+        .send_window(16 << 20);
+    config
+}
+
 #[cfg(feature = "webtransport")]
 pub(crate) fn socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     bind(addr, true)

@@ -164,7 +164,7 @@ impl Connection {
                     .with_bind_socket(
                         super::udp::socket(local.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?,
                     )
-                    .with_custom_tls(tls)
+                    .with_custom_tls_and_transport(tls, super::udp::transport_config())
                     .build();
                 config.set_dns_resolver(ResolvedAddress(address));
                 let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
@@ -268,9 +268,13 @@ pub fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u
         Ok(socket) => builder.with_bind_socket(socket),
         Err(_) => builder.with_bind_default(),
     };
-    builder
+    let mut config = builder
         .with_server_certificate_hashes(hashes.into_iter().map(backend::tls::Sha256Digest::new))
-        .build()
+        .build();
+    config
+        .quic_config_mut()
+        .transport_config(Arc::new(super::udp::transport_config()));
+    config
 }
 
 /// The quinn server configuration for a WebTransport endpoint with the listener's limits.
@@ -294,7 +298,8 @@ pub fn server_config(
 pub(crate) fn with_limits(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
     config
         .max_incoming(MAX_PENDING_HANDSHAKES)
-        .incoming_buffer_size_total(MAX_ENDPOINT_MEMORY);
+        .incoming_buffer_size_total(MAX_ENDPOINT_MEMORY)
+        .transport_config(Arc::new(super::udp::transport_config()));
     config
 }
 
@@ -485,7 +490,7 @@ impl Listener {
         };
         Ok(ClientConfig::builder()
             .with_bind_socket(super::udp::socket(local.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?)
-            .with_custom_tls(tls)
+            .with_custom_tls_and_transport(tls, super::udp::transport_config())
             .build())
     }
 }

@@ -260,7 +260,8 @@ fn host_and_port(url: &Url) -> Result<(&str, u16)> {
 async fn connect_quic(url: &Url, mut tls: ClientConfig) -> Result<quic::Connection> {
     let (host, port) = host_and_port(url)?;
     tls.alpn_protocols = vec![quic::ALPN.to_vec()];
-    let config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
+    let mut config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
+    config.transport_config(Arc::new(quic::transport_config()));
     let mut attempts: FuturesUnordered<_> = tokio::net::lookup_host((host, port))
         .await?
         .take(8)
