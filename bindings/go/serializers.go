@@ -1,9 +1,6 @@
 package xconn
 
-import (
-	"github.com/xconnio/xconn/bindings/go/serializers"
-	"github.com/xconnio/xconn/bindings/go/transports"
-)
+import "github.com/xconnio/xconn/bindings/go/serializers"
 
 const (
 	JSONSerializerID    SerializerID = 1
@@ -18,7 +15,7 @@ var (
 	CBORSerializerSpec    = NewSerializerSpec("wamp.2.cbor", &serializers.CBORSerializer{}, CBORSerializerID)
 )
 
-type SerializerID transports.Serializer
+type SerializerID int
 
 type SerializerSpec interface {
 	SubProtocol() string

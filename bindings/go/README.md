@@ -72,7 +72,7 @@ go test -race -count=1 -timeout=90s ./...
 
 The public client API retains xconn-go's fluent request builders, authenticator
 and serializer interfaces, callbacks, response accessors and error types. Import
-paths use this module and its `auth`, `messages`, `serializers`, `transports`
+paths use this module and its `auth`, `messages`, `protocol` and `serializers`
 subpackages; no standalone Wampproto Go module is required.
 
 ## Embedded router

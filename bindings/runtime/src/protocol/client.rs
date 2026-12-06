@@ -12,7 +12,6 @@ use wampproto::messages::{
     schema::{self, Rule, WireValue},
     types::{ByteArray, Error, Value},
 };
-use wampproto::transports::rawsocket as raw;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -369,45 +368,6 @@ pub fn call(input: Value) -> Result<Value> {
             let (public, private) = cryptosign::generate_cryptosign_keypair().map_err(err)?;
             Ok(list(vec![text(public), text(private)]))
         }
-        "handshake_send" => {
-            let serializer = raw::SerializerID::from_u8(u8::try_from(as_u(a(0)?)?).map_err(|_| "invalid serializer")?)
-                .ok_or("invalid serializer")?;
-            Ok(bytes(
-                raw::send_handshake(&raw::Handshake::new(
-                    serializer,
-                    usize::try_from(as_u(a(1)?)?).map_err(|_| "invalid size")?,
-                ))
-                .map_err(err)?,
-            ))
-        }
-        "handshake_receive" => {
-            let hs = raw::receive_handshake(as_b(a(0)?)?).map_err(err)?;
-            Ok(list(vec![
-                int(hs.serializer_id() as u64),
-                int(hs.max_message_size() as u64),
-            ]))
-        }
-        "header_send" => {
-            let kind = raw::Message::from_u8(u8::try_from(as_u(a(0)?)?).map_err(|_| "invalid message kind")?)
-                .ok_or("invalid message kind")?;
-            Ok(bytes(
-                raw::try_send_message_header(&raw::MessageHeader::new(
-                    kind,
-                    usize::try_from(as_u(a(1)?)?).map_err(|_| "invalid length")?,
-                ))
-                .map_err(err)?,
-            ))
-        }
-        "header_receive" => {
-            let h = raw::receive_message_header(as_b(a(0)?)?).map_err(err)?;
-            Ok(list(vec![int(h.kind() as u64), int(h.length() as u64)]))
-        }
-        "length_encode" => Ok(bytes(
-            raw::encode_message_length(usize::try_from(as_u(a(0)?)?).map_err(|_| "invalid length")?)
-                .map_err(err)?
-                .to_vec(),
-        )),
-        "length_decode" => Ok(int(raw::decode_message_length(as_b(a(0)?)?).map_err(err)? as u64)),
         _ => super::router::call(method, &args),
     }
 }
