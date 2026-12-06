@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use xconn::{
     _SerializerSpec, JSONSerializerSpec, SessionDetails, Value,
-    async_::{
+    {
         peer::{MemoryPeer, Peer},
         requests::SubscribeBuilder,
         session::{Session, Subscription},

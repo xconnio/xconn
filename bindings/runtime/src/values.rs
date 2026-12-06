@@ -3,7 +3,7 @@ use crate::{Result, Value};
 use std::collections::HashMap;
 use xconn::{
     Result as RpcResult, WampError,
-    async_::{requests::CallBuilder, session::Session},
+    {requests::CallBuilder, session::Session},
 };
 
 pub(super) fn session_fields(details: &xconn::SessionDetails) -> HashMap<String, Value> {

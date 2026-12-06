@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::Result as RpcResult;
 use xconn::{
-    async_::router::{RealmConfig, Router},
+    router::{RealmConfig, Router},
     *,
 };
 
@@ -15,7 +15,7 @@ fn auth() -> Box<dyn wampproto::authenticators::authenticator::ClientAuthenticat
 #[tokio::test]
 async fn quic_sessions_and_authenticated_raw_stream() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::async_::quic::*;
+        use xconn::quic::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let server = Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
@@ -63,7 +63,7 @@ async fn quic_sessions_and_authenticated_raw_stream() {
 #[tokio::test]
 async fn webtransport_sessions_and_authenticated_raw_stream() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::async_::webtransport::*;
+        use xconn::webtransport::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let server = Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
@@ -114,7 +114,7 @@ async fn webtransport_sessions_and_authenticated_raw_stream() {
 #[tokio::test]
 async fn quic_full_notification_queue_keeps_accepting_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::async_::quic::*;
+        use xconn::quic::*;
         let router = Router::new();
         router.add_realm("first", RealmConfig::default()).unwrap();
         router.add_realm("second", RealmConfig::default()).unwrap();
@@ -156,7 +156,7 @@ async fn quic_full_notification_queue_keeps_accepting_streams() {
 #[tokio::test]
 async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::async_::{
+        use xconn::{
             quic,
             quic_webtransport::{Identity, Listener},
             webtransport,

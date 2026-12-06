@@ -1,6 +1,6 @@
-use crate::async_::joiner::{RawSocketJoiner, WebSocketJoiner};
-use crate::async_::session::Session;
 use crate::common::types::{CBORSerializerSpec, Error, SerializerSpec};
+use crate::joiner::{RawSocketJoiner, WebSocketJoiner};
+use crate::session::Session;
 
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;

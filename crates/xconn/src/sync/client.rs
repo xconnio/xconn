@@ -21,10 +21,8 @@ impl Client {
     }
 
     pub fn connect(self, uri: &str, realm: &str) -> Result<Session, Error> {
-        super::session::block_on(
-            crate::async_::client::Client::new(self.serializer, self.authenticator).connect(uri, realm),
-        )
-        .map(Session::from_async)
+        super::session::block_on(crate::client::Client::new(self.serializer, self.authenticator).connect(uri, realm))
+            .map(Session::from_async)
     }
 }
 

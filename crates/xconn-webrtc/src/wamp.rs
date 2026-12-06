@@ -9,22 +9,22 @@ use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
 use xconn::{
     Error, SerializerSpec,
-    async_::{
+    wampproto::{
+        authenticators::authenticator::ClientAuthenticator,
+        transports::rawsocket::{self as rs},
+    },
+    {
         joiner::join,
         peer::Peer,
         router::{Router, serializer},
         session::Session,
-    },
-    wampproto::{
-        authenticators::authenticator::ClientAuthenticator,
-        transports::rawsocket::{self as rs},
     },
 };
 
 // The manager owns the complete direct connection, not only its WAMP channel.
 #[cfg(feature = "services")]
 #[async_trait]
-impl xconn::async_::services::peer::DirectConnection for WebRTCSession {
+impl xconn::services::peer::DirectConnection for WebRTCSession {
     fn session(&self) -> &Session {
         &self.session
     }

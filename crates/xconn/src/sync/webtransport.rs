@@ -5,12 +5,12 @@ use super::{
 use crate::{Error, SerializerSpec};
 
 pub struct Connection {
-    inner: crate::async_::webtransport::Connection,
+    inner: crate::webtransport::Connection,
 }
 
 impl Connection {
-    pub fn connect(url: &str, config: crate::async_::webtransport::ClientConfig) -> Result<Self, crate::Error> {
-        block_on(crate::async_::webtransport::Connection::connect(url, config)).map(|inner| Self { inner })
+    pub fn connect(url: &str, config: crate::webtransport::ClientConfig) -> Result<Self, crate::Error> {
+        block_on(crate::webtransport::Connection::connect(url, config)).map(|inner| Self { inner })
     }
 
     pub fn open_session(
@@ -36,23 +36,19 @@ impl Connection {
 }
 
 pub struct Listener {
-    inner: crate::async_::webtransport::Listener,
+    inner: crate::webtransport::Listener,
 }
 
 impl Listener {
     pub fn bind(router: &super::router::Router, addr: std::net::SocketAddr) -> Result<Self, Error> {
-        block_on(crate::async_::webtransport::Listener::bind(
-            router.as_async().clone(),
-            addr,
-        ))
-        .map(|inner| Self { inner })
+        block_on(crate::webtransport::Listener::bind(router.as_async().clone(), addr)).map(|inner| Self { inner })
     }
 
     pub fn local_addr(&self) -> std::net::SocketAddr {
         self.inner.local_addr
     }
 
-    pub fn client_config(&self) -> Result<crate::async_::webtransport::ClientConfig, Error> {
+    pub fn client_config(&self) -> Result<crate::webtransport::ClientConfig, Error> {
         self.inner.client_config()
     }
 

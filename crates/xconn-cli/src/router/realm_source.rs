@@ -15,7 +15,7 @@ use std::{
 };
 use xconn::{
     Error, JSONSerializerSpec, Result as RpcResult, Value,
-    async_::{management, router::Router, session::Session},
+    {management, router::Router, session::Session},
 };
 
 pub struct RealmSource {

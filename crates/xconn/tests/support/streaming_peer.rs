@@ -7,12 +7,12 @@ use std::{
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use xconn::{
     Error, JSONSerializerSpec, Payload, Result as RpcResult, StreamOptions, Value, WampError,
-    async_::{
+    wampproto::{authenticators::anonymous::AnonymousAuthenticator, serializers::codec::Codec},
+    {
         router::{RealmConfig, Router},
         server::Server,
         session::Session,
     },
-    wampproto::{authenticators::anonymous::AnonymousAuthenticator, serializers::codec::Codec},
 };
 
 type Outcome<T> = std::result::Result<T, Error>;
@@ -22,7 +22,7 @@ fn check(condition: bool, message: &str) -> Outcome<()> {
 }
 
 async fn receive(
-    call: &xconn::async_::call::Call,
+    call: &xconn::call::Call,
     args: Vec<Value>,
     kwargs: HashMap<String, Value>,
     progress: bool,

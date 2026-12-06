@@ -6,7 +6,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::Result as RpcResult;
-use xconn::{async_::client::Client, *};
+use xconn::{client::Client, *};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Files(PathBuf);
 impl Files {
@@ -529,7 +529,7 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 }
                 let stream = result.unwrap();
                 let peer = if kind == "rawsocket" {
-                    xconn::async_::rawsocket::client_handshake(
+                    xconn::rawsocket::client_handshake(
                         Box::new(stream),
                         wampproto::transports::rawsocket::SerializerID::JSON,
                     )
@@ -541,9 +541,9 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                         .with_sub_protocol("wamp.2.json");
                     let (ws, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
                     let (writer, reader) = ws.split();
-                    xconn::async_::websocket::WebSocketPeer::new(reader, writer, false)
+                    xconn::websocket::WebSocketPeer::new(reader, writer, false)
                 };
-                let (peer, details) = xconn::async_::joiner::join(
+                let (peer, details) = xconn::joiner::join(
                     peer,
                     "realm",
                     JSONSerializerSpec.serializer(),
@@ -551,7 +551,7 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 )
                 .await
                 .unwrap();
-                let session = xconn::async_::session::Session::new(details, peer, JSONSerializerSpec.serializer());
+                let session = xconn::session::Session::new(details, peer, JSONSerializerSpec.serializer());
                 assert!(
                     session
                         .register("tls.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
@@ -633,7 +633,7 @@ async fn websocket_client_uses_native_certificate_roots() {
     session.leave().await.unwrap();
 }
 
-async fn assert_rpc_stream(caller: &xconn::async_::session::Session, callee: &xconn::async_::session::Session) {
+async fn assert_rpc_stream(caller: &xconn::session::Session, callee: &xconn::session::Session) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let provider = callee.clone();
@@ -660,7 +660,7 @@ async fn assert_rpc_stream(caller: &xconn::async_::session::Session, callee: &xc
     assert_eq!(received, b"router stream");
 }
 
-async fn assert_unassociated_stream_rejected(mut stream: xconn::async_::rawsocket::BoxStream) {
+async fn assert_unassociated_stream_rejected(mut stream: xconn::rawsocket::BoxStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     stream.write_all(b"unassociated").await.unwrap();
@@ -674,9 +674,9 @@ async fn assert_unassociated_stream_rejected(mut stream: xconn::async_::rawsocke
 }
 
 #[cfg(unix)]
-async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::async_::rawsocket::BoxStream) {
+async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::rawsocket::BoxStream) {
     use wampproto::messages::goodbye::Goodbye;
-    use xconn::async_::{joiner::join, rawsocket::client_handshake};
+    use xconn::{joiner::join, rawsocket::client_handshake};
 
     let peer = client_handshake(stream, CBORSerializerSpec.serializer_id())
         .await
@@ -719,7 +719,7 @@ async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::as
 }
 
 fn quic_test_identity(files: &Files) -> quinn::ClientConfig {
-    use xconn::async_::quic::ALPN;
+    use xconn::quic::ALPN;
 
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
@@ -740,7 +740,7 @@ fn quic_test_identity(files: &Files) -> quinn::ClientConfig {
 
 #[tokio::test]
 async fn quic_listener_routes_rpc_streams() {
-    use xconn::async_::quic::Connection;
+    use xconn::quic::Connection;
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -798,7 +798,7 @@ async fn quic_listener_routes_rpc_streams() {
 async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate_hash() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::async_::webtransport::{Connection, client_config_with_certificate_hashes};
+    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -871,7 +871,7 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         );
         let a = Connection::connect(endpoint.as_str(), config()).await.unwrap();
         let quic_address = listeners[2].1.strip_prefix("quic://").unwrap().parse().unwrap();
-        let b = xconn::async_::quic::Connection::connect(quic_address, "localhost", quic_config)
+        let b = xconn::quic::Connection::connect(quic_address, "localhost", quic_config)
             .await
             .unwrap();
         let caller = a
@@ -917,7 +917,7 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
 async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::async_::webtransport::{Connection, client_config_with_certificate_hashes};
+    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -968,13 +968,10 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
             .unwrap();
         let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
 
-        let native = xconn::async_::quic::Connection::connect(
-            format!("127.0.0.1:{port}").parse().unwrap(),
-            "localhost",
-            quic_config,
-        )
-        .await
-        .unwrap();
+        let native =
+            xconn::quic::Connection::connect(format!("127.0.0.1:{port}").parse().unwrap(), "localhost", quic_config)
+                .await
+                .unwrap();
         let callee = native
             .open_session(
                 "realm",
@@ -1069,7 +1066,7 @@ fn management_configuration_rejects_anonymous_and_reserved_roles() {
 #[tokio::test]
 async fn executable_exposes_management_only_to_authorized_roles() {
     use wampproto::authenticators::ticket::TicketAuthenticator;
-    use xconn::async_::management::{KILL_SESSION, LIST_REALMS, LIST_SESSIONS, REALM};
+    use xconn::management::{KILL_SESSION, LIST_REALMS, LIST_SESSIONS, REALM};
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();
@@ -1158,7 +1155,7 @@ async fn executable_exposes_management_only_to_authorized_roles() {
 #[tokio::test]
 async fn management_procedures_are_absent_when_disabled() {
     use wampproto::authenticators::ticket::TicketAuthenticator;
-    use xconn::async_::management::REALM;
+    use xconn::management::REALM;
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();
@@ -1182,7 +1179,7 @@ async fn management_provisions_and_removes_realms() {
         authenticators::ticket::TicketAuthenticator,
         messages::{abort::Abort, challenge::Challenge},
     };
-    use xconn::async_::management::{CREATE_REALM, REALM, REMOVE_REALM};
+    use xconn::management::{CREATE_REALM, REALM, REMOVE_REALM};
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();
@@ -1403,7 +1400,7 @@ users:
 async fn realm_source_applies_updates_received_during_inventory_loading() {
     use tokio::sync::Notify;
     use wampproto::authenticators::ticket::TicketAuthenticator;
-    use xconn::async_::management::{LIST_REALMS, REALM};
+    use xconn::management::{LIST_REALMS, REALM};
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let files = Files::new();

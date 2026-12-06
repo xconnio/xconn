@@ -436,8 +436,8 @@ mod tests {
     #[cfg(feature = "rpc-streams")]
     #[tokio::test]
     async fn external_carriers_require_the_live_authenticated_identity() {
-        use crate::async_::router::{RealmConfig, Router};
-        use crate::async_::{joiner::join, peer::MemoryPeer, session::Session};
+        use crate::router::{RealmConfig, Router};
+        use crate::{joiner::join, peer::MemoryPeer, session::Session};
         use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 
         let router = Router::new();

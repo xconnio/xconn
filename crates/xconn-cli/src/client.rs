@@ -13,12 +13,12 @@ use tokio::{
     signal,
     sync::{mpsc, watch},
 };
-use xconn::async_::{Result as RpcResult, session::Session};
 use xconn::wampproto::authenticators::{
     anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator,
     ticket::TicketAuthenticator, wampcra::WAMPCRAAuthenticator,
 };
 use xconn::{CBORSerializerSpec, JSONSerializerSpec, MsgPackSerializerSpec, SerializerSpec, Value};
+use xconn::{Result as RpcResult, session::Session};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

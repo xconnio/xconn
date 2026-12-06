@@ -9,7 +9,7 @@ fn auth() -> Box<dyn ClientAuthenticator + Send + Sync> {
 
 #[tokio::test]
 async fn async_requests_execute_rpc_and_pubsub() {
-    use xconn::async_::router::{RealmConfig, Router};
+    use xconn::router::{RealmConfig, Router};
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();

@@ -1,5 +1,5 @@
 //! Select a session for new calls without replaying or migrating existing work.
-use crate::{Error, async_::session::Session};
+use crate::{Error, session::Session};
 use std::{
     future::Future,
     pin::Pin,
@@ -230,7 +230,7 @@ mod tests {
     use super::*;
     use crate::{
         CBORSerializerSpec, RpcResult,
-        async_::router::{RealmConfig, Router},
+        router::{RealmConfig, Router},
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc;

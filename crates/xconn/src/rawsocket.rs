@@ -1,5 +1,5 @@
 use super::ping::PingState;
-use crate::async_::peer::Peer;
+use crate::peer::Peer;
 use crate::{Error, SerializerSpec, TRANSPORT_RAW_SOCKET, TransportType};
 use async_trait::async_trait;
 use std::sync::Arc;

@@ -6,12 +6,12 @@ use crate::{
     values::{dictionary, handle_field, object_value, string_field},
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::async_::{
+use xconn::{
     router::{RealmConfig, Router},
     server::Server,
 };
 
-fn permissions(value: &Value) -> Result<Vec<xconn::async_::router::Permission>> {
+fn permissions(value: &Value) -> Result<Vec<xconn::router::Permission>> {
     let Value::List(values) = value else {
         return Err("permissions must be an array".into());
     };
@@ -23,7 +23,7 @@ fn permissions(value: &Value) -> Result<Vec<xconn::async_::router::Permission>> 
                 Some(Value::Str(policy)) if !policy.is_empty() => policy.as_str(),
                 _ => "exact",
             };
-            Ok(xconn::async_::router::Permission {
+            Ok(xconn::router::Permission {
                 uri: string_field(&fields, "uri")?,
                 matching: xconn::wampproto::routing::MatchPolicy::parse(policy).map_err(|e| e.message)?,
                 call: fields.get("call") == Some(&Value::Bool(true)),
@@ -35,7 +35,7 @@ fn permissions(value: &Value) -> Result<Vec<xconn::async_::router::Permission>> 
         .collect()
 }
 
-fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::async_::router::Authorizer> {
+fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::Authorizer> {
     let callbacks = get_callbacks(handle_field(fields, "callback")?)?;
     Ok(Arc::new(move |details, message| {
         let response = callbacks.call(
@@ -66,7 +66,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             }
 
             let management = if f.get("management") == Some(&Value::Bool(true)) {
-                use xconn::async_::router::Permission;
+                use xconn::router::Permission;
                 let config = RealmConfig {
                     roles: HashMap::from([
                         ("trusted".into(), vec![Permission::all()]),
@@ -85,7 +85,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     ..RealmConfig::default()
                 };
                 Some(
-                    xconn::async_::management::Management::start(r.clone(), Some(config))
+                    xconn::management::Management::start(r.clone(), Some(config))
                         .await
                         .map_err(|error| error.to_string())?,
                 )
@@ -218,7 +218,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             plain(Value::Null)
         }
         "websocket_protocols" => plain(Value::List(
-            xconn::async_::server::websocket_protocols()
+            xconn::server::websocket_protocols()
                 .into_iter()
                 .map(Value::Str)
                 .collect(),
@@ -232,7 +232,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 _ => return Err("expected supported protocols".into()),
             };
             plain(
-                xconn::async_::server::select_websocket_protocol(&string_field(&f, "offered")?, &supported)
+                xconn::server::select_websocket_protocol(&string_field(&f, "offered")?, &supported)
                     .map(|s| Value::Str(s.into()))
                     .unwrap_or(Value::Null),
             )
@@ -247,7 +247,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     let transport = string_field(&f, "transport")?;
                     #[cfg(feature = "yamux")]
                     if transport == "yamux" {
-                        let listener = xconn::async_::server::UnixServer::yamux(r, &path)
+                        let listener = xconn::server::UnixServer::yamux(r, &path)
                             .await
                             .map_err(|error| error.to_string())?;
                         return Ok(Output::resource(
@@ -258,7 +258,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     if transport != "websocket" && transport != "rawsocket" {
                         return Err("unsupported Unix listener transport".into());
                     }
-                    let listener = xconn::async_::server::UnixServer::listen(r, &path, transport == "websocket")
+                    let listener = xconn::server::UnixServer::listen(r, &path, transport == "websocket")
                         .await
                         .map_err(|error| error.to_string())?;
                     return Ok(Output::resource(

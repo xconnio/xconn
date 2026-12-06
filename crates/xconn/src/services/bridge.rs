@@ -1,10 +1,10 @@
 //! RPC forwarding without application-specific identity or authorization policy.
-use crate::async_::{
+use crate::wampproto::messages::schema::WireValue;
+use crate::{Error, RpcResult, StreamOptions, Value, WampError};
+use crate::{
     call::Call,
     session::{InvocationContext, Session, Subscription},
 };
-use crate::wampproto::messages::schema::WireValue;
-use crate::{Error, RpcResult, StreamOptions, Value, WampError};
 use std::{
     collections::HashMap,
     future::Future,
@@ -195,7 +195,7 @@ impl Forwarder {
         let _ = (context, target, args, direction);
         #[cfg(feature = "rpc-streams")]
         for value in args.iter_mut().flatten() {
-            if crate::async_::rpc_streams::token(value)?.is_none() {
+            if crate::rpc_streams::token(value)?.is_none() {
                 continue;
             }
             let (reference, incoming, outgoing) = match direction {
@@ -234,7 +234,7 @@ impl Forwarder {
                     _ = stopped.wait_for(|stopped| *stopped) => {},
                     _ = target.wait_disconnect() => {},
                     _ = cancelled => {},
-                    result = crate::async_::rpc_streams::forward(incoming, outgoing) => {
+                    result = crate::rpc_streams::forward(incoming, outgoing) => {
                         if let Err(error) = result {
                             tracing::warn!(%error, "RPC stream forwarding failed");
                         }

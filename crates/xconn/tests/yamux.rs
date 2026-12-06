@@ -3,12 +3,12 @@
 use std::{sync::Arc, time::Duration};
 use xconn::{
     CBORSerializerSpec, Result as RpcResult,
-    async_::{
+    wampproto::authenticators::anonymous::AnonymousAuthenticator,
+    {
         router::{RealmConfig, Router},
         server::Server,
         yamux,
     },
-    wampproto::authenticators::anonymous::AnonymousAuthenticator,
 };
 
 #[tokio::test]

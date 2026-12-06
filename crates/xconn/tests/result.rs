@@ -1,6 +1,6 @@
 #![cfg(feature = "async")]
 use std::time::Duration;
-use xconn::async_::router::{RealmConfig, Router};
+use xconn::router::{RealmConfig, Router};
 use xconn::wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::{JSONSerializerSpec, Payload, Result as RpcResult};
 

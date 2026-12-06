@@ -14,7 +14,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use xconn::{
     Result as RpcResult,
-    async_::{
+    {
         router::Router,
         server::Server,
         session::{Session, Subscription},
@@ -27,7 +27,7 @@ fn resources() -> &'static Mutex<HashMap<u64, Arc<Resource>>> {
 }
 
 pub(super) struct ForeignBase {
-    pub(super) peer: Arc<dyn xconn::async_::peer::Peer>,
+    pub(super) peer: Arc<dyn xconn::peer::Peer>,
     pub(super) details: xconn::SessionDetails,
     pub(super) serializer: Box<dyn xconn::wampproto::serializers::serializer::Serializer>,
     pub(super) transferred: std::sync::atomic::AtomicBool,
@@ -41,8 +41,8 @@ pub(super) fn get_base(handle: u64) -> Result<Arc<ForeignBase>> {
 }
 
 pub(super) enum Resource {
-    Discovery(Arc<xconn::async_::services::discovery::DiscoveryService>),
-    Bridge(Arc<xconn::async_::services::bridge::Bridge>),
+    Discovery(Arc<xconn::services::discovery::DiscoveryService>),
+    Bridge(Arc<xconn::services::bridge::Bridge>),
     #[cfg(feature = "quic")]
     Quic(crate::quic::Resource),
     #[cfg(feature = "quic")]
@@ -53,16 +53,16 @@ pub(super) enum Resource {
     WebRTC(webrtc::Resource),
     Router {
         router: Router,
-        _management: Option<Box<xconn::async_::management::Management>>,
+        _management: Option<Box<xconn::management::Management>>,
     },
     Session(Arc<ForeignSession>),
     #[cfg(feature = "webrtc")]
     SessionView(Arc<ForeignSession>),
     Listener(Server),
     #[cfg(unix)]
-    UnixListener(xconn::async_::server::UnixServer),
+    UnixListener(xconn::server::UnixServer),
     Callbacks(Arc<ForeignCallbacks>),
-    Stream(xconn::async_::call::Call),
+    Stream(xconn::call::Call),
     Base(Arc<ForeignBase>),
 }
 
@@ -162,7 +162,7 @@ pub(super) struct ForeignSession {
     pub(super) events: mpsc::Sender<Value>,
     pub(super) receiver: tokio::sync::Mutex<mpsc::Receiver<Value>>,
     pub(super) invocations: Mutex<HashMap<u64, oneshot::Sender<RpcResult>>>,
-    pub(super) invocation_contexts: Mutex<HashMap<u64, xconn::async_::session::InvocationContext>>,
+    pub(super) invocation_contexts: Mutex<HashMap<u64, xconn::session::InvocationContext>>,
     pub(super) subscriptions: Mutex<HashMap<u64, Arc<Subscription>>>,
     // A managed session's direct peer: the session ends once this has closed too.
     pub(super) direct: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,

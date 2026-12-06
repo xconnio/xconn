@@ -1,10 +1,10 @@
 use super::session::{Session, block_on};
-pub use crate::async_::router::{AuthenticationFactory, Authorizer, Permission, RealmConfig};
+pub use crate::router::{AuthenticationFactory, Authorizer, Permission, RealmConfig};
 use crate::{Error, SerializerSpec};
 
 #[derive(Clone, Default)]
 pub struct Router {
-    inner: crate::async_::router::Router,
+    inner: crate::router::Router,
 }
 
 impl Router {
@@ -33,7 +33,7 @@ impl Router {
         block_on(self.inner.connect(realm, spec, auth)).map(Session::from_async)
     }
 
-    pub fn as_async(&self) -> &crate::async_::router::Router {
+    pub fn as_async(&self) -> &crate::router::Router {
         &self.inner
     }
 
@@ -68,15 +68,15 @@ impl Router {
     }
 
     pub fn websocket(&self, addr: std::net::SocketAddr) -> Result<Server, Error> {
-        block_on(crate::async_::server::Server::websocket(self.inner.clone(), addr)).map(Server)
+        block_on(crate::server::Server::websocket(self.inner.clone(), addr)).map(Server)
     }
 
     pub fn rawsocket(&self, addr: std::net::SocketAddr) -> Result<Server, Error> {
-        block_on(crate::async_::server::Server::rawsocket(self.inner.clone(), addr)).map(Server)
+        block_on(crate::server::Server::rawsocket(self.inner.clone(), addr)).map(Server)
     }
 }
 
-pub struct Server(crate::async_::server::Server);
+pub struct Server(crate::server::Server);
 
 impl Server {
     pub fn local_addr(&self) -> std::net::SocketAddr {

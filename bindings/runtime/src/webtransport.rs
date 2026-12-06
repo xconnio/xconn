@@ -8,7 +8,7 @@ use crate::{
     values::{handle_field, session_fields, string_field},
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::async_::webtransport::{Connection, Listener};
+use xconn::webtransport::{Connection, Listener};
 
 pub(super) enum Resource {
     Connection(Arc<Connection>),

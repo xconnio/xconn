@@ -1,7 +1,7 @@
 #![cfg(feature = "wamp")]
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use xconn::{async_::client::Client, *};
+use xconn::{client::Client, *};
 use xconn_webrtc::wamp::{SignalingConfig, connect};
 
 fn auth() -> Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync> {

@@ -6,19 +6,19 @@ use crate::{
     values::{dictionary, handle_field, object_value, string_field},
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::async_::services::bridge::{Bridge, BridgeRoute, SessionFactory};
+use xconn::services::bridge::{Bridge, BridgeRoute, SessionFactory};
 
 pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Result<Output> {
     match method {
         "service_discovery_start" => {
-            use xconn::async_::services::discovery::{DiscoveryAction, DiscoveryService};
+            use xconn::services::discovery::{DiscoveryAction, DiscoveryService};
             let session = get_session(handle_field(&fields, "session")?)?;
             let prefix = string_field(&fields, "prefix")?;
             let callbacks = get_callbacks(handle_field(&fields, "callback")?)?;
             let policy = Arc::new(
-                move |caller: &xconn::async_::services::bridge::Caller,
+                move |caller: &xconn::services::bridge::Caller,
                       action,
-                      endpoint: &xconn::async_::services::discovery::Endpoint| {
+                      endpoint: &xconn::services::discovery::Endpoint| {
                     let action = match action {
                         DiscoveryAction::Advertise => "advertise",
                         DiscoveryAction::Discover => "discover",
@@ -53,7 +53,7 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
             Ok(Output::plain(Value::Null))
         }
         "service_discovery_request" => {
-            use xconn::async_::services::discovery::DiscoveryClient;
+            use xconn::services::discovery::DiscoveryClient;
             let session = get_session(handle_field(&fields, "session")?)?;
             let prefix = string_field(&fields, "prefix")?;
             let action = string_field(&fields, "action")?;
@@ -75,7 +75,7 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
             Ok(Output::plain(value))
         }
         "service_attachment_run" => {
-            use xconn::async_::services::attachment::{AttachmentOutcome, RetryPolicy, supervise};
+            use xconn::services::attachment::{AttachmentOutcome, RetryPolicy, supervise};
             let callbacks = get_callbacks(handle_field(&fields, "callback")?)?;
             let report = callbacks.clone();
             let policy = RetryPolicy {
@@ -179,10 +179,10 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
 }
 
 // A canceled factory future must still close a session returned by the host.
-struct PendingFactorySession(Option<xconn::async_::session::Session>);
+struct PendingFactorySession(Option<xconn::session::Session>);
 
 impl PendingFactorySession {
-    fn into_session(mut self) -> xconn::async_::session::Session {
+    fn into_session(mut self) -> xconn::session::Session {
         self.0.take().expect("factory session is present")
     }
 }

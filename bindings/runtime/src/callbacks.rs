@@ -219,7 +219,7 @@ impl xconn::wampproto::authenticators::server::ServerAuthenticator for ForeignSe
 
 pub(super) fn server_authentication(
     fields: &HashMap<String, Value>,
-) -> Result<Option<xconn::async_::router::AuthenticationFactory>> {
+) -> Result<Option<xconn::router::AuthenticationFactory>> {
     let Some(Value::Dict(auth)) = fields.get("server_auth") else {
         return Ok(None);
     };
@@ -259,7 +259,7 @@ impl ForeignPeer {
 }
 
 #[async_trait::async_trait]
-impl xconn::async_::peer::Peer for ForeignPeer {
+impl xconn::peer::Peer for ForeignPeer {
     fn kind(&self) -> xconn::TransportType {
         0
     }
@@ -283,16 +283,16 @@ impl xconn::async_::peer::Peer for ForeignPeer {
 }
 
 #[derive(Debug)]
-pub(super) struct SharedPeer(pub(super) Arc<dyn xconn::async_::peer::Peer>);
+pub(super) struct SharedPeer(pub(super) Arc<dyn xconn::peer::Peer>);
 
 #[async_trait::async_trait]
-impl xconn::async_::peer::Peer for SharedPeer {
+impl xconn::peer::Peer for SharedPeer {
     fn kind(&self) -> xconn::TransportType {
         self.0.kind()
     }
 
     #[cfg(feature = "rpc-streams")]
-    fn stream_opener(&self) -> Option<xconn::async_::peer::StreamOpener> {
+    fn stream_opener(&self) -> Option<xconn::peer::StreamOpener> {
         self.0.stream_opener()
     }
 
@@ -489,7 +489,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
 }
 
 /// Apply listener-specific authentication and heartbeat policy to a router clone.
-pub(super) fn server_router(fields: &HashMap<String, Value>) -> Result<xconn::async_::router::Router> {
+pub(super) fn server_router(fields: &HashMap<String, Value>) -> Result<xconn::router::Router> {
     let mut router = crate::resources::get_router(crate::values::handle_field(fields, "handle")?)?;
     if let Some(authentication) = server_authentication(fields)? {
         router = router.with_authentication(authentication);

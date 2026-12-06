@@ -9,7 +9,7 @@ mod rpc_authentication;
 use clap::Subcommand;
 use config::{Config, Result};
 use std::path::{Path, PathBuf};
-use xconn::async_::management::Management;
+use xconn::management::Management;
 
 #[derive(Subcommand)]
 pub enum Command {

@@ -1,6 +1,6 @@
 //! Blocking adapter over the single asynchronous session implementation.
 use super::types::{RegisterRequest, SubscribeRequest};
-use crate::async_::session::Session as AsyncSession;
+use crate::session::Session as AsyncSession;
 use crate::{
     CallRequest, Error, PublishRequest, PublishResponse, RegisterResponse, RpcResult, SessionDetails,
     SubscribeResponse, WampError,
@@ -71,7 +71,7 @@ impl Session {
         struct Adapter(std::sync::Arc<dyn super::peer::Peer>);
 
         #[async_trait::async_trait]
-        impl crate::async_::peer::Peer for Adapter {
+        impl crate::peer::Peer for Adapter {
             fn kind(&self) -> usize {
                 self.0.kind()
             }
@@ -117,7 +117,7 @@ impl Session {
 
     pub(crate) fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
         let handler = request.callback();
-        let request = crate::async_::types::RegisterRequest::new(request.procedure(), move |invocation| async move {
+        let request = crate::types::RegisterRequest::new(request.procedure(), move |invocation| async move {
             tokio::task::spawn_blocking(move || handler(invocation))
                 .await
                 .unwrap_or_else(|_| crate::RpcResult::error("wamp.error.runtime_error"))
@@ -128,7 +128,7 @@ impl Session {
 
     pub(crate) fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
         let handler = request.callback();
-        let request = crate::async_::types::SubscribeRequest::new(request.topic(), move |event| async move {
+        let request = crate::types::SubscribeRequest::new(request.topic(), move |event| async move {
             let _ = tokio::task::spawn_blocking(move || handler(event)).await;
         })
         .with_options(request.options().clone());
@@ -190,7 +190,7 @@ impl Session {
 
 #[derive(Clone)]
 pub struct InvocationContext {
-    inner: crate::async_::session::InvocationContext,
+    inner: crate::session::InvocationContext,
 }
 
 impl std::ops::Deref for InvocationContext {

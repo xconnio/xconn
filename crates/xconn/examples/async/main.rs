@@ -1,5 +1,5 @@
-use xconn::async_::client::connect_anonymous;
-use xconn::async_::types::{Event, Invocation, Result as RpcResult};
+use xconn::client::connect_anonymous;
+use xconn::types::{Event, Invocation, Result as RpcResult};
 
 #[tokio::main]
 async fn main() {

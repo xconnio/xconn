@@ -7,7 +7,7 @@ impl CallBuilder<'_> {
     }
 
     pub fn stream_with(self, options: crate::StreamOptions) -> std::result::Result<super::call::Call, crate::Error> {
-        super::session::block_on(super::super::async_::call::Call::open(
+        super::session::block_on(super::super::call::Call::open(
             self.session.as_async(),
             self.request,
             options,

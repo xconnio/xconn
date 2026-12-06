@@ -3,11 +3,11 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Call {
-    inner: crate::async_::call::Call,
+    inner: crate::call::Call,
 }
 
 impl Call {
-    pub(crate) fn new(inner: crate::async_::call::Call) -> Self {
+    pub(crate) fn new(inner: crate::call::Call) -> Self {
         Self { inner }
     }
 

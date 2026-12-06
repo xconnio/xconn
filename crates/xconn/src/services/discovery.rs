@@ -4,7 +4,7 @@
 //! announcing session and disappear on leave. The hosting realm must disclose
 //! callers and enable session meta events. No roles or URI permissions are imposed.
 use super::bridge::Caller;
-use crate::async_::session::{Session, Subscription};
+use crate::session::{Session, Subscription};
 use crate::wampproto::messages::schema::WireValue;
 use crate::{Error, RpcResult, Value};
 use std::{

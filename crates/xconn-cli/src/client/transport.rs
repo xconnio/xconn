@@ -11,7 +11,8 @@ use std::{io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 use url::{Position, Url};
 use xconn::{
     SerializerSpec,
-    async_::{
+    wampproto::authenticators::authenticator::ClientAuthenticator,
+    {
         client::Client,
         joiner::{WebSocketJoiner, join},
         quic,
@@ -19,7 +20,6 @@ use xconn::{
         session::Session,
         webtransport, yamux,
     },
-    wampproto::authenticators::authenticator::ClientAuthenticator,
 };
 
 #[derive(Args)]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use xconn::{
     CBORSerializerSpec, Result as RpcResult,
-    async_::{
+    {
         quic,
         router::{RealmConfig, Router},
         server::Server,
