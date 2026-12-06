@@ -161,7 +161,9 @@ impl Connection {
                 tokio::time::sleep(Duration::from_millis(250 * index as u64)).await;
                 let local = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
                 let mut config = ClientConfig::builder()
-                    .with_bind_address(local.parse().unwrap())
+                    .with_bind_socket(
+                        super::udp::socket(local.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?,
+                    )
                     .with_custom_tls(tls)
                     .build();
                 config.set_dns_resolver(ResolvedAddress(address));
@@ -259,8 +261,14 @@ async fn connect_within_timeout(
 /// Trust servers by certificate SHA-256 hashes, as browsers do for `serverCertificateHashes`.
 /// The same rules apply: an ECDSA P-256 certificate valid for at most two weeks.
 pub fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u8; 32]>) -> ClientConfig {
-    ClientConfig::builder()
-        .with_bind_default()
+    let builder = ClientConfig::builder();
+    let socket =
+        super::udp::socket("[::]:0".parse().unwrap()).or_else(|_| super::udp::socket("0.0.0.0:0".parse().unwrap()));
+    let builder = match socket {
+        Ok(socket) => builder.with_bind_socket(socket),
+        Err(_) => builder.with_bind_default(),
+    };
+    builder
         .with_server_certificate_hashes(hashes.into_iter().map(backend::tls::Sha256Digest::new))
         .build()
 }
@@ -371,8 +379,8 @@ impl Listener {
             .first()
             .ok_or_else(|| Error::new("empty certificate chain"))?
             .to_vec();
-        let endpoint =
-            quinn::Endpoint::server(server_config(certificates, key)?, addr).map_err(|e| Error::new(e.to_string()))?;
+        let endpoint = super::udp::endpoint(addr, Some(server_config(certificates, key)?))
+            .map_err(|e| Error::new(e.to_string()))?;
         Self::with_source(router, endpoint, Source::Endpoint, certificate, path, serializers)
     }
 
@@ -476,7 +484,7 @@ impl Listener {
             "[::]:0"
         };
         Ok(ClientConfig::builder()
-            .with_bind_address(local.parse().unwrap())
+            .with_bind_socket(super::udp::socket(local.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?)
             .with_custom_tls(tls)
             .build())
     }

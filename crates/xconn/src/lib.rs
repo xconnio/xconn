@@ -45,6 +45,9 @@ pub mod webtransport;
 #[cfg(all(feature = "quic", feature = "webtransport"))]
 pub mod quic_webtransport;
 
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+mod udp;
+
 #[cfg(feature = "async")]
 pub mod management;
 

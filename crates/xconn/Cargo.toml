@@ -17,13 +17,14 @@ default = ["async"]
 sync = ["mio", "async"]
 async = ["tokio", "tokio-tungstenite", "futures-util", "async-trait"]
 
-quic = ["async", "dep:quinn", "dep:rcgen"]
-webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen"]
+quic = ["async", "dep:quinn", "dep:rcgen", "dep:socket2", "dep:tracing"]
+webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2", "dep:tracing"]
 
 [dependencies]
 yamux = { version = "0.14", optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
+socket2 = { version = "0.6", optional = true }
 xconn-crypto = { version = "0.8.1", path = "../xconn-crypto", optional = true }
 # base dependencies
 wampproto = { version = "0.8.1", path = "../wampproto" }
