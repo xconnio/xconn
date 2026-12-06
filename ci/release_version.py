@@ -21,6 +21,7 @@ def check_versions(tag, root=ROOT):
         (f"crates/{crate}/Cargo.toml", r'^version = "([^"]+)"$') for crate in crates
     ]
     for filename, pattern in manifests + [
+        ("crates/xconn-cli/Cargo.toml", r'^version = "([^"]+)"$'),
         ("bindings/ffi/Cargo.toml", r'^version = "([^"]+)"$'),
         ("bindings/python/pyproject.toml", r'^version = "([^"]+)"$'),
         ("bindings/dart/pubspec.yaml", r"^version: (\S+)$"),

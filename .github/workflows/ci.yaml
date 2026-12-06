@@ -104,7 +104,7 @@ jobs:
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn --no-default-features --features sync
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
-        run: cargo check --locked -p xconn --no-default-features --features router --bin xconn
+        run: cargo check --locked -p xconn-cli
       - if: runner.os == 'Linux'
         run: cargo package --locked -p wampproto
       - if: runner.os == 'Linux'
@@ -173,9 +173,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-test-helpers
-      - run: >-
-          cargo build --locked -p xconn --features router,services
-          --bin xconn --example discovery --example streaming_peer
+      - run: cargo build --locked -p xconn-cli
+      - run: cargo build --locked -p xconn --features services --example discovery --example streaming_peer
       - run: cargo build --locked -p xconn-binding-runtime --all-features --example transport_peer
       - run: >-
           tar -cf "$RUNNER_TEMP/test-helpers.tar"

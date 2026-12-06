@@ -3352,24 +3352,13 @@ name = "xconn"
 version = "0.8.1"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
- "clap",
- "clap_complete",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "mio",
  "quinn",
  "rcgen",
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2",
- "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -3415,6 +3404,38 @@ dependencies = [
  "wasm-bindgen",
  "xconn-crypto",
  "xconn-framing",
+]
+
+[[package]]
+name = "xconn-cli"
+version = "0.8.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "clap",
+ "clap_complete",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "quinn",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite",
+ "url",
+ "wampproto",
+ "xconn",
 ]
 
 [[package]]
