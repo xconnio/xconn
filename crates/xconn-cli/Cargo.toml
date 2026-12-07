@@ -18,6 +18,7 @@ doc = false
 [dependencies]
 xconn = { version = "0.8.1", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams", "stun"] }
 wampproto = { version = "0.8.1", path = "../wampproto" }
+xconn-iam = { path = "../xconn-iam", features = ["sqlite", "postgres"] }
 
 async-trait = "0.1.88"
 base64 = "0.23"

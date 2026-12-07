@@ -1872,3 +1872,106 @@ listen:
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn iam_accounts_sign_up_and_sign_in_with_a_key_or_password() {
+    use std::collections::HashMap;
+    use wampproto::authenticators::{
+        authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator, wampcra::WAMPCRAAuthenticator,
+    };
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let files = Files::new();
+        let path = files.0.join("config.yaml");
+        std::fs::write(
+            &path,
+            "version: '1'
+listen:
+  websocket: {address: '127.0.0.1:0', serializers: [json]}
+realms:
+  realm:
+    disclose_caller: true
+    anonymous_role: anonymous
+    roles:
+      anonymous:
+        - {uri: io.xconn.iam.account.create, match: exact, allow: [call]}
+        - {uri: io.xconn.iam.account.verify, match: exact, allow: [call]}
+        - {uri: test.email.send, match: exact, allow: [register]}
+      user:
+        - {uri: io.xconn.iam., allow: [call]}
+iam:
+  realm: realm
+  role: user
+  store: {sqlite: iam.db}
+  sender: {procedure: test.email.send}
+",
+        )
+        .unwrap();
+        let (_child, address) = start(&path).await;
+        let url = format!("ws://{address}");
+        let connect = |authenticator: Box<dyn ClientAuthenticator>| {
+            let url = url.clone();
+            async move {
+                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                    .connect(&url, "realm")
+                    .await
+            }
+        };
+
+        let mailer = connect(Box::<AnonymousAuthenticator>::default()).await.unwrap();
+        let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        let registration = mailer
+            .register("test.email.send", move |invocation| {
+                let _ = codes.send(invocation.args.clone());
+                async { RpcResult::default() }
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(registration.error.is_none());
+
+        let email = "alice@example.com";
+        let password = "Correct-horse1";
+        let created = mailer
+            .call("io.xconn.iam.account.create")
+            .args(vec![email.into(), "Alice".into(), password.into()])
+            .send()
+            .await
+            .unwrap();
+        assert!(created.error.is_none(), "{:?}", created.error);
+        let message = inbox.recv().await.unwrap();
+        let [Value::Str(to), Value::Str(code), Value::Str(purpose)] = message.as_slice() else {
+            panic!("expected to, code and purpose");
+        };
+        assert_eq!((to.as_str(), purpose.as_str()), (email, "verify"));
+
+        let signer = || Box::new(CryptoSignAuthenticator::try_new("", &"42".repeat(32), HashMap::new()).unwrap());
+        let Value::Str(key) = signer().auth_extra()["pubkey"].clone() else {
+            panic!("expected a public key");
+        };
+        assert!(connect(signer()).await.is_err(), "a key works only once verified");
+        let verified = mailer
+            .call("io.xconn.iam.account.verify")
+            .args(vec![email.into(), code.clone().into(), key.into()])
+            .send()
+            .await
+            .unwrap();
+        assert!(verified.error.is_none(), "{:?}", verified.error);
+
+        let by_key = connect(signer()).await.unwrap();
+        assert_eq!(by_key.details().authid(), email);
+        assert_eq!(by_key.details().auth_role(), "user");
+        let account = by_key.call("io.xconn.iam.account.get").send().await.unwrap();
+        assert!(account.error.is_none(), "{:?}", account.error);
+
+        let cra = |secret: &str| Box::new(WAMPCRAAuthenticator::new("Alice@Example.com", secret, HashMap::new()));
+        let by_password = connect(cra(password)).await.unwrap();
+        assert_eq!(by_password.details().authid(), email);
+        assert!(connect(cra("Wrong-horse1")).await.is_err());
+        let stranger = Box::new(CryptoSignAuthenticator::try_new("", &"43".repeat(32), HashMap::new()).unwrap());
+        assert!(connect(stranger).await.is_err());
+        assert!(files.0.join("iam.db").exists());
+    })
+    .await
+    .unwrap();
+}

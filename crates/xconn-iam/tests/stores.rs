@@ -11,7 +11,6 @@ use xconn_iam::{
     store::{MemoryStore, Store},
 };
 
-/// The stores under test; SQLite files are removed when it is dropped.
 struct Stores {
     stores: Vec<(&'static str, Arc<dyn Store>)>,
     files: Vec<std::path::PathBuf>,

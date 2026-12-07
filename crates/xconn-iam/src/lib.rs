@@ -18,7 +18,7 @@ pub use events::{EventPublisher, Events};
 pub use iam::{Clock, Config, Iam, IssuedKeys, PrincipalRef};
 pub use otp::OtpPolicy;
 pub use password::PasswordPolicy;
-pub use sender::{Message, Sender};
+pub use sender::{Message, ProcedureSender, Sender};
 pub use service::{DEFAULT_PREFIX, IamService, account_value, principal_value};
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], IamError> {

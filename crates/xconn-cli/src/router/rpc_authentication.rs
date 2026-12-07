@@ -177,14 +177,14 @@ fn integer(response: &HashMap<String, Value>, field: &str, default: i64) -> Resu
 }
 
 #[derive(Default)]
-struct PasswordAttempts {
+pub(super) struct PasswordAttempts {
     started: Option<Instant>,
     counts: HashMap<String, u8>,
 }
 
 impl PasswordAttempts {
     // Match the per-account limit used by Deskconn Hub.
-    fn admit(&mut self, authid: &str) -> bool {
+    pub(super) fn admit(&mut self, authid: &str) -> bool {
         if self
             .started
             .is_none_or(|start| start.elapsed() >= Duration::from_secs(15 * 60))

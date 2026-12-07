@@ -291,6 +291,33 @@ The [Deskconn staging example](../../docs/examples/deskconn-router.yaml)
 shows the Management RPCs, Hub role rules, and listener settings. Fill in the
 public keys and TLS file paths before validating or running it.
 
+### Accounts
+
+An optional `iam` section runs the [`xconn-iam`](../xconn-iam) account service
+on one realm. People sign up with an email, get codes by email, and sign in
+with a password (`wampcra`, the email as auth ID) or a registered key
+(`cryptosign`).
+
+```yaml
+iam:
+  realm: realm1
+  role: user                     # role of every signed-in account
+  prefix: io.xconn.iam           # optional; the default
+  store: {sqlite: iam.db}        # memory (default), {sqlite: path}, or
+                                 # {postgres: {url: 'postgres://...', schema: iam}}
+  sender: {procedure: com.example.email.send}   # or: log
+```
+
+The realm needs `disclose_caller: true` and the `role`. Give its anonymous
+role permission to call the sign-up procedures it should offer, such as
+`io.xconn.iam.account.create` and `io.xconn.iam.account.verify`. Users in the
+realm's `users:` sign in with their own credentials first.
+
+The sender procedure receives `[to, code, purpose]`, where `purpose` is
+`verify`, `login` or `password_reset`; the service that registers it delivers
+the code. `sender: log` writes codes to the router log instead, for
+development.
+
 ### Router management
 
 The router executable can expose the library's management WAMP procedures.

@@ -8,7 +8,6 @@ type SqlStore = PgStore;
 
 pub const DEFAULT_SCHEMA: &str = "iam";
 
-/// Stores in Postgres, in its own schema.
 pub struct PgStore {
     pool: PgPool,
 }

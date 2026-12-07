@@ -1,5 +1,6 @@
 mod cert_hash;
 mod config;
+mod iam;
 mod init;
 mod listener;
 mod logging;
@@ -61,6 +62,13 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
     let _management = match management_config {
         Some(config) => {
             Some(Management::start_with_provisioning(router.clone(), Some(config), config::provision_realm).await?)
+        }
+        None => None,
+    };
+    let _iam = match config.iam.take() {
+        Some(iam) => {
+            let local = config.credentials(&iam.realm);
+            Some(iam::IamRouter::start(router.clone(), iam, local).await?)
         }
         None => None,
     };

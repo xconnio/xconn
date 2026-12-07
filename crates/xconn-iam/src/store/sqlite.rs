@@ -5,7 +5,6 @@ use std::str::FromStr;
 type Db = sqlx::Sqlite;
 type SqlStore = SqliteStore;
 
-/// Stores in SQLite: IDs as text, times as Unix milliseconds.
 pub struct SqliteStore {
     pool: SqlitePool,
 }
@@ -14,12 +13,21 @@ impl SqliteStore {
     /// Opens `url` (`sqlite:///var/lib/xconn/iam.db`, `sqlite::memory:`), creating the
     /// database if needed, and brings its tables up to date.
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
-        let options = SqliteConnectOptions::from_str(url)
-            .map_err(backend)?
+        let options = SqliteConnectOptions::from_str(url).map_err(backend)?;
+        Self::open(options, url.contains(":memory:") || url.contains("mode=memory")).await
+    }
+
+    /// Opens the database file at `path`, which needn't be valid in a URL.
+    pub async fn open_file(path: &std::path::Path) -> Result<Self, StoreError> {
+        Self::open(SqliteConnectOptions::new().filename(path), false).await
+    }
+
+    async fn open(options: SqliteConnectOptions, memory: bool) -> Result<Self, StoreError> {
+        let options = options
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal);
-        let pool = if url.contains(":memory:") || url.contains("mode=memory") {
+        let pool = if memory {
             // An in-memory database lives only while a connection to it is open, and shared
             // connections lock whole tables, so it gets one connection that is never closed.
             SqlitePoolOptions::new()

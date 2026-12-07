@@ -382,10 +382,21 @@ impl Iam {
         Ok(account)
     }
 
+    /// The verified account with a password that `email` names, for password sign-in.
+    pub async fn account_for_login(&self, email: &str) -> Result<Option<Account>, IamError> {
+        let Ok(email) = normalize_email(email) else {
+            return Ok(None);
+        };
+        let account = self.store.account_by_email(&email).await?;
+        Ok(account.filter(|account| account.is_verified() && account.password.is_some()))
+    }
+
     /// The unexpired principal holding `public_key`, with its verified account: what a
     /// cryptosign authenticator must accept, and nothing else.
     pub async fn principal_for_login(&self, public_key: &str) -> Result<Option<(Account, Principal)>, IamError> {
-        let public_key = normalize_public_key(public_key)?;
+        let Ok(public_key) = normalize_public_key(public_key) else {
+            return Ok(None);
+        };
         let Some(principal) = self.store.principal_by_key(&public_key).await? else {
             return Ok(None);
         };
