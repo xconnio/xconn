@@ -38,6 +38,7 @@ struct File {
     realms: Vec<(String, RealmFile)>,
     management: Option<ManagementFile>,
     realm_source: Option<RealmSourceConfig>,
+    iam: Option<IamConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -142,7 +143,42 @@ pub struct Config {
     realms: Vec<Realm>,
     pub transports: Vec<Transport>,
     pub realm_source: Option<RealmSourceConfig>,
+    pub iam: Option<IamConfig>,
     authenticators: Authenticators,
+}
+
+pub const IAM_ROLE: &str = "xconn.iam";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IamConfig {
+    pub realm: String,
+    pub prefix: Option<String>,
+    /// The role of accounts signed in with a password or key.
+    pub role: String,
+    #[serde(default)]
+    pub store: IamStore,
+    pub sender: IamSender,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum IamStore {
+    #[default]
+    Memory,
+    Sqlite(PathBuf),
+    Postgres {
+        url: String,
+        schema: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum IamSender {
+    /// Logs codes instead of sending them; for development.
+    Log,
+    Procedure(String),
 }
 
 #[derive(Deserialize)]
@@ -203,7 +239,7 @@ pub fn provision_realm(name: &str, spec: &Value) -> std::result::Result<RealmCon
             provision.meta_api,
             false,
         )?;
-        validate_realms(std::slice::from_ref(&realm), &authenticators, false)?;
+        validate_realms(std::slice::from_ref(&realm), &authenticators, false, None)?;
         realm.router_config(authenticators)
     };
     provision().map_err(|error| xconn::Error::new(error.to_string()))
@@ -437,12 +473,21 @@ impl Config {
             authenticators.extend(credentials);
         }
 
+        let mut iam = file.iam;
+        if let Some(IamConfig {
+            store: IamStore::Sqlite(path),
+            ..
+        }) = &mut iam
+        {
+            resolve(path);
+        }
         let config = Self {
             loglevel: file.loglevel,
             management,
             realms,
             transports,
             realm_source: file.realm_source,
+            iam,
             authenticators,
         };
         config.validate()?;
@@ -458,7 +503,47 @@ impl Config {
             return Err("at least one realm and transport are required".into());
         }
 
-        validate_realms(&self.realms, &self.authenticators, self.management)?;
+        if let Some(iam) = &self.iam {
+            if self.management && iam.realm == management::REALM {
+                return Err("iam can't run on the management realm".into());
+            }
+            let realm = self
+                .realms
+                .iter()
+                .find(|realm| realm.name == iam.realm)
+                .ok_or_else(|| format!("iam realm {} is not configured in realms:", iam.realm))?;
+            if !realm.disclose_caller {
+                return Err(format!("iam realm {} requires disclose_caller: true", iam.realm).into());
+            }
+            if !realm.roles.iter().any(|role| role.name == iam.role) {
+                return Err(format!("iam role {} is not a role of realm {}", iam.role, iam.realm).into());
+            }
+            if realm.roles.iter().any(|role| role.name == IAM_ROLE) {
+                return Err(format!("role {IAM_ROLE} is reserved for the iam service").into());
+            }
+            if self
+                .realm_source
+                .as_ref()
+                .is_some_and(|source| source.control_realm == iam.realm)
+            {
+                return Err("iam and realm_source can't share a realm".into());
+            }
+            if iam.prefix.as_deref().is_some_and(|prefix| !valid_uri(prefix)) {
+                return Err("iam prefix must be a URI".into());
+            }
+            if let IamSender::Procedure(uri) = &iam.sender
+                && !valid_uri(uri)
+            {
+                return Err("iam sender procedure must be a URI".into());
+            }
+        }
+
+        validate_realms(
+            &self.realms,
+            &self.authenticators,
+            self.management,
+            self.iam.as_ref().map(|iam| iam.realm.as_str()),
+        )?;
 
         if let Some(source) = &self.realm_source {
             let control = self
@@ -659,6 +744,10 @@ impl Config {
             .map(|realm| realm.name.as_str())
     }
 
+    pub fn credentials(&self, realm: &str) -> Authenticators {
+        self.authenticators.for_realm(realm)
+    }
+
     pub fn source_credentials(&self) -> Authenticators {
         self.realm_source
             .as_ref()
@@ -673,6 +762,9 @@ impl Config {
 
         for realm in &self.realms {
             let mut config = realm.router_config(self.authenticators.for_realm(&realm.name))?;
+            if self.iam.as_ref().is_some_and(|iam| iam.realm == realm.name) {
+                config.roles.insert(IAM_ROLE.into(), vec![Rule::all()]);
+            }
             if self.management && realm.name == management::REALM {
                 config.roles.insert(management::INTERNAL_ROLE.into(), vec![Rule::all()]);
                 config.disclose_caller = true;
@@ -968,7 +1060,13 @@ impl Role {
     }
 }
 
-fn validate_realms(realm_configs: &[Realm], authenticators: &Authenticators, management_enabled: bool) -> Result<()> {
+/// `iam_realm` signs its accounts in through IAM, so it needs no configured users.
+fn validate_realms(
+    realm_configs: &[Realm],
+    authenticators: &Authenticators,
+    management_enabled: bool,
+    iam_realm: Option<&str>,
+) -> Result<()> {
     let mut realms = HashMap::new();
 
     for realm in realm_configs {
@@ -1040,10 +1138,11 @@ fn validate_realms(realm_configs: &[Realm], authenticators: &Authenticators, man
     }
 
     for realm in realm_configs {
-        if !authenticators
-            .entries()
-            .iter()
-            .any(|(_, items)| items.iter().any(|i| i.realm == realm.name))
+        if Some(realm.name.as_str()) != iam_realm
+            && !authenticators
+                .entries()
+                .iter()
+                .any(|(_, items)| items.iter().any(|i| i.realm == realm.name))
         {
             return Err(format!("realm {} has no users and no anonymous role", realm.name).into());
         }
@@ -1251,6 +1350,64 @@ realms: {realm1: {anonymous_role: guest, roles: {guest: [{uri: '', allow: [call]
             tls("webtransport", "0.0.0.0:8084"),
             Some("/etc/xconn/own.pem".to_owned())
         );
+    }
+
+    #[test]
+    fn iam_requires_a_realm_that_discloses_callers_and_has_its_role() {
+        let config = |realm: &str, iam: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {{websocket: {{address: 127.0.0.1:8080, serializers: [json]}}}}
+realms: {{realm1: {{{realm}}}}}
+iam: {{{iam}}}
+"
+            ))
+        };
+        let disclose = "disclose_caller: true, roles: {user: []}";
+        let valid = "realm: realm1, role: user, sender: log";
+        let parsed = config(disclose, &format!("{valid}, store: {{sqlite: iam.db}}")).unwrap();
+        let Some(IamConfig {
+            store: IamStore::Sqlite(path),
+            ..
+        }) = parsed.iam
+        else {
+            panic!("expected a SQLite store");
+        };
+        assert_eq!(path, Path::new("/etc/xconn/iam.db"));
+        let postgres = format!("{valid}, store: {{postgres: {{url: 'postgres://localhost/db'}}}}");
+        assert!(config(disclose, &postgres).is_ok());
+
+        for (realm, iam, error) in [
+            ("roles: {user: []}", valid, "requires disclose_caller"),
+            (disclose, "realm: realm1, role: absent, sender: log", "is not a role"),
+            (disclose, "realm: other, role: user, sender: log", "is not configured"),
+            (
+                disclose,
+                "realm: realm1, role: user, sender: log, prefix: 'io..iam'",
+                "prefix must be a URI",
+            ),
+            (
+                disclose,
+                "realm: realm1, role: user, sender: {procedure: 'a b'}",
+                "procedure must be a URI",
+            ),
+            (
+                disclose,
+                "realm: realm1, role: user, sender: log, store: {redis: x}",
+                "unknown variant",
+            ),
+            (
+                "disclose_caller: true, roles: {user: [], xconn.iam: []}",
+                valid,
+                "is reserved",
+            ),
+        ] {
+            let error_text = config(realm, iam)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(error_text.contains(error), "{iam}: {error_text}");
+        }
     }
 
     #[test]

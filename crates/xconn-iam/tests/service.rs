@@ -40,7 +40,7 @@ async fn procedures_serve_the_account_flow() {
             .await
             .unwrap();
         let h = Harness::new();
-        let service = IamService::start(host, h.iam.clone(), None).await.unwrap();
+        let service = IamService::start(host, h.iam.clone(), None, None).await.unwrap();
 
         let guest = router
             .connect_internal("lab", "registrar", "trusted", Box::new(JSONSerializerSpec))
@@ -119,7 +119,7 @@ async fn invalid_prefix_is_rejected() {
         .await
         .unwrap();
     assert!(
-        IamService::start(host, Harness::new().iam, Some("lab..iam"))
+        IamService::start(host, Harness::new().iam, Some("lab..iam"), None)
             .await
             .is_err()
     );
@@ -139,7 +139,7 @@ async fn login_principals_and_events_over_wamp() {
 
         let mut h = Harness::new();
         h.with_events(Arc::new(EventPublisher::new(connect("events").await.unwrap(), None)));
-        let service = IamService::start(connect("iam").await.unwrap(), h.iam.clone(), None)
+        let service = IamService::start(connect("iam").await.unwrap(), h.iam.clone(), None, None)
             .await
             .unwrap();
 
@@ -240,6 +240,41 @@ async fn login_principals_and_events_over_wamp() {
 
         service.close().await.unwrap();
         router.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_service_role_keeps_other_identities_off_accounts() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let router = Router::new();
+        let mut config = RealmConfig {
+            disclose_caller: true,
+            ..Default::default()
+        };
+        config
+            .roles
+            .insert("user".into(), vec![xconn::router::Permission::all()]);
+        router.add_realm("lab", config).unwrap();
+        let connect = |role: &'static str| router.connect_internal("lab", EMAIL, role, Box::new(JSONSerializerSpec));
+        let h = Harness::new();
+        h.iam
+            .create_account(EMAIL, "Alice", Some(PASSWORD.into()))
+            .await
+            .unwrap();
+        let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some("user"))
+            .await
+            .unwrap();
+
+        let get =
+            |session: Session| async move { call(&session, "io.xconn.iam.account.get", vec![], HashMap::new()).await };
+        assert_eq!(
+            get(connect("trusted").await.unwrap()).await,
+            Err(error::USER_NOT_AUTHORIZED.into())
+        );
+        assert!(get(connect("user").await.unwrap()).await.is_ok());
+        service.close().await.unwrap();
     })
     .await
     .unwrap();
