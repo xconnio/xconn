@@ -22,10 +22,10 @@ async fn sign_up_and_verify() {
     let derived = derive_wamp_cra_key(PASSWORD, &password.salt, password.iterations, 32).unwrap();
     assert_eq!(derived, password.hash);
 
-    let verified = h.iam.verify_account(EMAIL, &h.outbox.code(EMAIL)).await.unwrap();
+    let (verified, _) = h.iam.verify_account(EMAIL, &h.outbox.code(EMAIL), None).await.unwrap();
     assert!(verified.is_verified());
 
-    let error = h.iam.verify_account(EMAIL, "000000").await.unwrap_err();
+    let error = h.iam.verify_account(EMAIL, "000000", None).await.unwrap_err();
     assert_eq!(error.uri, error::USER_ALREADY_VERIFIED);
 }
 
@@ -83,15 +83,15 @@ async fn wrong_guesses_lock_the_code() {
     let wrong = if code == "000000" { "111111" } else { "000000" };
 
     for _ in 0..5 {
-        let error = h.iam.verify_account(EMAIL, wrong).await.unwrap_err();
+        let error = h.iam.verify_account(EMAIL, wrong, None).await.unwrap_err();
         assert_eq!(error.uri, error::OTP_INVALID);
     }
-    let error = h.iam.verify_account(EMAIL, &code).await.unwrap_err();
+    let error = h.iam.verify_account(EMAIL, &code, None).await.unwrap_err();
     assert_eq!(error.uri, error::OTP_TOO_MANY_ATTEMPTS);
 
     h.advance_secs(60);
     h.iam.resend_verification(EMAIL).await.unwrap();
-    h.iam.verify_account(EMAIL, &h.outbox.code(EMAIL)).await.unwrap();
+    h.iam.verify_account(EMAIL, &h.outbox.code(EMAIL), None).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -106,7 +106,7 @@ async fn concurrent_wrong_guesses_are_all_counted() {
 
     let guesses = (0..20).map(|_| {
         let iam = h.iam.clone();
-        tokio::spawn(async move { iam.verify_account(EMAIL, wrong).await.unwrap_err().uri })
+        tokio::spawn(async move { iam.verify_account(EMAIL, wrong, None).await.unwrap_err().uri })
     });
     let mut invalid = 0;
     for guess in guesses {
@@ -131,7 +131,7 @@ async fn codes_expire_and_are_single_use_per_purpose() {
     );
 
     h.advance_secs(5 * 60 + 1);
-    let error = h.iam.verify_account(EMAIL, &code).await.unwrap_err();
+    let error = h.iam.verify_account(EMAIL, &code, None).await.unwrap_err();
     assert_eq!(error.uri, error::OTP_INVALID);
 }
 
@@ -193,7 +193,7 @@ async fn a_reset_request_leaves_the_verification_code_alone() {
     let error = h.iam.forgot_password(EMAIL).await.unwrap_err();
     assert_eq!(error.uri, error::OTP_LIMIT_EXCEEDED);
 
-    h.iam.verify_account(EMAIL, &verification).await.unwrap();
+    h.iam.verify_account(EMAIL, &verification, None).await.unwrap();
 }
 
 #[tokio::test]

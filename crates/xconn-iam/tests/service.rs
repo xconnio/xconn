@@ -1,13 +1,13 @@
 mod support;
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use support::{Harness, PASSWORD};
 use xconn::{
     JSONSerializerSpec, Value,
     router::{RealmConfig, Router},
     session::Session,
 };
-use xconn_iam::{IamService, error};
+use xconn_iam::{EventPublisher, IamService, error};
 
 const EMAIL: &str = "alice@example.com";
 
@@ -123,4 +123,124 @@ async fn invalid_prefix_is_rejected() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn login_principals_and_events_over_wamp() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let router = Router::new();
+        let config = RealmConfig {
+            disclose_caller: true,
+            ..Default::default()
+        };
+        router.add_realm("lab", config).unwrap();
+        let connect =
+            |authid: &'static str| router.connect_internal("lab", authid, "trusted", Box::new(JSONSerializerSpec));
+
+        let mut h = Harness::new();
+        h.with_events(Arc::new(EventPublisher::new(connect("events").await.unwrap(), None)));
+        let service = IamService::start(connect("iam").await.unwrap(), h.iam.clone(), None)
+            .await
+            .unwrap();
+
+        let watcher = connect("watcher").await.unwrap();
+        let (sender, mut added) = tokio::sync::mpsc::unbounded_channel();
+        watcher
+            .subscribe("io.xconn.iam.principal.on_add", move |event| {
+                let sender = sender.clone();
+                async move {
+                    let _ = sender.send(event.args);
+                }
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let guest = connect("registrar").await.unwrap();
+        call(
+            &guest,
+            "io.xconn.iam.account.create",
+            vec![str(EMAIL), str("Alice"), str(PASSWORD)],
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let code = h.outbox.code(EMAIL);
+        let verified = call(
+            &guest,
+            "io.xconn.iam.account.verify",
+            vec![str(EMAIL), str(&code), str(&"a".repeat(64))],
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let Value::Dict(fields) = verified else {
+            panic!("expected a dict")
+        };
+        assert!(matches!(&fields["account"], Value::Dict(_)));
+        let Value::Dict(principal) = &fields["principal"] else {
+            panic!("expected a principal")
+        };
+        assert_eq!(principal["public_key"], str(&"a".repeat(64)));
+
+        let event = added.recv().await.unwrap();
+        assert_eq!(event[0], str(EMAIL));
+
+        let error = call(&guest, "io.xconn.iam.account.login", vec![str(EMAIL)], HashMap::new()).await;
+        assert_eq!(
+            error.unwrap_err(),
+            error::USER_NOT_AUTHORIZED,
+            "login is for the caller's own account"
+        );
+
+        let alice = connect(EMAIL).await.unwrap();
+        call(&alice, "io.xconn.iam.account.login", vec![str(EMAIL)], HashMap::new())
+            .await
+            .unwrap();
+        let code = h.outbox.code(EMAIL);
+        call(
+            &alice,
+            "io.xconn.iam.account.login.verify",
+            vec![str(EMAIL), str(&code), str(&"b".repeat(64))],
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+
+        h.advance_secs(61);
+        call(&alice, "io.xconn.iam.account.login", vec![str(EMAIL)], HashMap::new())
+            .await
+            .unwrap();
+        let code = h.outbox.code(EMAIL);
+        let device = vec![str(&code), str(&"c".repeat(64)), str("phone-1"), str("Phone")];
+        call(&alice, "io.xconn.iam.principal.add", device, HashMap::new())
+            .await
+            .unwrap();
+        let rotate = vec![str(&"c".repeat(64)), str(&"d".repeat(64))];
+        let error = call(&alice, "io.xconn.iam.principal.rotate", rotate, HashMap::new()).await;
+        assert_eq!(
+            error.unwrap_err(),
+            error::USER_NOT_AUTHORIZED,
+            "an internal session proved no key"
+        );
+        let kwargs = HashMap::from([("device_id".into(), str("phone-1"))]);
+        call(&alice, "io.xconn.iam.principal.delete", vec![], kwargs)
+            .await
+            .unwrap();
+        let error = call(&alice, "io.xconn.iam.principal.delete", vec![], HashMap::new()).await;
+        assert_eq!(error.unwrap_err(), error::INVALID_ARGUMENT);
+
+        let Value::List(principals) = call(&alice, "io.xconn.iam.principal.list", vec![], HashMap::new())
+            .await
+            .unwrap()
+        else {
+            panic!("expected a list")
+        };
+        assert_eq!(principals.len(), 2, "the verified key and the login key");
+
+        service.close().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
 }

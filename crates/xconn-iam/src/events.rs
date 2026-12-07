@@ -1,0 +1,66 @@
+use crate::model::{Account, Principal};
+use crate::service::{DEFAULT_PREFIX, account_value, principal_value};
+use async_trait::async_trait;
+use xconn::{Value, session::Session};
+
+/// Called after a change is stored. Implementations shouldn't fail the change, so
+/// nothing is returned.
+#[async_trait]
+pub trait Events: Send + Sync {
+    async fn principal_added(&self, _account: &Account, _principal: &Principal) {}
+    async fn principal_removed(&self, _account: &Account, _principal: &Principal) {}
+    /// `principals` are the keys the account had.
+    async fn account_deleted(&self, _account: &Account, _principals: &[Principal]) {}
+}
+
+pub(crate) struct NoEvents;
+
+impl Events for NoEvents {}
+
+/// Publishes changes under the service's root prefix:
+///
+/// | Topic | Arguments |
+/// | --- | --- |
+/// | `<root>.principal.on_add` | email, principal |
+/// | `<root>.principal.on_remove` | email, principal |
+/// | `<root>.account.on_delete` | account, principals |
+pub struct EventPublisher {
+    session: Session,
+    prefix: String,
+}
+
+impl EventPublisher {
+    pub fn new(session: Session, prefix: Option<&str>) -> Self {
+        Self {
+            session,
+            prefix: prefix.unwrap_or(DEFAULT_PREFIX).into(),
+        }
+    }
+
+    async fn publish(&self, topic: &str, args: Vec<Value>) {
+        let _ = self
+            .session
+            .publish(&format!("{}.{topic}", self.prefix))
+            .args(args)
+            .await;
+    }
+}
+
+#[async_trait]
+impl Events for EventPublisher {
+    async fn principal_added(&self, account: &Account, principal: &Principal) {
+        let args = vec![Value::Str(account.email.clone()), principal_value(principal)];
+        self.publish("principal.on_add", args).await;
+    }
+
+    async fn principal_removed(&self, account: &Account, principal: &Principal) {
+        let args = vec![Value::Str(account.email.clone()), principal_value(principal)];
+        self.publish("principal.on_remove", args).await;
+    }
+
+    async fn account_deleted(&self, account: &Account, principals: &[Principal]) {
+        let principals = Value::List(principals.iter().map(principal_value).collect());
+        self.publish("account.on_delete", vec![account_value(account), principals])
+            .await;
+    }
+}

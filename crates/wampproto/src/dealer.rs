@@ -344,6 +344,11 @@ impl Dealer {
                     details.insert("caller".into(), Value::UInt(session as u64));
                     details.insert("caller_authid".into(), Value::Str(caller.authid.clone()));
                     details.insert("caller_authrole".into(), Value::Str(caller.auth_role.clone()));
+                    if let ("cryptosign", Some(Value::Str(key))) =
+                        (caller.auth_method.as_str(), caller.auth_extra.get("pubkey"))
+                    {
+                        details.insert("caller_pubkey".into(), Value::Str(key.clone()));
+                    }
                 }
 
                 let mut out = BTreeMap::from([

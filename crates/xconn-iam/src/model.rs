@@ -1,8 +1,13 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Milliseconds since the Unix epoch.
 pub type Timestamp = i64;
+
+/// Saturates, so an absurdly long policy duration can't wrap into the past.
+pub(crate) fn millis(duration: Duration) -> Timestamp {
+    Timestamp::try_from(duration.as_millis()).unwrap_or(Timestamp::MAX)
+}
 
 pub fn now() -> Timestamp {
     SystemTime::now()
@@ -42,6 +47,7 @@ pub struct Password {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OtpPurpose {
     Verify,
+    Login,
     PasswordReset,
 }
 
@@ -49,6 +55,7 @@ impl OtpPurpose {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Verify => "verify",
+            Self::Login => "login",
             Self::PasswordReset => "password_reset",
         }
     }
@@ -56,9 +63,32 @@ impl OtpPurpose {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "verify" => Some(Self::Verify),
+            "login" => Some(Self::Login),
             "password_reset" => Some(Self::PasswordReset),
             _ => None,
         }
+    }
+}
+
+/// A key an account signs in with using WAMP-cryptosign. A device is a principal with a `device_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Principal {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    /// An Ed25519 public key as 64 lowercase hex characters.
+    pub public_key: String,
+    pub device_id: Option<String>,
+    pub name: Option<String>,
+    pub created_at: Timestamp,
+    /// When the key this one was rotated from was first issued; caps its renewals.
+    pub issued_at: Timestamp,
+    /// None: never expires.
+    pub expires_at: Option<Timestamp>,
+}
+
+impl Principal {
+    pub fn is_expired(&self, now: Timestamp) -> bool {
+        self.expires_at.is_some_and(|expires_at| now >= expires_at)
     }
 }
 
