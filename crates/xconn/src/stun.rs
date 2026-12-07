@@ -8,6 +8,9 @@ use tokio::net::UdpSocket;
 
 pub const DEFAULT_PORT: u16 = 3478;
 
+/// Two operators, so the second answer comes from a different IP.
+pub const DEFAULT_SERVERS: [&str; 2] = ["stun.l.google.com", "stun.cloudflare.com"];
+
 const MAGIC: u32 = 0x2112_A442;
 const HEADER: usize = 20;
 const BINDING_REQUEST: u16 = 0x0001;
@@ -189,19 +192,50 @@ impl Nat {
     }
 }
 
+/// Whether direct (UDP hole-punched) connections should work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direct {
+    Likely,
+    /// UDP is blocked or the NAT is symmetric.
+    Unlikely,
+    Unknown,
+}
+
+impl Direct {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Likely => "likely",
+            Self::Unlikely => "unlikely",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Report {
+    pub server: SocketAddr,
     pub local: SocketAddr,
-    pub mapped: SocketAddr,
+    /// `None` when the server never answered, usually because UDP is blocked.
+    pub mapped: Option<SocketAddr>,
     /// Includes retransmits.
-    pub rtt: Duration,
+    pub rtt: Option<Duration>,
     /// The second server given to [`probe`], or the first server's alternate address.
     pub second: Option<SocketAddr>,
     pub second_mapped: Option<SocketAddr>,
     pub nat: Nat,
 }
 
-pub fn classify(local: SocketAddr, mapped: SocketAddr, second_mapped: Option<SocketAddr>) -> Nat {
+impl Report {
+    pub fn direct(&self) -> Direct {
+        match (self.mapped, self.nat) {
+            (None, _) | (_, Nat::EndpointDependent) => Direct::Unlikely,
+            (_, Nat::None | Nat::EndpointIndependent) => Direct::Likely,
+            (_, Nat::Unknown) => Direct::Unknown,
+        }
+    }
+}
+
+fn classify(local: SocketAddr, mapped: SocketAddr, second_mapped: Option<SocketAddr>) -> Nat {
     // A firewall that rewrites ports is still a NAT, even on the host's own IP.
     if mapped.ip().to_canonical() == local.ip().to_canonical() && mapped.port() == local.port() {
         return Nat::None;
@@ -213,20 +247,129 @@ pub fn classify(local: SocketAddr, mapped: SocketAddr, second_mapped: Option<Soc
     }
 }
 
-/// Asks `server`, then `second` or the server's alternate address, from one socket and compares the answers.
-/// Fails with [`io::ErrorKind::TimedOut`] when `server` never answers, usually because UDP is blocked.
-pub async fn probe(server: SocketAddr, second: Option<SocketAddr>) -> io::Result<Report> {
-    let unspecified: SocketAddr = match server {
+/// Asks the first server, then the second or the first's alternate address, from one socket and
+/// compares the answers. Servers are host, host:port, IP address or stun: URL; none means
+/// [`DEFAULT_SERVERS`]. Fails only when the check can't run, such as for a name that doesn't resolve.
+pub async fn probe<S: AsRef<str>>(servers: &[S]) -> io::Result<Report> {
+    let servers: Vec<&str> = if servers.is_empty() {
+        DEFAULT_SERVERS.to_vec()
+    } else {
+        servers.iter().map(AsRef::as_ref).collect()
+    };
+    let [host, rest @ ..] = servers.as_slice() else {
+        unreachable!("never empty");
+    };
+    if rest.len() > 1 {
+        return Err(invalid("give at most two STUN servers"));
+    }
+    let server = resolve(host, None).await?;
+    let second = match rest.first() {
+        // The second answer must come over the same socket, so the same IP family.
+        Some(second) => Some(resolve(second, Some(server.is_ipv4())).await?),
+        None => None,
+    };
+    if second == Some(server) {
+        return Err(invalid(format!(
+            "both servers resolve to {server}; give two different servers"
+        )));
+    }
+    probe_addresses(server, second).await
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+/// Prefers IPv4 where it is routable, unless `ipv4` says otherwise: NAT is mostly an IPv4 question.
+async fn resolve(host: &str, ipv4: Option<bool>) -> io::Result<SocketAddr> {
+    let host = host.strip_prefix("stun:").unwrap_or(host);
+    let host = host.split_once('?').map_or(host, |(host, _)| host);
+    let addresses: Vec<SocketAddr> = if let Ok(address) = host.parse::<SocketAddr>() {
+        vec![address]
+    } else if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, DEFAULT_PORT)]
+    } else {
+        let target = match host.rsplit_once(':') {
+            Some((name, port)) if !name.contains(':') => {
+                let port = port
+                    .parse::<u16>()
+                    .map_err(|_| invalid(format!("invalid port in {host}")))?;
+                (name.to_owned(), port)
+            }
+            _ => (host.to_owned(), DEFAULT_PORT),
+        };
+        tokio::net::lookup_host(target)
+            .await
+            .map_err(|error| io::Error::new(error.kind(), format!("cannot resolve {host}: {error}")))?
+            .collect()
+    };
+    let wanted = ipv4.unwrap_or_else(|| addresses.iter().any(|address| address.is_ipv4() && routable(*address)));
+    let fallback = if ipv4.is_none() { addresses.first() } else { None };
+    let found = addresses
+        .iter()
+        .find(|address| address.is_ipv4() == wanted)
+        .or(fallback);
+    found.copied().ok_or_else(|| {
+        invalid(match ipv4 {
+            Some(true) => format!("{host} has no IPv4 address; both servers must use the same IP family"),
+            Some(false) => format!("{host} has no IPv6 address; both servers must use the same IP family"),
+            None => format!("{host} has no address"),
+        })
+    })
+}
+
+fn unspecified(address: SocketAddr) -> SocketAddr {
+    match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
+    }
+}
+
+fn routable(address: SocketAddr) -> bool {
+    std::net::UdpSocket::bind(unspecified(address)).is_ok_and(|socket| socket.connect(address).is_ok())
+}
+
+/// Errors that mean the network blocks UDP to the server: a timeout, a firewall rejecting the
+/// packet, or no route.
+fn blocking(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut
+            | io::ErrorKind::PermissionDenied
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+    )
+}
+
+async fn probe_addresses(server: SocketAddr, second: Option<SocketAddr>) -> io::Result<Report> {
+    let unspecified = unspecified(server);
     // A connected socket reveals the local IP the OS routes through, without sending anything.
     // The probe socket stays unconnected: BSDs refuse to reconnect a UDP socket.
     let route = UdpSocket::bind(unspecified).await?;
-    route.connect(server).await?;
     let socket = UdpSocket::bind(unspecified).await?;
+    let blocked = |local| Report {
+        server,
+        local,
+        mapped: None,
+        rtt: None,
+        second,
+        second_mapped: None,
+        nat: Nat::Unknown,
+    };
+    let failed = |error: io::Error| io::Error::new(error.kind(), format!("STUN request to {server} failed: {error}"));
+    if let Err(error) = route.connect(server).await {
+        return if blocking(&error) {
+            Ok(blocked(socket.local_addr()?))
+        } else {
+            Err(failed(error))
+        };
+    }
     let local = SocketAddr::new(route.local_addr()?.ip(), socket.local_addr()?.port());
-    let (answer, rtt) = ask(&socket, server).await?;
+    let (answer, rtt) = match ask(&socket, server).await {
+        Ok(answered) => answered,
+        Err(error) if blocking(&error) => return Ok(blocked(local)),
+        Err(error) => return Err(failed(error)),
+    };
 
     let second = second
         .or(answer.other.map(|other| {
@@ -244,9 +387,10 @@ pub async fn probe(server: SocketAddr, second: Option<SocketAddr>) -> io::Result
         None => None,
     };
     Ok(Report {
+        server,
         local,
-        mapped: answer.mapped,
-        rtt,
+        mapped: Some(answer.mapped),
+        rtt: Some(rtt),
         second,
         second_mapped,
         nat: classify(local, answer.mapped, second_mapped),
@@ -388,8 +532,9 @@ mod tests {
         let ((primary, first), (alternate, second)) = (server().await, server().await);
         answer(primary, Some(second));
         answer(alternate, Some(first));
-        let report = probe(first, None).await.unwrap();
-        assert_eq!(report.mapped, report.local);
+        let report = probe(&[first.to_string()]).await.unwrap();
+        assert_eq!(report.mapped, Some(report.local));
+        assert_eq!(report.direct(), Direct::Likely);
         assert_eq!(report.second, Some(second));
         assert_eq!(report.second_mapped, Some(report.local));
         assert_eq!(report.nat, Nat::None);
@@ -397,22 +542,40 @@ mod tests {
         let ((one, first), (two, second)) = (server().await, server().await);
         answer(one, None);
         answer(two, None);
-        let report = probe(first, None).await.unwrap();
+        let report = probe(&[format!("stun:{first}")]).await.unwrap();
         assert_eq!((report.second, report.second_mapped), (None, None));
-        let report = probe(first, Some(second)).await.unwrap();
+        assert_eq!(report.direct(), Direct::Likely);
+        let report = probe(&[first.to_string(), second.to_string()]).await.unwrap();
         assert_eq!(report.second_mapped, Some(report.local));
         assert_eq!(report.nat, Nat::None);
 
         let (mixed, address) = server().await;
         answer(mixed, Some("[::1]:3479".parse().unwrap()));
-        let report = probe(address, None).await.unwrap();
+        let report = probe(&[address.to_string()]).await.unwrap();
         assert_eq!((report.second, report.second_mapped), (None, None));
     }
 
     #[tokio::test]
-    async fn probe_times_out_without_a_server() {
+    async fn a_silent_server_means_udp_is_blocked() {
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let error = probe(silent.local_addr().unwrap(), None).await.unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let report = probe(&[silent.local_addr().unwrap().to_string()]).await.unwrap();
+        assert_eq!((report.mapped, report.direct()), (None, Direct::Unlikely));
+        let second = "127.0.0.1:9".parse().unwrap();
+        let report = probe(&[silent.local_addr().unwrap(), second].map(|address| address.to_string()))
+            .await
+            .unwrap();
+        assert_eq!((report.second, report.second_mapped), (Some(second), None));
+    }
+
+    #[tokio::test]
+    async fn invalid_servers_are_rejected() {
+        let error = probe(&["127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let error = probe(&["127.0.0.1:1", "127.0.0.1:1"]).await.unwrap_err();
+        assert!(error.to_string().contains("both servers resolve to"));
+        let error = probe(&["127.0.0.1:1", "[::1]:1"]).await.unwrap_err();
+        assert!(error.to_string().contains("same IP family"));
+        let error = probe(&["stun.example.com:99999"]).await.unwrap_err();
+        assert!(error.to_string().contains("invalid port"));
     }
 }

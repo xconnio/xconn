@@ -83,7 +83,7 @@ enum Command {
         ///
         /// A host, host:port, IP address or stun: URL; the port defaults to 3478.
         /// The NAT type needs two servers unless the first has an alternate port.
-        #[arg(long = "stun", value_name = "HOST", default_values = doctor::DEFAULT_SERVERS)]
+        #[arg(long = "stun", value_name = "HOST", default_values = xconn::stun::DEFAULT_SERVERS)]
         stun: Vec<String>,
         /// Print the result as JSON.
         #[arg(long)]

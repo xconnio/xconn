@@ -11,6 +11,7 @@ mod router;
 mod services;
 #[cfg(feature = "quic")]
 mod streams;
+mod stun;
 #[cfg(feature = "quic")]
 mod tls;
 mod values;
@@ -123,6 +124,7 @@ async fn dispatch_fields(f: HashMap<String, Value>) -> Result<resources::Output>
             plain(Value::Null)
         }
         "callbacks_new" | "callbacks_next" | "callbacks_reply" => callbacks::dispatch(&method, f).await,
+        "stun_probe" => stun::probe(f).await,
         "listen"
         | "permission_match"
         | "protocol_select"

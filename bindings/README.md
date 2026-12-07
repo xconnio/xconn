@@ -19,6 +19,10 @@ Browser networking uses native WebSocket, WebTransport and WebRTC APIs. Its WASM
 adapter contains the sans-I/O protocol engine, not the native networking runtime.
 Python and Dart are client-only; Rust and Go also expose routers and servers.
 
+`stun.probe()` (Go: `stun.Probe`) says whether this network allows direct UDP
+connections, so clients can skip WebRTC attempts that can't succeed. Browsers
+have no UDP socket API, so JS doesn't offer it.
+
 ## Transport support
 
 | Platform | WebSocket/WSS | Native QUIC | HTTP/3 WebTransport | WebRTC |
