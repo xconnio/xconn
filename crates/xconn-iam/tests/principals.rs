@@ -470,5 +470,5 @@ async fn huge_lifetimes_saturate_instead_of_wrapping() {
     });
     verified(&h).await;
     let principal = h.iam.principals(EMAIL).await.unwrap().remove(0);
-    assert_eq!(principal.expires_at, Some(i64::MAX));
+    assert_eq!(principal.expires_at, Some(xconn_iam::model::MAX_TIME));
 }

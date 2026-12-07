@@ -4,7 +4,7 @@ use crate::error::{
     USER_NOT_FOUND, USER_NOT_VERIFIED,
 };
 use crate::events::{Events, NoEvents};
-use crate::model::{Account, OtpPurpose, OtpState, Principal, Timestamp, millis};
+use crate::model::{Account, OtpPurpose, OtpState, Principal, Timestamp, after};
 use crate::otp::{self, Check, OtpPolicy, Spent};
 use crate::password::PasswordPolicy;
 use crate::sender::{Message, Sender};
@@ -289,14 +289,14 @@ impl Iam {
         }
         let expires_at = match (old.expires_at, &self.config.issued_keys) {
             (Some(_), Some(keys)) => {
-                let cap = old.issued_at.saturating_add(millis(keys.max_lifetime));
+                let cap = after(old.issued_at, keys.max_lifetime);
                 if now >= cap {
                     return Err(IamError::new(
                         PRINCIPAL_EXPIRED,
                         "The key can't be renewed any further: sign in with a code",
                     ));
                 }
-                Some(now.saturating_add(millis(keys.ttl)).min(cap))
+                Some(after(now, keys.ttl).min(cap))
             }
             (Some(expires_at), None) => Some(expires_at),
             (None, _) => None,
@@ -477,11 +477,7 @@ impl Iam {
             name: None,
             created_at: now,
             issued_at: now,
-            expires_at: self
-                .config
-                .issued_keys
-                .as_ref()
-                .map(|keys| now.saturating_add(millis(keys.ttl))),
+            expires_at: self.config.issued_keys.as_ref().map(|keys| after(now, keys.ttl)),
         }
     }
 

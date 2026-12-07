@@ -1,0 +1,415 @@
+//! The storage rules every store must follow, run against each one built. Postgres
+//! runs when `XCONN_IAM_POSTGRES_URL` is set, in a fresh schema.
+mod support;
+
+use std::sync::Arc;
+use support::Harness;
+use uuid::Uuid;
+use xconn_iam::{
+    StoreError,
+    model::{Account, OtpPurpose, OtpState, Password, Principal},
+    store::{MemoryStore, Store},
+};
+
+/// The stores under test; SQLite files are removed when it is dropped.
+struct Stores {
+    stores: Vec<(&'static str, Arc<dyn Store>)>,
+    files: Vec<std::path::PathBuf>,
+    #[allow(dead_code)]
+    postgres_schema: Option<(String, String)>,
+}
+
+impl Drop for Stores {
+    fn drop(&mut self) {
+        for file in &self.files {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
+            }
+        }
+    }
+}
+
+impl Stores {
+    /// Drops the Postgres test schema; a failing test leaves it behind.
+    async fn finish(self) {
+        #[cfg(feature = "postgres")]
+        if let Some((url, schema)) = &self.postgres_schema {
+            use sqlx::Connection;
+            let mut connection = sqlx::PgConnection::connect(url).await.unwrap();
+            sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&'static str, Arc<dyn Store>)> + '_ {
+        self.stores.iter().map(|(name, store)| (*name, store.clone()))
+    }
+}
+
+async fn stores() -> Stores {
+    #[allow(unused_mut)]
+    let (mut files, mut postgres_schema) = (Vec::new(), None);
+    let mut stores: Vec<(&'static str, Arc<dyn Store>)> = vec![("memory", Arc::new(MemoryStore::new()))];
+    #[cfg(feature = "sqlite")]
+    {
+        use xconn_iam::store::SqliteStore;
+        let path = std::env::temp_dir().join(format!("xconn-iam-{}.db", Uuid::new_v4()));
+        let url = format!("sqlite://{}", path.display());
+        files.push(path);
+        stores.push(("sqlite file", Arc::new(SqliteStore::connect(&url).await.unwrap())));
+        stores.push((
+            "sqlite memory",
+            Arc::new(SqliteStore::connect("sqlite::memory:").await.unwrap()),
+        ));
+    }
+    #[cfg(feature = "postgres")]
+    if let Ok(url) = std::env::var("XCONN_IAM_POSTGRES_URL") {
+        use xconn_iam::store::PgStore;
+        let schema = format!("iam_test_{}", Uuid::new_v4().simple());
+        stores.push((
+            "postgres",
+            Arc::new(PgStore::connect(&url, Some(&schema)).await.unwrap()),
+        ));
+        postgres_schema = Some((url, schema));
+    }
+    Stores {
+        stores,
+        files,
+        postgres_schema,
+    }
+}
+
+fn account(email: &str) -> Account {
+    Account {
+        id: Uuid::new_v4(),
+        email: email.into(),
+        name: "Alice".into(),
+        password: Some(Password {
+            hash: "hash".into(),
+            salt: "salt".into(),
+            iterations: 600_000,
+            key_length: 32,
+        }),
+        verified_at: None,
+        created_at: 1_000,
+        updated_at: 1_000,
+        version: 0,
+    }
+}
+
+fn principal(account_id: Uuid, key: char, device_id: Option<&str>, created_at: i64) -> Principal {
+    Principal {
+        id: Uuid::new_v4(),
+        account_id,
+        public_key: key.to_string().repeat(64),
+        device_id: device_id.map(Into::into),
+        name: None,
+        created_at,
+        issued_at: created_at,
+        expires_at: Some(created_at + 1_000),
+    }
+}
+
+#[tokio::test]
+async fn accounts_follow_the_store_rules() {
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let alice = account("alice@example.com");
+        store.insert_account(&alice).await.unwrap();
+        assert_eq!(
+            store.account_by_id(alice.id).await.unwrap().as_ref(),
+            Some(&alice),
+            "{name}"
+        );
+        assert_eq!(
+            store.account_by_email("alice@example.com").await.unwrap().as_ref(),
+            Some(&alice),
+            "{name}"
+        );
+        let twin = Account {
+            id: Uuid::new_v4(),
+            ..alice.clone()
+        };
+        assert_eq!(
+            store.insert_account(&twin).await,
+            Err(StoreError::Conflict),
+            "{name}: email"
+        );
+
+        let changed = Account {
+            password: None,
+            verified_at: Some(2_000),
+            updated_at: 2_000,
+            ..alice.clone()
+        };
+        store.update_account(&changed).await.unwrap();
+        let stored = store.account_by_id(alice.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored,
+            Account {
+                version: 1,
+                ..changed.clone()
+            },
+            "{name}"
+        );
+        assert_eq!(
+            store.update_account(&changed).await,
+            Err(StoreError::Conflict),
+            "{name}: stale"
+        );
+
+        let bob = account("bob@example.com");
+        store.insert_account(&bob).await.unwrap();
+        let taken = Account {
+            email: "bob@example.com".into(),
+            ..stored.clone()
+        };
+        assert_eq!(
+            store.update_account(&taken).await,
+            Err(StoreError::Conflict),
+            "{name}: email taken"
+        );
+
+        store.delete_account(alice.id).await.unwrap();
+        assert_eq!(
+            store.delete_account(alice.id).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        assert_eq!(store.update_account(&stored).await, Err(StoreError::NotFound), "{name}");
+        assert_eq!(
+            store.account_by_email("alice@example.com").await.unwrap(),
+            None,
+            "{name}"
+        );
+    }
+    stores.finish().await;
+}
+
+#[tokio::test]
+async fn code_state_is_versioned_per_purpose() {
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let alice = account("alice@example.com");
+        store.insert_account(&alice).await.unwrap();
+        assert_eq!(
+            store.otp_state(alice.id, OtpPurpose::Verify).await.unwrap(),
+            None,
+            "{name}"
+        );
+
+        let mut state = OtpState::new(alice.id, OtpPurpose::Verify);
+        state.code_hash = Some("hash".into());
+        state.expires_at = Some(5_000);
+        state.send_count = 1;
+        store.update_otp_state(&state).await.unwrap();
+        assert_eq!(
+            store.update_otp_state(&state).await,
+            Err(StoreError::Conflict),
+            "{name}: insert twice"
+        );
+
+        let stored = store.otp_state(alice.id, OtpPurpose::Verify).await.unwrap().unwrap();
+        assert_eq!(
+            stored,
+            OtpState {
+                version: 1,
+                ..state.clone()
+            },
+            "{name}"
+        );
+        let used = OtpState {
+            code_hash: None,
+            expires_at: None,
+            ..stored.clone()
+        };
+        store.update_otp_state(&used).await.unwrap();
+        assert_eq!(
+            store.update_otp_state(&used).await,
+            Err(StoreError::Conflict),
+            "{name}: stale"
+        );
+        assert_eq!(
+            store.otp_state(alice.id, OtpPurpose::Login).await.unwrap(),
+            None,
+            "{name}"
+        );
+
+        let stranger = OtpState::new(Uuid::new_v4(), OtpPurpose::Verify);
+        assert_eq!(
+            store.update_otp_state(&stranger).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        let never_stored = OtpState {
+            version: 3,
+            ..OtpState::new(alice.id, OtpPurpose::PasswordReset)
+        };
+        assert_eq!(
+            store.update_otp_state(&never_stored).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+
+        store.delete_account(alice.id).await.unwrap();
+        assert_eq!(
+            store.otp_state(alice.id, OtpPurpose::Verify).await.unwrap(),
+            None,
+            "{name}"
+        );
+    }
+    stores.finish().await;
+}
+
+#[tokio::test]
+async fn principals_follow_the_store_rules() {
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let alice = account("alice@example.com");
+        let bob = account("bob@example.com");
+        store.insert_account(&alice).await.unwrap();
+        store.insert_account(&bob).await.unwrap();
+
+        let laptop = principal(alice.id, 'a', Some("laptop"), 2_000);
+        let phone = Principal {
+            expires_at: Some(xconn_iam::model::MAX_TIME),
+            ..principal(alice.id, 'b', None, 1_000)
+        };
+        store.insert_principal(&laptop).await.unwrap();
+        store.insert_principal(&phone).await.unwrap();
+        assert_eq!(
+            store.principals(alice.id).await.unwrap(),
+            vec![phone.clone(), laptop.clone()],
+            "{name}: oldest first"
+        );
+        assert_eq!(
+            store.principal_by_key(&laptop.public_key).await.unwrap(),
+            Some(laptop.clone()),
+            "{name}"
+        );
+
+        let same_key = principal(bob.id, 'a', None, 3_000);
+        assert_eq!(
+            store.insert_principal(&same_key).await,
+            Err(StoreError::Conflict),
+            "{name}: key"
+        );
+        let same_device = principal(alice.id, 'c', Some("laptop"), 3_000);
+        assert_eq!(
+            store.insert_principal(&same_device).await,
+            Err(StoreError::Conflict),
+            "{name}: device"
+        );
+        store
+            .insert_principal(&principal(bob.id, 'c', Some("laptop"), 3_000))
+            .await
+            .unwrap();
+        let orphan = principal(Uuid::new_v4(), 'd', None, 3_000);
+        assert_eq!(
+            store.insert_principal(&orphan).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+
+        let onto_taken = Principal {
+            id: Uuid::new_v4(),
+            public_key: phone.public_key.clone(),
+            ..laptop.clone()
+        };
+        assert_eq!(
+            store.replace_principal(laptop.id, &onto_taken).await,
+            Err(StoreError::Conflict),
+            "{name}"
+        );
+        assert_eq!(
+            store.principal_by_key(&laptop.public_key).await.unwrap(),
+            Some(laptop.clone()),
+            "{name}: a failed swap keeps the old key"
+        );
+
+        let rotated = Principal {
+            id: Uuid::new_v4(),
+            public_key: "e".repeat(64),
+            ..laptop.clone()
+        };
+        let elsewhere = Principal {
+            account_id: Uuid::new_v4(),
+            ..rotated.clone()
+        };
+        assert_eq!(
+            store.replace_principal(laptop.id, &elsewhere).await,
+            Err(StoreError::NotFound),
+            "{name}: new account gone"
+        );
+        store.replace_principal(laptop.id, &rotated).await.unwrap();
+        assert_eq!(
+            store.principal_by_key(&laptop.public_key).await.unwrap(),
+            None,
+            "{name}"
+        );
+        assert_eq!(
+            store.replace_principal(laptop.id, &rotated).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+
+        store.delete_principal(phone.id).await.unwrap();
+        assert_eq!(
+            store.delete_principal(phone.id).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        store.delete_account(alice.id).await.unwrap();
+        assert_eq!(
+            store.principal_by_key(&rotated.public_key).await.unwrap(),
+            None,
+            "{name}: cascade"
+        );
+        assert_eq!(store.principals(bob.id).await.unwrap().len(), 1, "{name}");
+    }
+    stores.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_account_flow_runs_on_every_store() {
+    const EMAIL: &str = "alice@example.com";
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let mut h = Harness::new();
+        h.with_store(store);
+        h.iam
+            .create_account(EMAIL, "Alice", Some(support::PASSWORD.into()))
+            .await
+            .unwrap();
+        let code = h.outbox.code(EMAIL);
+        let wrong = if code == "000000" { "111111" } else { "000000" };
+
+        let guesses = (0..12).map(|_| {
+            let iam = h.iam.clone();
+            tokio::spawn(async move { iam.verify_account(EMAIL, wrong, None).await.unwrap_err().uri })
+        });
+        let mut invalid = 0;
+        for guess in guesses {
+            if guess.await.unwrap() == xconn_iam::error::OTP_INVALID {
+                invalid += 1;
+            }
+        }
+        assert_eq!(invalid, 5, "{name}: concurrent wrong guesses are all counted");
+
+        h.advance_secs(61);
+        h.iam.resend_verification(EMAIL).await.unwrap();
+        let key = "a".repeat(64);
+        let (account, principal) = h
+            .iam
+            .verify_account(EMAIL, &h.outbox.code(EMAIL), Some(&key))
+            .await
+            .unwrap();
+        assert!(account.is_verified(), "{name}");
+        let (_, found) = h.iam.principal_for_login(&key).await.unwrap().unwrap();
+        assert_eq!(Some(found), principal, "{name}");
+        h.iam.delete_account(EMAIL).await.unwrap();
+    }
+    stores.finish().await;
+}

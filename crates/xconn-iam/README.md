@@ -65,10 +65,17 @@ account whose email is the caller's authid.
 
 ## Storage
 
-Implement `store::AccountStore` and `store::PrincipalStore` to use your own
-storage. Updates are compare-and-set on `version`; the service retries ones
-that lose a race. `MemoryStore` (feature `memory`, on by default) keeps
-everything in process.
+| Store | Feature | |
+| --- | --- | --- |
+| `MemoryStore` | `memory` (default) | in process, lost on exit |
+| `SqliteStore::connect("sqlite:///var/lib/xconn/iam.db")` | `sqlite` | |
+| `PgStore::connect(url, None)` | `postgres` | tables in schema `iam` |
+
+The SQL stores create their tables and apply new migrations when they connect.
+To use your own storage, implement `store::AccountStore` and
+`store::PrincipalStore`. Updates are compare-and-set on `version`, and the
+service retries ones that lose a race. `tests/stores.rs` checks the rules
+every store must follow.
 
 ## Codes
 

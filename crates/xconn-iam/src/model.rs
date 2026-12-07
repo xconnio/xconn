@@ -4,9 +4,14 @@ use uuid::Uuid;
 /// Milliseconds since the Unix epoch.
 pub type Timestamp = i64;
 
-/// Saturates, so an absurdly long policy duration can't wrap into the past.
-pub(crate) fn millis(duration: Duration) -> Timestamp {
-    Timestamp::try_from(duration.as_millis()).unwrap_or(Timestamp::MAX)
+/// The latest time stored: 9999-12-31T23:59:59.999Z, the end of what every store represents.
+pub const MAX_TIME: Timestamp = 253_402_300_799_999;
+
+/// `duration` after `time`, capped at [`MAX_TIME`] so a huge policy duration neither
+/// wraps into the past nor exceeds what a store can hold.
+pub(crate) fn after(time: Timestamp, duration: Duration) -> Timestamp {
+    let duration = Timestamp::try_from(duration.as_millis()).unwrap_or(Timestamp::MAX);
+    time.saturating_add(duration).min(MAX_TIME)
 }
 
 pub fn now() -> Timestamp {

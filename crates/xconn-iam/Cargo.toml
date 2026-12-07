@@ -11,6 +11,8 @@ readme = "README.md"
 [features]
 default = ["memory"]
 memory = []
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+postgres = ["dep:sqlx", "dep:time", "sqlx/postgres", "sqlx/time", "sqlx/uuid", "sqlx/tls-rustls-ring-native-roots"]
 
 [dependencies]
 xconn = { version = "0.8.1", path = "../xconn", default-features = false, features = ["async"] }
@@ -21,6 +23,25 @@ getrandom = "0.4"
 sha2 = "0.11"
 hex = "0.4.3"
 base64 = "0.23"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "migrate", "macros"], optional = true }
+time = { version = "0.3", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
+
+# The tests share a harness built on MemoryStore.
+[[test]]
+name = "accounts"
+required-features = ["memory"]
+
+[[test]]
+name = "principals"
+required-features = ["memory"]
+
+[[test]]
+name = "service"
+required-features = ["memory"]
+
+[[test]]
+name = "stores"
+required-features = ["memory"]
