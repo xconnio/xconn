@@ -354,11 +354,14 @@ listeners local and use TLS-protected listeners for remote access.
 
 ### Snap package
 
-From a Git checkout on a Linux Snapcraft host, run `snapcraft pack` to build
-the strictly confined Core 26 snap. A matching release tag such as `v0.6.6`
-produces version `0.6.6`. Other commits append `+<first-six-commit-characters>`
-to the Cargo version. Install the locally built file with
-`sudo snap install --dangerous ./xconn_<version>_<arch>.snap`. The snap exposes
+From a Git checkout on a Linux Snapcraft host, run `ci/build-snap.sh` to build
+the release binary and pack it into the strictly confined Core 26 snap, or
+`ci/build-snap.sh <binary>` to pack one built already; CI packs the binary its
+native SDK job builds, and publishes main's snap to the Snap Store's edge and
+stable channels. A matching release tag such as `v0.6.6` produces version
+`0.6.6`. Other commits append `+<first-six-commit-characters>` to the Cargo
+version. Install the file from `target/snap` with
+`sudo snap install --dangerous target/snap/xconn_<version>_<arch>.snap`. The snap exposes
 the same `xconn router` commands and includes Bash completion. Run the router
 commands from a non-hidden directory in your home directory so the snap can
 read and write the configuration.

@@ -142,9 +142,9 @@ jobs:
   native-sdk:
     name: Build Linux native SDK once
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.native == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -160,6 +160,85 @@ jobs:
           path: ${{ runner.temp }}/native-sdk.tar
           retention-days: 1
           compression-level: 0
+      # Separate from the SDK's build, so cargo doesn't merge the CLI's features into the SDK.
+      - run: cargo build --locked --release -p xconn-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-cli
+          path: target/release/xconn
+          retention-days: 1
+
+  snap:
+    name: Snap
+    needs: [changes, native-sdk]
+    if: needs.changes.outputs.native == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # core26 is Ubuntu 26.04: snapcraft packs on the same system, without a container.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-tags: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-cli
+          path: ${{ runner.temp }}/cli
+      - run: sudo snap install snapcraft --classic
+      - run: ci/build-snap.sh "$RUNNER_TEMP/cli/xconn"
+        env:
+          SNAP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          SNAPCRAFT: sudo snapcraft
+          SNAPCRAFT_ARGS: --destructive-mode
+      - name: Run the installed snap
+        run: |
+          sudo snap install --dangerous target/snap/xconn_*.snap
+          # Through snapd, --version prints nothing.
+          xconn --help | grep -q "XConn command-line tools"
+          xconn router validate --help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap
+          path: target/snap/*.snap
+          retention-days: 7
+
+  store:
+    name: Snap Store
+    needs: snap
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: snap-store
+      cancel-in-progress: false
+    steps:
+      # A later push's run publishes its own snap, which must not be overtaken by this older one.
+      - name: Check for a newer commit on main
+        id: latest
+        run: |
+          head=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f 1)
+          [ -n "$head" ] || { echo "Couldn't find main's latest commit" >&2; exit 1; }
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main is now at $head, whose run publishes its snap instead"
+          fi
+      - if: steps.latest.outputs.publish
+        uses: actions/download-artifact@v4
+        with:
+          name: snap
+      - if: steps.latest.outputs.publish
+        run: sudo snap install snapcraft --classic
+      - name: Publish the snap
+        if: steps.latest.outputs.publish
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          [ -n "$SNAPCRAFT_STORE_CREDENTIALS" ] || {
+            echo "No SNAPCRAFT_STORE_CREDENTIALS secret, which is needed to publish the snap" >&2; exit 1
+          }
+          for snap in *.snap; do
+            snapcraft upload --release=edge,stable "$snap"
+          done
 
   test-helpers:
     name: Build Linux test helpers once
