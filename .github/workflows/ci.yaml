@@ -79,6 +79,12 @@ jobs:
         run: cargo fmt --all -- --check
       - if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tests/packaging
+      # The runner image ships Postgres stopped; xconn-iam's store tests use it when the URL is set.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
+          echo "XCONN_IAM_POSTGRES_URL=postgres://postgres:postgres@localhost/postgres" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
@@ -105,6 +111,10 @@ jobs:
         run: cargo check --locked -p xconn --no-default-features --features sync
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn-cli
+      - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
+        run: cargo check --locked -p xconn-iam --no-default-features --features sqlite
+      - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
+        run: cargo check --locked -p xconn-iam --no-default-features --features postgres
       - if: runner.os == 'Linux'
         run: cargo package --locked -p wampproto
       - if: runner.os == 'Linux'

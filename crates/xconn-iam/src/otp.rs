@@ -1,5 +1,5 @@
 use crate::error::{IamError, OTP_COOLDOWN, OTP_LIMIT_EXCEEDED};
-use crate::model::{OtpState, Timestamp, millis};
+use crate::model::{OtpState, Timestamp, after};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ pub(crate) enum Check {
 
 pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) -> Result<String, IamError> {
     if let Some(last_sent_at) = state.last_sent_at {
-        let cooldown_ends_at = last_sent_at.saturating_add(millis(policy.cooldown));
+        let cooldown_ends_at = after(last_sent_at, policy.cooldown);
         if now < cooldown_ends_at {
             let retry_after = (cooldown_ends_at - now + 999) / 1000;
             return Err(IamError::new(
@@ -50,7 +50,7 @@ pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) ->
 
     let window_ends_at = state
         .window_started_at
-        .map(|started| started.saturating_add(millis(policy.send_window)));
+        .map(|started| after(started, policy.send_window));
     match window_ends_at {
         Some(ends_at) if now < ends_at => {
             if state.send_count >= policy.max_sends {
@@ -69,7 +69,7 @@ pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) ->
 
     let code = generate(policy.length)?;
     state.code_hash = Some(hash(&code));
-    state.expires_at = Some(now.saturating_add(millis(policy.ttl)));
+    state.expires_at = Some(after(now, policy.ttl));
     state.last_sent_at = Some(now);
     state.send_count += 1;
     state.verify_attempts = 0;

@@ -107,9 +107,11 @@ impl AccountStore for MemoryStore {
             return Err(StoreError::NotFound);
         }
         let key = (otp.account_id, otp.purpose);
-        let stored_version = state.otp.get(&key).map(|stored| stored.version);
-        if stored_version.unwrap_or(0) != otp.version {
-            return Err(StoreError::Conflict);
+        match (state.otp.get(&key).map(|stored| stored.version), otp.version) {
+            (None, 0) => {}
+            (None, _) => return Err(StoreError::NotFound),
+            (Some(stored), version) if stored == version => {}
+            _ => return Err(StoreError::Conflict),
         }
         state.otp.insert(
             key,
@@ -160,7 +162,7 @@ impl PrincipalStore for MemoryStore {
 
     async fn replace_principal(&self, old_id: Uuid, new: &Principal) -> Result<(), StoreError> {
         let mut state = self.state.lock().unwrap();
-        if !state.principals.contains_key(&old_id) {
+        if !state.principals.contains_key(&old_id) || !state.accounts.contains_key(&new.account_id) {
             return Err(StoreError::NotFound);
         }
         if state.taken(new, Some(old_id)) || (new.id != old_id && state.principals.contains_key(&new.id)) {
