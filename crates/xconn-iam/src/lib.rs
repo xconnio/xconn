@@ -1,0 +1,30 @@
+//! Accounts, credentials and resource access, served as WAMP procedures.
+//!
+//! [`Iam`] holds the logic and runs on any [`store::AccountStore`];
+//! [`IamService`] registers it on a session. Delivering codes is left to a
+//! [`Sender`] the application supplies.
+pub mod error;
+mod iam;
+pub mod model;
+mod otp;
+mod password;
+mod sender;
+mod service;
+pub mod store;
+
+pub use error::{IamError, StoreError};
+pub use iam::{Clock, Config, Iam};
+pub use otp::OtpPolicy;
+pub use password::PasswordPolicy;
+pub use sender::{Message, Sender};
+pub use service::{DEFAULT_PREFIX, IamService, account_value};
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], IamError> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).map_err(|error| IamError::new(error::INTERNAL_ERROR, error.to_string()))?;
+    Ok(bytes)
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}

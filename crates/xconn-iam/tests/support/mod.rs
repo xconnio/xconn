@@ -1,0 +1,76 @@
+#![allow(dead_code)]
+
+use async_trait::async_trait;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicI64, Ordering},
+};
+use xconn_iam::{Config, Iam, Message, PasswordPolicy, Sender, store::MemoryStore};
+
+pub const PASSWORD: &str = "Secret-pass1";
+
+#[derive(Default)]
+pub struct Outbox {
+    sent: Mutex<Vec<Message>>,
+    pub failing: AtomicBool,
+}
+
+impl Outbox {
+    pub fn code(&self, to: &str) -> String {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                Message::Code {
+                    to: recipient, code, ..
+                } if recipient == to => Some(code.clone()),
+                _ => None,
+            })
+            .expect("no code was sent")
+    }
+
+    pub fn len(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+}
+
+#[async_trait]
+impl Sender for Outbox {
+    async fn send(&self, message: Message) -> Result<(), String> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err("mail server down".into());
+        }
+        self.sent.lock().unwrap().push(message);
+        Ok(())
+    }
+}
+
+pub struct Harness {
+    pub iam: Arc<Iam>,
+    pub outbox: Arc<Outbox>,
+    pub clock: Arc<AtomicI64>,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        let outbox = Arc::new(Outbox::default());
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let now = clock.clone();
+        let config = Config {
+            password: PasswordPolicy {
+                iterations: 1000,
+                ..Default::default()
+            },
+            clock: Arc::new(move || now.load(Ordering::SeqCst)),
+            ..Default::default()
+        };
+        let iam = Arc::new(Iam::new(Arc::new(MemoryStore::new()), outbox.clone(), config));
+        Self { iam, outbox, clock }
+    }
+
+    pub fn advance_secs(&self, seconds: i64) {
+        self.clock.fetch_add(seconds * 1000, Ordering::SeqCst);
+    }
+}

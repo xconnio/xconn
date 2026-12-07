@@ -3498,6 +3498,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xconn-iam"
+version = "0.8.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "hex",
+ "sha2",
+ "tokio",
+ "uuid",
+ "xconn",
+]
+
+[[package]]
 name = "xconn-python"
 version = "0.1.0"
 dependencies = [
