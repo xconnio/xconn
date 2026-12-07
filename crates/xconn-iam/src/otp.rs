@@ -1,5 +1,5 @@
 use crate::error::{IamError, OTP_COOLDOWN, OTP_LIMIT_EXCEEDED};
-use crate::model::{OtpState, Timestamp};
+use crate::model::{OtpState, Timestamp, millis};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -30,19 +30,15 @@ impl Default for OtpPolicy {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Check {
-    Valid,
+    Valid(Spent),
     Invalid,
     /// Too many wrong guesses: the state is left as it is.
     Locked,
 }
 
-fn ms(duration: Duration) -> Timestamp {
-    duration.as_millis() as Timestamp
-}
-
 pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) -> Result<String, IamError> {
     if let Some(last_sent_at) = state.last_sent_at {
-        let cooldown_ends_at = last_sent_at + ms(policy.cooldown);
+        let cooldown_ends_at = last_sent_at.saturating_add(millis(policy.cooldown));
         if now < cooldown_ends_at {
             let retry_after = (cooldown_ends_at - now + 999) / 1000;
             return Err(IamError::new(
@@ -52,7 +48,9 @@ pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) ->
         }
     }
 
-    let window_ends_at = state.window_started_at.map(|started| started + ms(policy.send_window));
+    let window_ends_at = state
+        .window_started_at
+        .map(|started| started.saturating_add(millis(policy.send_window)));
     match window_ends_at {
         Some(ends_at) if now < ends_at => {
             if state.send_count >= policy.max_sends {
@@ -71,7 +69,7 @@ pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) ->
 
     let code = generate(policy.length)?;
     state.code_hash = Some(hash(&code));
-    state.expires_at = Some(now + ms(policy.ttl));
+    state.expires_at = Some(now.saturating_add(millis(policy.ttl)));
     state.last_sent_at = Some(now);
     state.send_count += 1;
     state.verify_attempts = 0;
@@ -92,10 +90,29 @@ pub(crate) fn check(state: &mut OtpState, policy: &OtpPolicy, code: &str, now: T
         state.verify_attempts += 1;
         return Check::Invalid;
     }
-    state.code_hash = None;
-    state.expires_at = None;
+    let spent = Spent {
+        code_hash: state.code_hash.take().unwrap_or_default(),
+        expires_at: state.expires_at.take().unwrap_or_default(),
+    };
     state.verify_attempts = 0;
-    Check::Valid
+    Check::Valid(spent)
+}
+
+/// A consumed code, kept so it can be given back if the step it allowed fails.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Spent {
+    code_hash: String,
+    expires_at: Timestamp,
+}
+
+/// Puts a consumed code back, unless a newer one was issued meanwhile.
+pub(crate) fn restore(state: &mut OtpState, spent: &Spent) -> bool {
+    if state.code_hash.is_some() {
+        return false;
+    }
+    state.code_hash = Some(spent.code_hash.clone());
+    state.expires_at = Some(spent.expires_at);
+    true
 }
 
 fn generate(length: u32) -> Result<String, IamError> {

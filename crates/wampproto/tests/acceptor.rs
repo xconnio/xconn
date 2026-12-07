@@ -99,6 +99,12 @@ fn every_client_authenticator_joins_through_every_codec() {
                 assert_eq!(a.auth_method, method);
                 assert_eq!(c.auth_method, method);
                 assert_eq!(a.created_at, "2026-10-20T00:00:00.000Z");
+                let pubkey = a.auth_extra.get("pubkey");
+                if method == "cryptosign" {
+                    assert_eq!(pubkey, Some(&Value::Str(PUBLIC.into())));
+                } else {
+                    assert_eq!(pubkey, None);
+                }
                 assert!(!c.roles.is_empty());
                 assert!(acceptor.receive(joiner.send_hello().unwrap()).is_err());
             }
@@ -193,4 +199,32 @@ fn deferred_policy_keeps_state_in_rust_and_rejects_stale_completions() {
             .is_err()
     );
     assert_eq!(a.session_details().unwrap().authid, "alice");
+}
+
+#[test]
+fn the_proven_cryptosign_key_is_kept_lowercase() {
+    let mut extra = HashMap::new();
+    extra.insert("pubkey".into(), Value::Str(PUBLIC.to_uppercase()));
+    let mut j = Joiner::new("realm", Box::new(JSONSerializer {}), client("cryptosign", ""));
+    let mut a = acceptor(Box::new(JSONSerializer {}), false);
+    let hello = j.send_hello().unwrap();
+    let message = JSONSerializer {}.deserialize(hello).unwrap();
+    let sent = message
+        .as_any()
+        .downcast_ref::<wampproto::messages::hello::Hello>()
+        .unwrap();
+    let mut auth_extra = sent.auth_extra.clone();
+    auth_extra.extend(extra);
+    let hello = wampproto::messages::hello::Hello {
+        realm: sent.realm.clone(),
+        authid: sent.authid.clone(),
+        auth_methods: sent.auth_methods.clone(),
+        auth_extra,
+        roles: sent.roles.clone(),
+    };
+    let (challenge, _) = a.receive(JSONSerializer {}.serialize(&hello).unwrap()).unwrap();
+    let (_, welcomed) = a.receive(j.receive(challenge).unwrap().unwrap()).unwrap();
+    assert!(welcomed);
+    let details = a.session_details().unwrap();
+    assert_eq!(details.auth_extra.get("pubkey"), Some(&Value::Str(PUBLIC.into())));
 }

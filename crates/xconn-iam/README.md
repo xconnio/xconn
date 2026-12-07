@@ -12,31 +12,66 @@ more than one service on a realm.
 
 The hosting realm must disclose callers. Realm permissions decide who may call what.
 
-## Account procedures
+## Procedures
 
-Under `<root>.account`:
+Arguments are positional in the order shown, or keywords. "Caller" means the
+account whose email is the caller's authid.
 
-| Suffix | Arguments | Result |
+| Procedure | Arguments | Result |
 | --- | --- | --- |
-| `.create` | `email`, `name`, `password`? | account |
-| `.verify` | `email`, `code` | account |
-| `.otp.resend` | `email` | |
-| `.password.forget` | `email` | |
-| `.password.reset` | `email`, `password`, `code` | |
-| `.get` | caller's account | account |
-| `.update` | `name`?, `password`? | account |
-| `.delete` | caller's account | |
+| `account.create` | `email`, `name`, `password`? | account |
+| `account.verify` | `email`, `code`, `public_key`? | `{account, principal?}` |
+| `account.otp.resend` | `email` | |
+| `account.password.forget` | `email` | |
+| `account.password.reset` | `email`, `password`, `code` | |
+| `account.login` | `email` (the caller) | |
+| `account.login.verify` | `email` (the caller), `code`, `public_key` | principal |
+| `account.get` | | caller's account |
+| `account.update` | `name`?, `password`? | caller's account |
+| `account.delete` | | |
+| `principal.add` | `code`, `public_key`, `device_id`?, `name`? | principal |
+| `principal.list` | | caller's principals |
+| `principal.rotate` | `old_public_key`, `new_public_key` | principal |
+| `principal.delete` | `public_key` or `device_id` | |
 
-Arguments are positional in the order shown, or keywords. An account is
-`{id, email, name, verified}`. Emails ignore case.
+- An account is `{id, email, name, verified}`. Emails ignore case.
+- A principal is `{id, public_key, device_id, name, created_at, issued_at,
+  expires_at}`, times in Unix milliseconds. A device is a principal with a
+  `device_id`.
+- Keys from `verify` and `login.verify` expire after `IssuedKeys::ttl` (30
+  days). Rotation renews them up to `IssuedKeys::max_lifetime` (90 days) from
+  first issue; after that, or once expired, the device signs in with a code.
+- Keys from `principal.add` never expire, so it needs a login code from
+  `account.login`.
+- A password reset removes all of the account's keys.
+- A cryptosign authenticator must accept only what `Iam::principal_for_login`
+  returns: an unexpired key of a verified account.
+- Only a session signed in with a key can rotate it: cryptosign callers'
+  keys are disclosed to the service as `caller_pubkey`. Rotating keeps the
+  device ID and name.
+- Public keys are unique; device IDs are unique within an account. An expired
+  key is removed when its public key is issued again.
+
+## Events
+
+`Iam::with_events` reports changes to an `Events` implementation.
+`EventPublisher` publishes them:
+
+| Topic | Arguments |
+| --- | --- |
+| `<root>.principal.on_add` | email, principal |
+| `<root>.principal.on_remove` | email, principal |
+| `<root>.account.on_delete` | account, principals |
 
 ## Storage
 
-Implement `store::AccountStore` to use your own storage. Updates are
-compare-and-set on `version`; the service retries ones that lose a race.
-`MemoryStore` (feature `memory`, on by default) keeps everything in process.
+Implement `store::AccountStore` and `store::PrincipalStore` to use your own
+storage. Updates are compare-and-set on `version`; the service retries ones
+that lose a race. `MemoryStore` (feature `memory`, on by default) keeps
+everything in process.
 
 ## Codes
 
-`Sender` delivers verification and reset codes. `OtpPolicy` sets the code
-length, lifetime, resend cooldown, sends per window and wrong guesses allowed.
+`Sender` delivers verification, login and reset codes. `OtpPolicy` sets the
+code length, lifetime, resend cooldown, sends per window and wrong guesses
+allowed.

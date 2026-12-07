@@ -1,8 +1,9 @@
 use serde_json::{Value as Json, json};
+use std::collections::HashMap;
 use wampproto::{
     broker::Broker,
     dealer::Dealer,
-    messages::{cancel::Cancel, message::Message, publish::Publish},
+    messages::{cancel::Cancel, message::Message, publish::Publish, types::Value},
     serializers::{json::JSONSerializer, serializer::Serializer},
     types::SessionDetails,
 };
@@ -220,6 +221,19 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
     d.auto_disclose_caller(true);
     let inv = route(&mut d, 1, json!([48, 4, {}, "add"]));
     assert_eq!(wire(inv.message.as_ref())[3]["caller_authid"], "user1");
+    assert!(wire(inv.message.as_ref())[3].get("caller_pubkey").is_none());
+
+    let key = Value::Str("ab".repeat(32));
+    let signed = session(4).with_authentication(
+        "cryptosign".into(),
+        HashMap::from([("pubkey".into(), key)]),
+        HashMap::new(),
+        String::new(),
+    );
+    d.add_session(signed).unwrap();
+    let inv = route(&mut d, 4, json!([48, 6, {}, "add"]));
+    assert_eq!(wire(inv.message.as_ref())[3]["caller_pubkey"], "ab".repeat(32));
+    route(&mut d, 2, json!([70, wire(inv.message.as_ref())[1], {}]));
     let lost = d.remove_session(2).unwrap();
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].recipient, 1);

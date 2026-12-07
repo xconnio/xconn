@@ -1,6 +1,6 @@
 use crate::error::{IamError, USER_NOT_AUTHORIZED};
-use crate::iam::Iam;
-use crate::model::Account;
+use crate::iam::{Iam, PrincipalRef, normalize_email};
+use crate::model::{Account, Principal};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex as AsyncMutex;
 use xconn::{Error, Invocation, Result as RpcResult, Value, WampError, session::Session};
@@ -18,10 +18,16 @@ enum Procedure {
     ResendVerification,
     ForgotPassword,
     ResetPassword,
+    Login,
+    VerifyLogin,
+    AddPrincipal,
+    ListPrincipals,
+    RotatePrincipal,
+    DeletePrincipal,
 }
 
 impl Procedure {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 14] = [
         Self::Create,
         Self::Get,
         Self::Update,
@@ -30,6 +36,12 @@ impl Procedure {
         Self::ResendVerification,
         Self::ForgotPassword,
         Self::ResetPassword,
+        Self::Login,
+        Self::VerifyLogin,
+        Self::AddPrincipal,
+        Self::ListPrincipals,
+        Self::RotatePrincipal,
+        Self::DeletePrincipal,
     ];
 
     fn suffix(self) -> &'static str {
@@ -42,6 +54,12 @@ impl Procedure {
             Self::ResendVerification => "account.otp.resend",
             Self::ForgotPassword => "account.password.forget",
             Self::ResetPassword => "account.password.reset",
+            Self::Login => "account.login",
+            Self::VerifyLogin => "account.login.verify",
+            Self::AddPrincipal => "principal.add",
+            Self::ListPrincipals => "principal.list",
+            Self::RotatePrincipal => "principal.rotate",
+            Self::DeletePrincipal => "principal.delete",
         }
     }
 
@@ -50,10 +68,13 @@ impl Procedure {
         match self {
             Self::Create => &["email", "name", "password"],
             Self::Update => &["name", "password"],
-            Self::Verify => &["email", "code"],
-            Self::ResendVerification | Self::ForgotPassword => &["email"],
+            Self::Verify | Self::VerifyLogin => &["email", "code", "public_key"],
+            Self::ResendVerification | Self::ForgotPassword | Self::Login => &["email"],
             Self::ResetPassword => &["email", "password", "code"],
-            Self::Get | Self::Delete => &[],
+            Self::AddPrincipal => &["code", "public_key", "device_id", "name"],
+            Self::RotatePrincipal => &["old_public_key", "new_public_key"],
+            Self::DeletePrincipal => &["public_key", "device_id"],
+            Self::Get | Self::Delete | Self::ListPrincipals => &[],
         }
     }
 }
@@ -139,26 +160,37 @@ async fn handle(iam: &Iam, procedure: Procedure, invocation: &Invocation) -> Res
         invocation,
         names: procedure.params(),
     };
-    let account = match procedure {
+    let value = match procedure {
         Procedure::Create => {
             let password = params.optional_string("password")?;
-            iam.create_account(&params.string("email")?, &params.string("name")?, password)
-                .await?
+            let account = iam
+                .create_account(&params.string("email")?, &params.string("name")?, password)
+                .await?;
+            account_value(&account)
         }
-        Procedure::Get => iam.account(&caller(invocation)?).await?,
+        Procedure::Get => account_value(&iam.account(&caller(invocation)?).await?),
         Procedure::Update => {
             let name = params.optional_string("name")?;
             let password = params.optional_string("password")?;
-            iam.update_account(&caller(invocation)?, name.as_deref(), password)
-                .await?
+            let account = iam
+                .update_account(&caller(invocation)?, name.as_deref(), password)
+                .await?;
+            account_value(&account)
         }
         Procedure::Delete => {
             iam.delete_account(&caller(invocation)?).await?;
             return Ok(None);
         }
         Procedure::Verify => {
-            iam.verify_account(&params.string("email")?, &params.string("code")?)
-                .await?
+            let public_key = params.optional_string("public_key")?;
+            let (account, principal) = iam
+                .verify_account(&params.string("email")?, &params.string("code")?, public_key.as_deref())
+                .await?;
+            let mut fields = HashMap::from([("account".to_string(), account_value(&account))]);
+            if let Some(principal) = principal {
+                fields.insert("principal".into(), principal_value(&principal));
+            }
+            Value::Dict(fields)
         }
         Procedure::ResendVerification => {
             iam.resend_verification(&params.string("email")?).await?;
@@ -177,8 +209,60 @@ async fn handle(iam: &Iam, procedure: Procedure, invocation: &Invocation) -> Res
             .await?;
             return Ok(None);
         }
+        Procedure::Login => {
+            iam.request_login(&caller_as(invocation, &params.string("email")?)?)
+                .await?;
+            return Ok(None);
+        }
+        Procedure::VerifyLogin => {
+            let email = caller_as(invocation, &params.string("email")?)?;
+            let principal = iam
+                .verify_login(&email, &params.string("code")?, &params.string("public_key")?)
+                .await?;
+            principal_value(&principal)
+        }
+        Procedure::AddPrincipal => {
+            let device_id = params.optional_string("device_id")?;
+            let name = params.optional_string("name")?;
+            let principal = iam
+                .add_principal(
+                    &caller(invocation)?,
+                    &params.string("code")?,
+                    &params.string("public_key")?,
+                    device_id.as_deref(),
+                    name.as_deref(),
+                )
+                .await?;
+            principal_value(&principal)
+        }
+        Procedure::ListPrincipals => {
+            let principals = iam.principals(&caller(invocation)?).await?;
+            Value::List(principals.iter().map(principal_value).collect())
+        }
+        Procedure::RotatePrincipal => {
+            let principal = iam
+                .rotate_principal(
+                    &caller(invocation)?,
+                    caller_pubkey(invocation),
+                    &params.string("old_public_key")?,
+                    &params.string("new_public_key")?,
+                )
+                .await?;
+            principal_value(&principal)
+        }
+        Procedure::DeletePrincipal => {
+            let public_key = params.optional_string("public_key")?;
+            let device_id = params.optional_string("device_id")?;
+            let which = match (&public_key, &device_id) {
+                (Some(public_key), None) => PrincipalRef::PublicKey(public_key),
+                (None, Some(device_id)) => PrincipalRef::DeviceId(device_id),
+                _ => return Err(IamError::invalid("give either public_key or device_id")),
+            };
+            iam.remove_principal(&caller(invocation)?, which).await?;
+            return Ok(None);
+        }
     };
-    Ok(Some(account_value(&account)))
+    Ok(Some(value))
 }
 
 fn reply(result: Result<Option<Value>, IamError>) -> RpcResult {
@@ -203,6 +287,39 @@ pub fn account_value(account: &Account) -> Value {
         ("name".into(), Value::Str(account.name.clone())),
         ("verified".into(), Value::Bool(account.is_verified())),
     ]))
+}
+
+pub fn principal_value(principal: &Principal) -> Value {
+    let optional = |value: &Option<String>| value.clone().map_or(Value::Null, Value::Str);
+    Value::Dict(HashMap::from([
+        ("id".into(), Value::Str(principal.id.to_string())),
+        ("public_key".into(), Value::Str(principal.public_key.clone())),
+        ("device_id".into(), optional(&principal.device_id)),
+        ("name".into(), optional(&principal.name)),
+        ("created_at".into(), Value::Int(principal.created_at)),
+        ("issued_at".into(), Value::Int(principal.issued_at)),
+        (
+            "expires_at".into(),
+            principal.expires_at.map_or(Value::Null, Value::Int),
+        ),
+    ]))
+}
+
+/// The login flow runs on a password session: it may only act on that account.
+fn caller_as(invocation: &Invocation, email: &str) -> Result<String, IamError> {
+    let caller = caller(invocation)?;
+    if normalize_email(&caller).ok() != Some(normalize_email(email)?) {
+        return Err(IamError::new(USER_NOT_AUTHORIZED, "Cannot act on another user's login"));
+    }
+    Ok(caller)
+}
+
+/// The key a cryptosign caller proved, as the router discloses it.
+fn caller_pubkey(invocation: &Invocation) -> Option<&str> {
+    match invocation.details.get("caller_pubkey") {
+        Some(Value::Str(key)) => Some(key),
+        _ => None,
+    }
 }
 
 fn caller(invocation: &Invocation) -> Result<String, IamError> {

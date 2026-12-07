@@ -1,9 +1,10 @@
 //! Accounts, credentials and resource access, served as WAMP procedures.
 //!
-//! [`Iam`] holds the logic and runs on any [`store::AccountStore`];
+//! [`Iam`] holds the logic and runs on any [`store::Store`];
 //! [`IamService`] registers it on a session. Delivering codes is left to a
 //! [`Sender`] the application supplies.
 pub mod error;
+mod events;
 mod iam;
 pub mod model;
 mod otp;
@@ -13,11 +14,12 @@ mod service;
 pub mod store;
 
 pub use error::{IamError, StoreError};
-pub use iam::{Clock, Config, Iam};
+pub use events::{EventPublisher, Events};
+pub use iam::{Clock, Config, Iam, IssuedKeys, PrincipalRef};
 pub use otp::OtpPolicy;
 pub use password::PasswordPolicy;
 pub use sender::{Message, Sender};
-pub use service::{DEFAULT_PREFIX, IamService, account_value};
+pub use service::{DEFAULT_PREFIX, IamService, account_value, principal_value};
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], IamError> {
     let mut bytes = [0u8; N];

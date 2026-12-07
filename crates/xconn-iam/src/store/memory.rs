@@ -1,6 +1,6 @@
-use super::AccountStore;
+use super::{AccountStore, PrincipalStore};
 use crate::error::StoreError;
-use crate::model::{Account, OtpPurpose, OtpState};
+use crate::model::{Account, OtpPurpose, OtpState, Principal};
 use async_trait::async_trait;
 use std::{collections::HashMap, sync::Mutex};
 use uuid::Uuid;
@@ -15,6 +15,22 @@ struct State {
     accounts: HashMap<Uuid, Account>,
     emails: HashMap<String, Uuid>,
     otp: HashMap<(Uuid, OtpPurpose), OtpState>,
+    principals: HashMap<Uuid, Principal>,
+    keys: HashMap<String, Uuid>,
+}
+
+impl State {
+    /// Whether `principal`'s key or device ID belongs to a principal other than `except`.
+    fn taken(&self, principal: &Principal, except: Option<Uuid>) -> bool {
+        let other = |id: &Uuid| Some(*id) != except;
+        self.keys.get(&principal.public_key).is_some_and(other)
+            || principal.device_id.is_some()
+                && self.principals.values().any(|stored| {
+                    stored.account_id == principal.account_id
+                        && stored.device_id == principal.device_id
+                        && other(&stored.id)
+                })
+    }
 }
 
 impl MemoryStore {
@@ -70,6 +86,14 @@ impl AccountStore for MemoryStore {
         let account = state.accounts.remove(&id).ok_or(StoreError::NotFound)?;
         state.emails.remove(&account.email);
         state.otp.retain(|(account_id, _), _| *account_id != id);
+        let State { principals, keys, .. } = &mut *state;
+        principals.retain(|_, principal| {
+            let keep = principal.account_id != id;
+            if !keep {
+                keys.remove(&principal.public_key);
+            }
+            keep
+        });
         Ok(())
     }
 
@@ -94,6 +118,65 @@ impl AccountStore for MemoryStore {
                 ..otp.clone()
             },
         );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PrincipalStore for MemoryStore {
+    async fn insert_principal(&self, principal: &Principal) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.accounts.contains_key(&principal.account_id) {
+            return Err(StoreError::NotFound);
+        }
+        if state.taken(principal, None) || state.principals.contains_key(&principal.id) {
+            return Err(StoreError::Conflict);
+        }
+        state.keys.insert(principal.public_key.clone(), principal.id);
+        state.principals.insert(principal.id, principal.clone());
+        Ok(())
+    }
+
+    async fn principal_by_key(&self, public_key: &str) -> Result<Option<Principal>, StoreError> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .keys
+            .get(public_key)
+            .and_then(|id| state.principals.get(id))
+            .cloned())
+    }
+
+    async fn principals(&self, account_id: Uuid) -> Result<Vec<Principal>, StoreError> {
+        let state = self.state.lock().unwrap();
+        let mut principals: Vec<_> = state
+            .principals
+            .values()
+            .filter(|principal| principal.account_id == account_id)
+            .cloned()
+            .collect();
+        principals.sort_by_key(|principal| (principal.created_at, principal.id));
+        Ok(principals)
+    }
+
+    async fn replace_principal(&self, old_id: Uuid, new: &Principal) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.principals.contains_key(&old_id) {
+            return Err(StoreError::NotFound);
+        }
+        if state.taken(new, Some(old_id)) || (new.id != old_id && state.principals.contains_key(&new.id)) {
+            return Err(StoreError::Conflict);
+        }
+        let old = state.principals.remove(&old_id).expect("checked above");
+        state.keys.remove(&old.public_key);
+        state.keys.insert(new.public_key.clone(), new.id);
+        state.principals.insert(new.id, new.clone());
+        Ok(())
+    }
+
+    async fn delete_principal(&self, id: Uuid) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        let principal = state.principals.remove(&id).ok_or(StoreError::NotFound)?;
+        state.keys.remove(&principal.public_key);
         Ok(())
     }
 }
