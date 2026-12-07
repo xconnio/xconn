@@ -9,6 +9,7 @@ members = [
     "crates/xconn",
     "crates/xconn-cli",
     "crates/xconn-crypto",
+    "crates/xconn-iam",
     "crates/xconn-webrtc",
 ]
 resolver = "3"

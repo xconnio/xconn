@@ -1,0 +1,109 @@
+use crate::error::{IamError, OTP_COOLDOWN, OTP_LIMIT_EXCEEDED};
+use crate::model::{OtpState, Timestamp};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct OtpPolicy {
+    /// Digits in a code, at most 18.
+    pub length: u32,
+    pub ttl: Duration,
+    pub cooldown: Duration,
+    pub max_sends: u32,
+    pub send_window: Duration,
+    /// Wrong guesses allowed before a new code must be requested.
+    pub max_attempts: u32,
+}
+
+impl Default for OtpPolicy {
+    fn default() -> Self {
+        Self {
+            length: 6,
+            ttl: Duration::from_secs(5 * 60),
+            cooldown: Duration::from_secs(60),
+            max_sends: 3,
+            send_window: Duration::from_secs(60 * 60),
+            max_attempts: 5,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    Valid,
+    Invalid,
+    /// Too many wrong guesses: the state is left as it is.
+    Locked,
+}
+
+fn ms(duration: Duration) -> Timestamp {
+    duration.as_millis() as Timestamp
+}
+
+pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) -> Result<String, IamError> {
+    if let Some(last_sent_at) = state.last_sent_at {
+        let cooldown_ends_at = last_sent_at + ms(policy.cooldown);
+        if now < cooldown_ends_at {
+            let retry_after = (cooldown_ends_at - now + 999) / 1000;
+            return Err(IamError::new(
+                OTP_COOLDOWN,
+                format!("Please wait {retry_after}s before requesting another code"),
+            ));
+        }
+    }
+
+    let window_ends_at = state.window_started_at.map(|started| started + ms(policy.send_window));
+    match window_ends_at {
+        Some(ends_at) if now < ends_at => {
+            if state.send_count >= policy.max_sends {
+                let retry_after = (ends_at - now + 999) / 1000;
+                return Err(IamError::new(
+                    OTP_LIMIT_EXCEEDED,
+                    format!("Too many code requests, try again in {retry_after}s"),
+                ));
+            }
+        }
+        _ => {
+            state.window_started_at = Some(now);
+            state.send_count = 0;
+        }
+    }
+
+    let code = generate(policy.length)?;
+    state.code_hash = Some(hash(&code));
+    state.expires_at = Some(now + ms(policy.ttl));
+    state.last_sent_at = Some(now);
+    state.send_count += 1;
+    state.verify_attempts = 0;
+    Ok(code)
+}
+
+/// The send counters survive a valid code, so using one doesn't reset the send limit.
+pub(crate) fn check(state: &mut OtpState, policy: &OtpPolicy, code: &str, now: Timestamp) -> Check {
+    if state.verify_attempts >= policy.max_attempts {
+        return Check::Locked;
+    }
+    let valid = state.expires_at.is_some_and(|expires_at| now <= expires_at)
+        && state
+            .code_hash
+            .as_deref()
+            .is_some_and(|stored| crate::constant_time_eq(stored.as_bytes(), hash(code).as_bytes()));
+    if !valid {
+        state.verify_attempts += 1;
+        return Check::Invalid;
+    }
+    state.code_hash = None;
+    state.expires_at = None;
+    state.verify_attempts = 0;
+    Check::Valid
+}
+
+fn generate(length: u32) -> Result<String, IamError> {
+    let length = length.clamp(1, 18);
+    let value = u64::from_le_bytes(crate::random_bytes::<8>()?) % 10u64.pow(length);
+    Ok(format!("{value:0width$}", width = length as usize))
+}
+
+fn hash(code: &str) -> String {
+    hex::encode(Sha256::digest(code.as_bytes()))
+}

@@ -1,0 +1,68 @@
+use std::fmt;
+
+pub const USER_EXISTS: &str = "io.xconn.error.user_exists";
+pub const USER_NOT_FOUND: &str = "io.xconn.error.user_not_found";
+pub const USER_NOT_VERIFIED: &str = "io.xconn.error.user_not_verified";
+pub const USER_ALREADY_VERIFIED: &str = "io.xconn.error.user_already_verified";
+pub const USER_NOT_AUTHORIZED: &str = "io.xconn.error.user_not_authorized";
+pub const OTP_INVALID: &str = "io.xconn.error.user_otp_invalid";
+pub const OTP_COOLDOWN: &str = "io.xconn.error.user_otp_cooldown";
+pub const OTP_LIMIT_EXCEEDED: &str = "io.xconn.error.user_otp_limit_exceeded";
+pub const OTP_TOO_MANY_ATTEMPTS: &str = "io.xconn.error.user_otp_too_many_attempts";
+pub const NOTIFICATION_FAILED: &str = "io.xconn.error.notification_failed";
+pub const INTERNAL_ERROR: &str = "io.xconn.error.internal_error";
+pub const INVALID_ARGUMENT: &str = "wamp.error.invalid_argument";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamError {
+    pub uri: &'static str,
+    pub message: String,
+}
+
+impl IamError {
+    pub fn new(uri: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            uri,
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(INVALID_ARGUMENT, message)
+    }
+}
+
+impl fmt::Display for IamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.uri, self.message)
+    }
+}
+
+impl std::error::Error for IamError {}
+
+/// `Conflict`: a unique value is taken, or the record changed since it was read
+/// (the service retries the latter).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreError {
+    Conflict,
+    NotFound,
+    Backend(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict => f.write_str("conflict"),
+            Self::NotFound => f.write_str("not found"),
+            Self::Backend(message) => write!(f, "storage failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<StoreError> for IamError {
+    fn from(error: StoreError) -> Self {
+        Self::new(INTERNAL_ERROR, error.to_string())
+    }
+}
