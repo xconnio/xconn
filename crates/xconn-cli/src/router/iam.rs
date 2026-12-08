@@ -53,13 +53,13 @@ impl IamRouter {
             .prefix
             .clone()
             .unwrap_or_else(|| xconn_iam::DEFAULT_PREFIX.into());
-        let resource_sessions = ResourceSessions::default();
         let events = Arc::new(RouterEvents {
             router: router.clone(),
             iam: OnceLock::new(),
             iam_realm: config.realm.clone(),
             publisher: EventPublisher::new(session.clone(), Some(&prefix)),
-            sessions: resource_sessions.clone(),
+            sessions: ResourceSessions::default(),
+            deleted: DeletedRealms::default(),
             prefix: prefix.clone(),
         });
         let iam = Iam::new(store, sender, xconn_iam::Config::default()).with_events(events.clone());
@@ -90,8 +90,7 @@ impl IamRouter {
                 session,
                 sign_in,
                 &resources,
-                prefix,
-                resource_sessions,
+                &events,
                 config.password_role.is_none(),
             )?);
         }
@@ -240,6 +239,33 @@ struct ResourceRealms {
     passwords: bool,
     /// Per realm, serializes opening and closing it, and holds when its machine last joined.
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
+    deleted: DeletedRealms,
+}
+
+/// Deleted resources' realms, and when: their machines retrying to connect don't ask the store
+/// each time. Realm names are never reused.
+#[derive(Clone, Default)]
+struct DeletedRealms(Arc<Mutex<HashMap<String, Instant>>>);
+
+impl DeletedRealms {
+    const TTL: Duration = Duration::from_secs(5 * 60);
+    const MAX: usize = 10_000;
+
+    fn remember(&self, realm: &str) {
+        let mut deleted = self.0.lock().unwrap();
+        deleted.retain(|_, at| at.elapsed() < Self::TTL);
+        if deleted.len() < Self::MAX {
+            deleted.insert(realm.to_owned(), Instant::now());
+        }
+    }
+
+    fn contains(&self, realm: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(realm)
+            .is_some_and(|at| at.elapsed() < Self::TTL)
+    }
 }
 
 impl ResourceRealms {
@@ -248,8 +274,7 @@ impl ResourceRealms {
         control: Session,
         sign_in: Arc<SignIn>,
         config: &IamResources,
-        prefix: String,
-        sessions: ResourceSessions,
+        events: &RouterEvents,
         passwords: bool,
     ) -> Result<Arc<Self>> {
         let mut roles = HashMap::new();
@@ -268,10 +293,11 @@ impl ResourceRealms {
             meta_api: config.meta_api,
             roles,
             grace: Duration::from_secs(config.grace),
-            prefix,
-            sessions,
+            prefix: events.prefix.clone(),
+            sessions: events.sessions.clone(),
             passwords,
             gates: Mutex::default(),
+            deleted: events.deleted.clone(),
         }))
     }
 
@@ -288,12 +314,44 @@ impl ResourceRealms {
         let gate = self.gate(&realm);
         let mut joined_at = gate.lock().await;
         *joined_at = Instant::now();
-        if !self.router.has_realm(&realm) {
-            self.create(&realm).await?;
+        if !self.router.has_realm(&realm)
+            && let Err(error) = self.open_new(&realm).await
+        {
+            drop(joined_at);
+            self.drop_gate(&realm, gate);
+            return Err(error);
         }
         drop(joined_at);
         tokio::spawn(self.clone().close_when_idle(realm));
         Ok(())
+    }
+
+    async fn open_new(&self, realm: &str) -> std::result::Result<(), Error> {
+        self.create(realm).await?;
+        // Deleted while it opened: the deletion found no realm to remove.
+        let error = match self.sign_in.iam.resource_for_realm(realm).await {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {
+                self.deleted.remember(realm);
+                not_found()
+            }
+            Err(error) => {
+                tracing::warn!("IAM resource lookup failed: {error}");
+                denied()
+            }
+        };
+        self.sessions.0.lock().unwrap().remove(realm);
+        let _ = self.router.remove_realm(realm);
+        Err(error)
+    }
+
+    /// Forgets a realm's gate, unless another open or close is waiting on it.
+    fn drop_gate(&self, realm: &str, gate: Arc<tokio::sync::Mutex<Instant>>) {
+        let mut gates = self.gates.lock().unwrap();
+        // The map's and this one.
+        if Arc::strong_count(&gate) == 2 {
+            gates.remove(realm);
+        }
     }
 
     async fn create(&self, realm: &str) -> std::result::Result<(), Error> {
@@ -339,7 +397,10 @@ impl ResourceRealms {
 
     async fn close_when_idle(self: Arc<Self>, realm: String) {
         tokio::time::sleep(self.grace).await;
-        let gate = self.gate(&realm);
+        // None: an earlier check closed it.
+        let Some(gate) = self.gates.lock().unwrap().get(&realm).cloned() else {
+            return;
+        };
         let joined_at = gate.lock().await;
         // A later join checks back itself.
         if joined_at.elapsed() < self.grace {
@@ -354,6 +415,8 @@ impl ResourceRealms {
             if self.router.remove_realm(&realm).is_ok() {
                 tracing::debug!(realm, "resource realm closed");
             }
+            drop(joined_at);
+            self.drop_gate(&realm, gate);
         }
     }
 
@@ -444,14 +507,21 @@ impl ResourceRealms {
     }
 
     async fn resource(&self, realm: &str) -> std::result::Result<Resource, Error> {
+        if self.deleted.contains(realm) {
+            return Err(not_found());
+        }
         let resource = self.sign_in.iam.resource_for_realm(realm).await.map_err(|error| {
             tracing::warn!("IAM resource lookup failed: {error}");
             denied()
         })?;
-        // Said before any proof: a deleted resource has no key left to prove itself with. It
-        // tells only someone who knows the realm's random name that no resource has it.
-        resource.ok_or_else(|| Error::with_reason(RESOURCE_NOT_FOUND, "no such resource"))
+        resource.ok_or_else(not_found)
     }
+}
+
+/// Said before any proof: a deleted resource has no key left to prove itself with. It tells
+/// only someone who knows the realm's random name that no resource has it.
+fn not_found() -> Error {
+    Error::with_reason(RESOURCE_NOT_FOUND, "no such resource")
 }
 
 async fn forward(control: &Session, uri: &str, realm: &str, invocation: Invocation) -> RpcResult {
@@ -579,6 +649,7 @@ struct RouterEvents {
     iam_realm: String,
     publisher: EventPublisher,
     sessions: ResourceSessions,
+    deleted: DeletedRealms,
     prefix: String,
 }
 
@@ -661,6 +732,7 @@ impl Events for RouterEvents {
     }
 
     async fn resource_deleted(&self, resource: &Resource) {
+        self.deleted.remember(&resource.realm);
         self.sessions.0.lock().unwrap().remove(&resource.realm);
         let _ = self.router.remove_realm(&resource.realm);
     }
@@ -668,5 +740,102 @@ impl Events for RouterEvents {
     async fn access_changed(&self, resource: &Resource, account: &Account, role: Option<Role>) {
         self.account_sessions(std::slice::from_ref(&resource.realm), &account.email, None);
         self.publish_change(resource, account, role).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Codes(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl Sender for Codes {
+        async fn send(&self, message: Message) -> std::result::Result<(), String> {
+            if let Message::Code { code, .. } = message {
+                self.0.lock().unwrap().push(code);
+            }
+            Ok(())
+        }
+    }
+
+    /// Resource realms on a router with no IAM events, as a deletion whose event found no realm
+    /// to remove leaves them, and a machine's resource.
+    async fn realms(grace: u64) -> (Arc<ResourceRealms>, Arc<Iam>, Resource) {
+        let router = Router::new();
+        router.add_realm("iam", RealmConfig::default()).unwrap();
+        let control = router
+            .connect_own("iam", "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+            .await
+            .unwrap();
+        let events = Arc::new(RouterEvents {
+            router: router.clone(),
+            iam: OnceLock::new(),
+            iam_realm: "iam".into(),
+            publisher: EventPublisher::new(control.clone(), Some("io.xconn.iam")),
+            sessions: ResourceSessions::default(),
+            deleted: DeletedRealms::default(),
+            prefix: "io.xconn.iam".into(),
+        });
+        let codes = Arc::new(Codes::default());
+        let iam = Iam::new(Arc::new(store::MemoryStore::new()), codes.clone(), Default::default());
+        let iam = Arc::new(iam.with_events(events.clone()));
+        let _ = events.iam.set(Arc::downgrade(&iam));
+        iam.create_account("alice@example.com", "Alice", None).await.unwrap();
+        let code = codes.0.lock().unwrap().pop().unwrap();
+        iam.verify_account("alice@example.com", &code, None).await.unwrap();
+        let resource = iam
+            .create_resource("alice@example.com", "laptop", "machine-1", &"c1".repeat(32))
+            .await
+            .unwrap();
+        let config = IamResources {
+            grace,
+            roles: Vec::new(),
+            ticket: None,
+            forward: Vec::new(),
+            meta_api: false,
+        };
+        let sign_in = Arc::new(SignIn {
+            iam: iam.clone(),
+            attempts: Mutex::default(),
+        });
+        let realms = ResourceRealms::new(router, control, sign_in, &config, &events, false).unwrap();
+        (realms, iam, resource)
+    }
+
+    #[tokio::test]
+    async fn a_realm_opened_while_its_resource_is_deleted_closes() {
+        let (realms, iam, resource) = realms(30).await;
+        iam.delete_resource("alice@example.com", resource.id).await.unwrap();
+        let opened = realms.clone().open(resource.realm.clone()).await.unwrap_err();
+        assert_eq!(opened.reason.as_deref(), Some(RESOURCE_NOT_FOUND));
+        assert!(!realms.router.has_realm(&resource.realm));
+        assert!(realms.sessions.0.lock().unwrap().is_empty());
+        assert!(realms.gates.lock().unwrap().is_empty());
+        assert!(realms.deleted.contains(&resource.realm));
+    }
+
+    #[tokio::test]
+    async fn a_closed_realm_leaves_nothing_behind() {
+        let (realms, _, resource) = realms(1).await;
+        realms.clone().open(resource.realm.clone()).await.unwrap();
+        assert!(realms.router.has_realm(&resource.realm));
+        // A later check, as the leave hook's, runs after the first one closed the realm.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::spawn(realms.clone().close_when_idle(resource.realm.clone()));
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        assert!(!realms.router.has_realm(&resource.realm));
+        assert!(realms.gates.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_realm_is_refused_without_the_store() {
+        let (realms, _, resource) = realms(30).await;
+        assert!(realms.resource(&resource.realm).await.is_ok());
+        // Still in the store: only the record of its deletion refuses it.
+        realms.deleted.remember(&resource.realm);
+        let refused = realms.resource(&resource.realm).await.unwrap_err();
+        assert_eq!(refused.reason.as_deref(), Some(RESOURCE_NOT_FOUND));
     }
 }
