@@ -104,6 +104,14 @@ closes, allowing candidates that arrive after the first session opens.
 `offer` and `answer` retain full-gathering behavior for callers exchanging SDP
 without separate candidate signaling.
 
+`Connection::restart_offer` restarts ICE after a network change: both peers
+rebind their sockets to the interfaces present now and gather new candidates.
+Send its offer to the remote peer's `answer_trickle` and apply the answer with
+`set_remote`; remote candidates are buffered until then, and `abort_restart`
+releases them if no answer arrives. WAMP signaling does this automatically: the
+client restarts ICE through `<offer procedure>.restart` once the connection has
+been disconnected for two seconds.
+
 Go interoperability requires an external Go test harness:
 
 ```sh

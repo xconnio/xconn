@@ -36,29 +36,35 @@ impl Drop for SubscriptionGuard {
     }
 }
 
+// Runs for the life of the connection: an ICE restart gathers a new generation of candidates.
 async fn publish_candidates(connection: Connection, signaling: Session, topic: String, id: String) {
     while let Some(candidate) = connection.next_candidate().await {
-        let complete = candidate.candidate.is_empty();
-        let Ok(json) = serde_json::to_string(&candidate) else {
-            continue;
-        };
-
-        if signaling
-            .publish(&topic)
-            .arg(id.clone())
-            .arg(json)
-            .send()
-            .await
-            .is_err()
-        {
-            break;
-        }
-
-        if complete {
+        if publish_candidate(&signaling, &topic, &id, candidate).await.is_err() {
             break;
         }
     }
 }
+
+async fn publish_candidate(
+    signaling: &Session,
+    topic: &str,
+    id: &str,
+    candidate: IceCandidate,
+) -> std::result::Result<(), Error> {
+    let Ok(json) = serde_json::to_string(&candidate) else {
+        return Ok(());
+    };
+    signaling.publish(topic).arg(id).arg(json).send().await?;
+    Ok(())
+}
+
+/// ICE restarts are offered here, next to the offer procedure they belong to.
+fn restart_procedure(offer_procedure: &str) -> String {
+    format!("{offer_procedure}.restart")
+}
+
+/// How long ICE stays disconnected before the offerer restarts it, and between attempts.
+const RESTART_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct SignalingConfig {
@@ -73,6 +79,15 @@ pub struct OfferResponse {
     #[serde(rename = "requestID")]
     pub request_id: String,
     pub answer: crate::Description,
+    /// Authorizes ICE restarts of this connection. Absent from providers that cannot restart.
+    #[serde(rename = "restartToken", default, skip_serializing_if = "Option::is_none")]
+    pub restart_token: Option<String>,
+}
+
+#[derive(Clone)]
+struct Answered {
+    connection: Connection,
+    restart_token: String,
 }
 
 /// Owns provider registrations, peer connections and their worker tasks.
@@ -80,8 +95,9 @@ pub struct Provider {
     raw: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<RawChannel>>,
     signaling: Session,
     registration: i64,
+    restart_registration: Option<i64>,
     subscription: i64,
-    connections: Arc<std::sync::Mutex<std::collections::HashMap<String, Connection>>>,
+    connections: Arc<std::sync::Mutex<std::collections::HashMap<String, Answered>>>,
     ended: Arc<tokio::sync::watch::Sender<()>>,
     tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     closed: tokio::sync::watch::Sender<bool>,
@@ -105,7 +121,7 @@ impl Provider {
     ) -> std::result::Result<Self, Error> {
         let timeouts = timeouts.validate()?;
         let connections = Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::<String, Connection>::new(),
+            std::collections::HashMap::<String, Answered>::new(),
         ));
         let candidates = connections.clone();
         let sub = signaling
@@ -113,7 +129,7 @@ impl Provider {
                 let connections = candidates.clone();
                 async move {
                     if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
-                        let connection = connections.lock().unwrap().get(id).cloned();
+                        let connection = connections.lock().unwrap().get(id).map(|peer| peer.connection.clone());
 
                         if let (Some(connection), Ok(candidate)) = (connection, serde_json::from_str(json)) {
                             let _ = connection.add_candidate(candidate).await;
@@ -180,10 +196,14 @@ impl Provider {
                                 }
                             };
                             let request_id = uuid::Uuid::new_v4().to_string();
-                            connections
-                                .lock()
-                                .unwrap()
-                                .insert(request_id.clone(), connection.clone());
+                            let restart_token = uuid::Uuid::new_v4().to_string();
+                            connections.lock().unwrap().insert(
+                                request_id.clone(),
+                                Answered {
+                                    connection: connection.clone(),
+                                    restart_token: restart_token.clone(),
+                                },
+                            );
                             let serving = connection.clone();
                             let id = request_id.clone();
                             let peers = connections.clone();
@@ -207,8 +227,12 @@ impl Provider {
                                 id,
                             )));
                             cleanup.0 = None;
-                            serde_json::to_string(&OfferResponse { request_id, answer })
-                                .map_err(|e| Error::new(e.to_string()))
+                            serde_json::to_string(&OfferResponse {
+                                request_id,
+                                answer,
+                                restart_token: Some(restart_token),
+                            })
+                            .map_err(|e| Error::new(e.to_string()))
                         };
 
                         match operation.await {
@@ -222,12 +246,14 @@ impl Provider {
         if let Some(error) = registration.error {
             return Err(Error::new(error.uri));
         }
+        let restart_registration = Self::register_restart(&signaling, &config, connections.clone(), timeouts).await;
         // Ownership of this subscription moves into Provider.
         subscription.id = None;
         Ok(Self {
             raw: tokio::sync::Mutex::new(raw),
             signaling,
             registration: registration.registration_id,
+            restart_registration,
             subscription: sub.subscription_id,
             connections,
             ended,
@@ -235,6 +261,55 @@ impl Provider {
             closed: tokio::sync::watch::channel(false).0,
             ice_servers,
         })
+    }
+
+    /// Answer ICE restarts from offerers whose network changed. Optional: without it (an older
+    /// router or a realm that does not permit the URI) connections still work, but a network
+    /// change ends them as before.
+    async fn register_restart(
+        signaling: &Session,
+        config: &SignalingConfig,
+        connections: Arc<std::sync::Mutex<std::collections::HashMap<String, Answered>>>,
+        timeouts: Timeouts,
+    ) -> Option<i64> {
+        let registration = signaling
+            .register_context(
+                restart_procedure(&config.offer_procedure),
+                std::collections::HashMap::new(),
+                move |context| {
+                    let connections = connections.clone();
+                    async move {
+                        let [
+                            xconn::Value::Str(id),
+                            xconn::Value::Str(token),
+                            xconn::Value::Str(offer),
+                            ..,
+                        ] = context.invocation.args.as_slice()
+                        else {
+                            return xconn::Result::error("wamp.error.invalid_argument");
+                        };
+                        let Ok(offer) = serde_json::from_str::<crate::Description>(offer) else {
+                            return xconn::Result::error("wamp.error.invalid_argument");
+                        };
+                        let peer = connections.lock().unwrap().get(id).cloned();
+                        let Some(peer) = peer.filter(|peer| &peer.restart_token == token) else {
+                            return xconn::Result::error("wamp.error.not_authorized");
+                        };
+                        let answer =
+                            tokio::time::timeout(timeouts.handshake, peer.connection.answer_trickle(offer)).await;
+                        match answer.map(|answer| answer.map(|answer| serde_json::to_string(&answer))) {
+                            Ok(Ok(Ok(answer))) => xconn::Result::arg(answer),
+                            _ => xconn::Result::error("wamp.error.runtime_error"),
+                        }
+                    }
+                },
+            )
+            .await
+            .ok()?;
+        if registration.error.is_some() {
+            return None;
+        }
+        Some(registration.registration_id)
     }
 
     /// Configure ICE servers for future connections without disturbing existing peers.
@@ -260,7 +335,7 @@ impl Provider {
             .lock()
             .unwrap()
             .iter()
-            .find(|(_, connection)| Arc::ptr_eq(&connection.peer, &incoming.connection.peer))
+            .find(|(_, peer)| Arc::ptr_eq(&peer.connection.peer, &incoming.connection.peer))
             .map(|(id, _)| id.clone())
             .unwrap_or_default();
         Some(incoming)
@@ -274,13 +349,16 @@ impl Provider {
     pub async fn close(&self) {
         self.closed.send_replace(true);
         let _ = self.signaling.unregister(self.registration).await;
+        if let Some(registration) = self.restart_registration {
+            let _ = self.signaling.unregister(registration).await;
+        }
         let _ = self.signaling.unsubscribe(self.subscription).await;
         let peers: Vec<_> = self
             .connections
             .lock()
             .unwrap()
             .drain()
-            .map(|(_, connection)| connection)
+            .map(|(_, peer)| peer.connection)
             .collect();
         for peer in peers {
             let _ = peer.close().await;
@@ -305,15 +383,19 @@ impl Drop for Provider {
             .lock()
             .unwrap()
             .drain()
-            .map(|(_, connection)| connection)
+            .map(|(_, peer)| peer.connection)
             .collect();
         let signaling = self.signaling.clone();
         let registration = self.registration;
+        let restart_registration = self.restart_registration;
         let subscription = self.subscription;
 
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = signaling.unregister(registration).await;
+                if let Some(registration) = restart_registration {
+                    let _ = signaling.unregister(registration).await;
+                }
                 let _ = signaling.unsubscribe(subscription).await;
 
                 for peer in peers {
@@ -407,6 +489,83 @@ where
         }
     }
     Ok(())
+}
+
+// Publishes local candidates and, when ICE stays disconnected (typically after a network
+// change), restarts it so both peers gather on the interfaces they have now.
+async fn offerer_signaling(
+    connection: Connection,
+    signaling: Session,
+    config: SignalingConfig,
+    id: String,
+    restart_token: Option<String>,
+    timeouts: Timeouts,
+) {
+    // A slow first connection is not a network change: restart only a path that worked.
+    let mut established = false;
+    loop {
+        tokio::select! {
+            candidate = connection.next_candidate() => {
+                let Some(candidate) = candidate else {
+                    return;
+                };
+                if publish_candidate(&signaling, &config.local_candidates_topic, &id, candidate).await.is_err() {
+                    return;
+                }
+            }
+            result = connection.wait_connected(std::time::Duration::MAX), if !established => {
+                if result.is_err() {
+                    return;
+                }
+                established = true;
+            }
+            _ = connection.stalled(RESTART_DELAY), if established && restart_token.is_some() && signaling.connected() => {
+                let token = restart_token.clone().unwrap_or_default();
+                let restart = restart_ice(&connection, &signaling, &config, &id, &token);
+                if !matches!(tokio::time::timeout(timeouts.handshake, restart).await, Ok(Ok(()))) {
+                    connection.abort_restart().await;
+                }
+            }
+        }
+    }
+}
+
+// Local candidates of the new generation stay queued until the answer is applied,
+// so the provider never receives them before the offer they belong to.
+async fn restart_ice(
+    connection: &Connection,
+    signaling: &Session,
+    config: &SignalingConfig,
+    id: &str,
+    token: &str,
+) -> std::result::Result<(), Error> {
+    let offer = match connection.restart_offer().await {
+        Ok(offer) => offer,
+        // The peer can no longer negotiate (its driver stopped): end it rather than retry forever.
+        Err(error) => {
+            let _ = connection.close().await;
+            return Err(Error::new(error.to_string()));
+        }
+    };
+    let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
+    let response = signaling
+        .call(&restart_procedure(&config.offer_procedure))
+        .arg(id)
+        .arg(token)
+        .arg(json)
+        .send()
+        .await?;
+    if let Some(error) = response.error {
+        return Err(Error::new(error.uri));
+    }
+    let Some(xconn::Value::Str(json)) = response.args.unwrap_or_default().into_iter().next() else {
+        return Err(Error::new("invalid ICE restart response"));
+    };
+    let answer: crate::Description = serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))?;
+    connection
+        .set_remote(answer)
+        .await
+        .map_err(|e| Error::new(e.to_string()))
 }
 
 async fn connect_inner(
@@ -510,13 +669,13 @@ async fn connect_inner(
             .await
             .map_err(|_| Error::new("signaling candidate activation stopped"))??;
 
-        let publisher_connection = connection.clone();
-        let publisher_signaling = signaling.clone();
-        publisher_task.0 = Some(tokio::spawn(publish_candidates(
-            publisher_connection,
-            publisher_signaling,
-            config.local_candidates_topic,
+        publisher_task.0 = Some(tokio::spawn(offerer_signaling(
+            connection.clone(),
+            signaling.clone(),
+            config,
             response.request_id,
+            response.restart_token,
+            timeouts,
         )));
         WebRTCSession::join_with_timeouts(connection.clone(), local, realm, spec, auth, timeouts).await
     };
@@ -629,5 +788,132 @@ mod candidate_order_tests {
         );
         assert_eq!(activated.await.unwrap().unwrap_err().message, "bad candidate");
         assert!(worker.await.unwrap().is_err());
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    use std::time::Duration;
+    use xconn::{
+        JSONSerializerSpec, Result as RpcResult, Value, router::RealmConfig,
+        wampproto::authenticators::anonymous::AnonymousAuthenticator,
+    };
+
+    fn auth() -> Box<dyn ClientAuthenticator + Send + Sync> {
+        Box::new(AnonymousAuthenticator::default())
+    }
+
+    fn config(remote: &str, local: &str) -> SignalingConfig {
+        SignalingConfig {
+            offer_procedure: "offer".into(),
+            remote_candidates_topic: remote.into(),
+            local_candidates_topic: local.into(),
+            ice_servers: vec![],
+        }
+    }
+
+    async fn remote_ufrag(connection: &Connection) -> String {
+        let description = connection.peer.current_remote_description().await.unwrap();
+        description
+            .sdp
+            .lines()
+            .find_map(|line| line.strip_prefix("a=ice-ufrag:"))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_stalled_connection_restarts_ice_through_the_provider() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let signaling = Router::new();
+            signaling.add_realm("signal", RealmConfig::default()).unwrap();
+            let router = Router::new();
+            router.add_realm("realm", RealmConfig::default()).unwrap();
+            let provider_session = signaling
+                .connect("signal", Box::new(JSONSerializerSpec), auth())
+                .await
+                .unwrap();
+            let client_session = signaling
+                .connect("signal", Box::new(JSONSerializerSpec), auth())
+                .await
+                .unwrap();
+            let provider = Provider::start(provider_session, router.clone(), config("to-provider", "to-client"))
+                .await
+                .unwrap();
+            assert!(provider.restart_registration.is_some());
+            let backend = router
+                .connect("realm", Box::new(JSONSerializerSpec), auth())
+                .await
+                .unwrap();
+            backend
+                .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                .send()
+                .await
+                .unwrap();
+            let client = connect(
+                &client_session,
+                config("to-client", "to-provider"),
+                "realm",
+                Box::new(JSONSerializerSpec),
+                auth(),
+            )
+            .await
+            .unwrap();
+            let before = remote_ufrag(&client.connection).await;
+
+            client.connection.simulate_disconnect();
+            while remote_ufrag(&client.connection).await == before {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            assert_eq!(
+                client.call("echo").arg(7).send().await.unwrap().args.unwrap(),
+                vec![Value::Int(7)]
+            );
+            client.close().await.unwrap();
+            client.connection.close().await.unwrap();
+            provider.close().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restarts_need_the_token_from_the_offer_response() {
+        let signaling = Router::new();
+        signaling.add_realm("signal", RealmConfig::default()).unwrap();
+        let provider_session = signaling
+            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .await
+            .unwrap();
+        let caller = signaling
+            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .await
+            .unwrap();
+        let provider = Provider::start(provider_session, Router::new(), config("to-provider", "to-client"))
+            .await
+            .unwrap();
+        let offerer = Connection::new(vec![]).await.unwrap();
+        let _channel = offerer.open_channel("data").await.unwrap();
+        let offer = serde_json::to_string(&offerer.offer_trickle().await.unwrap()).unwrap();
+        let response = caller.call("offer").arg(offer.clone()).send().await.unwrap();
+        let Some(Value::Str(json)) = response.args.unwrap().into_iter().next() else {
+            panic!("missing offer response");
+        };
+        let response: OfferResponse = serde_json::from_str(&json).unwrap();
+        assert!(response.restart_token.is_some());
+
+        let forged = caller
+            .call("offer.restart")
+            .arg(response.request_id)
+            .arg("guessed")
+            .arg(offer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forged.error.unwrap().uri, "wamp.error.not_authorized");
+        offerer.close().await.unwrap();
+        provider.close().await;
     }
 }
