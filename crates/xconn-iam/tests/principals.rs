@@ -331,8 +331,8 @@ mod flaky {
     use uuid::Uuid;
     use xconn_iam::{
         StoreError,
-        model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role},
-        store::{AccountStore, MemoryStore, PrincipalStore, ResourceStore},
+        model::{Access, Account, Invite, OtpPurpose, OtpState, Principal, Resource, Role},
+        store::{AccountStore, InviteStore, MemoryStore, PrincipalStore, ResourceStore},
     };
 
     /// Fails the next principal insert, as if another request took the key first.
@@ -420,6 +420,28 @@ mod flaky {
         }
         async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError> {
             self.inner.delete_access(resource_id, account_id).await
+        }
+    }
+
+    #[async_trait]
+    impl InviteStore for Store {
+        async fn insert_invite(&self, invite: &Invite) -> Result<(), StoreError> {
+            self.inner.insert_invite(invite).await
+        }
+        async fn invite(&self, id: Uuid) -> Result<Option<Invite>, StoreError> {
+            self.inner.invite(id).await
+        }
+        async fn invites_to(&self, email: &str) -> Result<Vec<Invite>, StoreError> {
+            self.inner.invites_to(email).await
+        }
+        async fn invites_from(&self, inviter_id: Uuid) -> Result<Vec<Invite>, StoreError> {
+            self.inner.invites_from(inviter_id).await
+        }
+        async fn delete_invite(&self, id: Uuid) -> Result<(), StoreError> {
+            self.inner.delete_invite(id).await
+        }
+        async fn accept_invite(&self, id: Uuid, access: &Access) -> Result<(), StoreError> {
+            self.inner.accept_invite(id, access).await
         }
     }
 }

@@ -178,3 +178,21 @@ pub struct Access {
     pub role: Role,
     pub created_at: Timestamp,
 }
+
+/// An offer of a role on a resource to an email, which needn't have an account yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invite {
+    pub id: Uuid,
+    pub resource_id: Uuid,
+    pub inviter_id: Uuid,
+    pub email: String,
+    pub role: Role,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+impl Invite {
+    pub fn is_expired(&self, now: Timestamp) -> bool {
+        self.expires_at <= now
+    }
+}
