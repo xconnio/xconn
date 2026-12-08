@@ -181,6 +181,9 @@ pub struct IamResources {
     /// Procedures called in a resource's realm that run in the IAM realm.
     #[serde(default)]
     pub forward: Vec<String>,
+    /// Session meta events and procedures in the resources' realms, as a realm's `meta_api`.
+    #[serde(default)]
+    pub meta_api: bool,
 }
 
 fn resource_grace() -> u64 {
