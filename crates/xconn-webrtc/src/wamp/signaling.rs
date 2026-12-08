@@ -157,11 +157,14 @@ impl Provider {
         let settings = config.clone();
         let ice_servers = Arc::new(std::sync::RwLock::new(config.ice_servers.clone()));
         let servers = ice_servers.clone();
+        let restart_available = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let advertise_restart = restart_available.clone();
         let registration = signaling
             .register_context(
                 config.offer_procedure.clone(),
                 std::collections::HashMap::new(),
                 move |context| {
+                    let advertise_restart = advertise_restart.load(std::sync::atomic::Ordering::Acquire);
                     let connections = stored.clone();
                     let raw = raw_tx.clone();
                     let router = router.clone();
@@ -230,7 +233,7 @@ impl Provider {
                             serde_json::to_string(&OfferResponse {
                                 request_id,
                                 answer,
-                                restart_token: Some(restart_token),
+                                restart_token: advertise_restart.then_some(restart_token),
                             })
                             .map_err(|e| Error::new(e.to_string()))
                         };
@@ -247,6 +250,7 @@ impl Provider {
             return Err(Error::new(error.uri));
         }
         let restart_registration = Self::register_restart(&signaling, &config, connections.clone(), timeouts).await;
+        restart_available.store(restart_registration.is_some(), std::sync::atomic::Ordering::Release);
         // Ownership of this subscription moves into Provider.
         subscription.id = None;
         Ok(Self {
@@ -503,7 +507,9 @@ async fn offerer_signaling(
 ) {
     // A slow first connection is not a network change: restart only a path that worked.
     let mut established = false;
+    let mut recovering = false;
     loop {
+        let delay = if recovering { timeouts.connect } else { RESTART_DELAY };
         tokio::select! {
             candidate = connection.next_candidate() => {
                 let Some(candidate) = candidate else {
@@ -513,16 +519,18 @@ async fn offerer_signaling(
                     return;
                 }
             }
-            result = connection.wait_connected(std::time::Duration::MAX), if !established => {
+            result = connection.wait_connected(std::time::Duration::MAX), if !established || recovering => {
                 if result.is_err() {
                     return;
                 }
                 established = true;
+                recovering = false;
             }
-            _ = connection.stalled(RESTART_DELAY), if established && restart_token.is_some() && signaling.connected() => {
+            _ = connection.stalled(delay), if established && restart_token.is_some() && signaling.connected() => {
                 let token = restart_token.clone().unwrap_or_default();
                 let restart = restart_ice(&connection, &signaling, &config, &id, &token);
-                if !matches!(tokio::time::timeout(timeouts.handshake, restart).await, Ok(Ok(()))) {
+                recovering = matches!(tokio::time::timeout(timeouts.handshake, restart).await, Ok(Ok(())));
+                if !recovering {
                     connection.abort_restart().await;
                 }
             }

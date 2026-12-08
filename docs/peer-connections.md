@@ -121,8 +121,9 @@ order between calls made without awaiting each other.
   disconnected, about five seconds after traffic stops, new calls use the hub; the
   direct session is kept and used again if ICE recovers, or replaced once it fails.
 - After a network change (for example Ethernet to Wi-Fi), a client whose direct
-  path stays disconnected for two seconds restarts ICE through the hub, retrying
-  every two seconds. Both peers rebind their sockets to the interfaces present
+  path stays disconnected for two seconds restarts ICE through the hub. Once the
+  answer arrives, ICE has the configured connection timeout to recover before
+  another restart. Both peers rebind their sockets to the interfaces present
   now, and the same direct session and channels continue. A restart needs the hub
   session; without it the direct session fails as before.
 - Failed attempts retry with exponential backoff, initially one second, capped at
