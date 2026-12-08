@@ -259,11 +259,23 @@ impl From<ByteArray> for Value {
 #[derive(Debug)]
 pub struct Error {
     pub message: String,
+    /// The ABORT reason when this error refuses a session; `wamp.error.authentication_failed` if None.
+    pub reason: Option<String>,
 }
 
 impl Error {
     pub fn new<T: Into<String>>(msg: T) -> Self {
-        Error { message: msg.into() }
+        Error {
+            message: msg.into(),
+            reason: None,
+        }
+    }
+
+    pub fn with_reason(reason: impl Into<String>, msg: impl Into<String>) -> Self {
+        Error {
+            message: msg.into(),
+            reason: Some(reason.into()),
+        }
     }
 }
 

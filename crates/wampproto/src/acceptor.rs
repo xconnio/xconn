@@ -179,7 +179,12 @@ impl Acceptor {
 
         let response = match result {
             Ok(r) => r,
-            Err(_) => return self.abort("wamp.error.authentication_failed"),
+            Err(error) => {
+                let reason = error
+                    .reason
+                    .unwrap_or_else(|| "wamp.error.authentication_failed".into());
+                return self.abort(&reason);
+            }
         };
         let method = self.request.as_ref().unwrap().method.clone();
 
