@@ -3,8 +3,8 @@
 // `get_opt_ts` conversions for its column types.
 
 use crate::error::StoreError;
-use crate::model::{Account, OtpPurpose, OtpState, Password, Principal};
-use crate::store::{AccountStore, PrincipalStore};
+use crate::model::{Access, Account, OtpPurpose, OtpState, Password, Principal, Resource, Role};
+use crate::store::{AccountStore, PrincipalStore, ResourceStore};
 use async_trait::async_trait;
 use sqlx::Row;
 use uuid::Uuid;
@@ -73,6 +73,34 @@ fn principal_from(row: &DbRow) -> Result<Principal, StoreError> {
         created_at: get_ts(row, "created_at")?,
         issued_at: get_ts(row, "issued_at")?,
         expires_at: get_opt_ts(row, "expires_at")?,
+    })
+}
+
+fn resource_from(row: &DbRow) -> Result<Resource, StoreError> {
+    Ok(Resource {
+        id: get_id(row, "id")?,
+        owner_id: get_id(row, "owner_id")?,
+        name: row.try_get("name").map_err(backend)?,
+        authid: row.try_get("authid").map_err(backend)?,
+        public_key: row.try_get("public_key").map_err(backend)?,
+        realm: row.try_get("realm").map_err(backend)?,
+        created_at: get_ts(row, "created_at")?,
+        updated_at: get_ts(row, "updated_at")?,
+        version: row.try_get("version").map_err(backend)?,
+    })
+}
+
+fn role_from(row: &DbRow) -> Result<Role, StoreError> {
+    let role: String = row.try_get("role").map_err(backend)?;
+    Role::parse(&role).ok_or_else(|| backend(format!("unknown role '{role}'")))
+}
+
+fn access_from(row: &DbRow) -> Result<Access, StoreError> {
+    Ok(Access {
+        resource_id: get_id(row, "resource_id")?,
+        account_id: get_id(row, "account_id")?,
+        role: role_from(row)?,
+        created_at: get_ts(row, "created_at")?,
     })
 }
 
@@ -307,6 +335,158 @@ async fn insert_principal<'c>(
     .bind(ts(principal.created_at))
     .bind(ts(principal.issued_at))
     .bind(opt_ts(principal.expires_at))
+    .execute(executor)
+    .await
+    .map_err(classify)?;
+    Ok(())
+}
+
+#[async_trait]
+impl ResourceStore for SqlStore {
+    async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        sqlx::query(
+            "INSERT INTO resources (id, owner_id, name, authid, public_key, realm, created_at, updated_at, version) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(id(resource.id))
+        .bind(id(resource.owner_id))
+        .bind(&resource.name)
+        .bind(&resource.authid)
+        .bind(&resource.public_key)
+        .bind(&resource.realm)
+        .bind(ts(resource.created_at))
+        .bind(ts(resource.updated_at))
+        .bind(resource.version)
+        .execute(&mut *transaction)
+        .await
+        .map_err(classify)?;
+        put_access(&mut *transaction, owner).await?;
+        transaction.commit().await.map_err(backend)
+    }
+
+    async fn resource_by_id(&self, resource_id: Uuid) -> Result<Option<Resource>, StoreError> {
+        sqlx::query("SELECT * FROM resources WHERE id = $1")
+            .bind(id(resource_id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(resource_from)
+            .transpose()
+    }
+
+    async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError> {
+        sqlx::query("SELECT * FROM resources WHERE realm = $1")
+            .bind(realm)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(resource_from)
+            .transpose()
+    }
+
+    async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError> {
+        sqlx::query(
+            "SELECT resources.*, access.role FROM resources JOIN access ON access.resource_id = resources.id \
+             WHERE access.account_id = $1 ORDER BY resources.created_at, resources.id",
+        )
+        .bind(id(account_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(backend)?
+        .iter()
+        .map(|row| Ok((resource_from(row)?, role_from(row)?)))
+        .collect()
+    }
+
+    async fn update_resource(&self, resource: &Resource) -> Result<(), StoreError> {
+        let updated = sqlx::query(
+            "UPDATE resources SET name = $1, authid = $2, public_key = $3, realm = $4, updated_at = $5, \
+             version = version + 1 WHERE id = $6 AND version = $7",
+        )
+        .bind(&resource.name)
+        .bind(&resource.authid)
+        .bind(&resource.public_key)
+        .bind(&resource.realm)
+        .bind(ts(resource.updated_at))
+        .bind(id(resource.id))
+        .bind(resource.version)
+        .execute(&self.pool)
+        .await
+        .map_err(classify)?;
+        if updated.rows_affected() == 1 {
+            Ok(())
+        } else if self.exists("SELECT 1 FROM resources WHERE id = $1", resource.id).await? {
+            Err(StoreError::Conflict)
+        } else {
+            Err(StoreError::NotFound)
+        }
+    }
+
+    async fn delete_resource(&self, resource_id: Uuid) -> Result<(), StoreError> {
+        let deleted = sqlx::query("DELETE FROM resources WHERE id = $1")
+            .bind(id(resource_id))
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        if deleted.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    async fn access(&self, resource_id: Uuid, account_id: Uuid) -> Result<Option<Access>, StoreError> {
+        sqlx::query("SELECT * FROM access WHERE resource_id = $1 AND account_id = $2")
+            .bind(id(resource_id))
+            .bind(id(account_id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(access_from)
+            .transpose()
+    }
+
+    async fn accesses(&self, resource_id: Uuid) -> Result<Vec<Access>, StoreError> {
+        sqlx::query("SELECT * FROM access WHERE resource_id = $1 ORDER BY created_at, account_id")
+            .bind(id(resource_id))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(access_from)
+            .collect()
+    }
+
+    async fn put_access(&self, access: &Access) -> Result<(), StoreError> {
+        put_access(&self.pool, access).await
+    }
+
+    async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError> {
+        let deleted = sqlx::query("DELETE FROM access WHERE resource_id = $1 AND account_id = $2")
+            .bind(id(resource_id))
+            .bind(id(account_id))
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        if deleted.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+}
+
+async fn put_access<'c>(executor: impl sqlx::Executor<'c, Database = Db>, access: &Access) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO access (resource_id, account_id, role, created_at) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (resource_id, account_id) DO UPDATE SET role = excluded.role",
+    )
+    .bind(id(access.resource_id))
+    .bind(id(access.account_id))
+    .bind(access.role.as_str())
+    .bind(ts(access.created_at))
     .execute(executor)
     .await
     .map_err(classify)?;

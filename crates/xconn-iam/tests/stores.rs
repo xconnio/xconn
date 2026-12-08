@@ -7,7 +7,7 @@ use support::Harness;
 use uuid::Uuid;
 use xconn_iam::{
     StoreError,
-    model::{Account, OtpPurpose, OtpState, Password, Principal},
+    model::{Access, Account, OtpPurpose, OtpState, Password, Principal, Resource, Role},
     store::{MemoryStore, Store},
 };
 
@@ -409,6 +409,183 @@ async fn the_account_flow_runs_on_every_store() {
         let (_, found) = h.iam.principal_for_login(&key).await.unwrap().unwrap();
         assert_eq!(Some(found), principal, "{name}");
         h.iam.delete_account(EMAIL).await.unwrap();
+    }
+    stores.finish().await;
+}
+
+fn resource(owner_id: Uuid, name: &str, key: char, created_at: i64) -> Resource {
+    Resource {
+        id: Uuid::new_v4(),
+        owner_id,
+        name: name.into(),
+        authid: format!("machine-{key}"),
+        public_key: key.to_string().repeat(64),
+        realm: Uuid::new_v4().to_string(),
+        created_at,
+        updated_at: created_at,
+        version: 0,
+    }
+}
+
+fn access(resource: &Resource, account_id: Uuid, role: Role) -> Access {
+    Access {
+        resource_id: resource.id,
+        account_id,
+        role,
+        created_at: resource.created_at,
+    }
+}
+
+#[tokio::test]
+async fn resources_follow_the_store_rules() {
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let alice = account("alice@example.com");
+        let bob = account("bob@example.com");
+        store.insert_account(&alice).await.unwrap();
+        store.insert_account(&bob).await.unwrap();
+
+        let laptop = resource(alice.id, "laptop", 'a', 2_000);
+        let desk = resource(alice.id, "desk", 'b', 1_000);
+        store
+            .insert_resource(&laptop, &access(&laptop, alice.id, Role::Owner))
+            .await
+            .unwrap();
+        store
+            .insert_resource(&desk, &access(&desk, alice.id, Role::Owner))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.resource_by_id(laptop.id).await.unwrap(),
+            Some(laptop.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            store.resource_by_realm(&laptop.realm).await.unwrap(),
+            Some(laptop.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            store.resources_for(alice.id).await.unwrap(),
+            vec![(desk.clone(), Role::Owner), (laptop.clone(), Role::Owner)],
+            "{name}: oldest first"
+        );
+
+        let same_name = resource(alice.id, "laptop", 'c', 3_000);
+        let same_key = Resource {
+            public_key: laptop.public_key.clone(),
+            ..resource(bob.id, "laptop", 'c', 3_000)
+        };
+        let same_authid = Resource {
+            authid: laptop.authid.clone(),
+            ..resource(bob.id, "other", 'c', 3_000)
+        };
+        for (case, taken) in [("name", &same_name), ("key", &same_key), ("authid", &same_authid)] {
+            let owner = access(taken, taken.owner_id, Role::Owner);
+            assert_eq!(
+                store.insert_resource(taken, &owner).await,
+                Err(StoreError::Conflict),
+                "{name}: {case}"
+            );
+        }
+        let orphan = resource(Uuid::new_v4(), "orphan", 'd', 3_000);
+        let owner = access(&orphan, orphan.owner_id, Role::Owner);
+        assert_eq!(
+            store.insert_resource(&orphan, &owner).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        assert_eq!(store.resource_by_id(orphan.id).await.unwrap(), None, "{name}");
+
+        let renamed = Resource {
+            name: "desk".into(),
+            ..laptop.clone()
+        };
+        assert_eq!(
+            store.update_resource(&renamed).await,
+            Err(StoreError::Conflict),
+            "{name}: name taken"
+        );
+        let renamed = Resource {
+            name: "notebook".into(),
+            updated_at: 4_000,
+            ..laptop.clone()
+        };
+        store.update_resource(&renamed).await.unwrap();
+        assert_eq!(
+            store.update_resource(&renamed).await,
+            Err(StoreError::Conflict),
+            "{name}: stale"
+        );
+        let stored = store.resource_by_id(laptop.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored,
+            Resource {
+                version: 1,
+                ..renamed.clone()
+            },
+            "{name}"
+        );
+
+        let member = access(&laptop, bob.id, Role::Member);
+        store.put_access(&member).await.unwrap();
+        store
+            .put_access(&Access {
+                role: Role::Admin,
+                ..member.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.access(laptop.id, bob.id).await.unwrap().map(|access| access.role),
+            Some(Role::Admin),
+            "{name}: replaced"
+        );
+        assert_eq!(store.accesses(laptop.id).await.unwrap().len(), 2, "{name}");
+        assert_eq!(store.resources_for(bob.id).await.unwrap().len(), 1, "{name}");
+        let stranger = access(&laptop, Uuid::new_v4(), Role::Member);
+        assert_eq!(store.put_access(&stranger).await, Err(StoreError::NotFound), "{name}");
+
+        store.delete_access(laptop.id, bob.id).await.unwrap();
+        assert_eq!(
+            store.delete_access(laptop.id, bob.id).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        store.put_access(&member).await.unwrap();
+
+        store.delete_resource(laptop.id).await.unwrap();
+        assert_eq!(
+            store.delete_resource(laptop.id).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+        assert_eq!(
+            store.accesses(laptop.id).await.unwrap(),
+            vec![],
+            "{name}: access goes with it"
+        );
+
+        let shared = resource(bob.id, "shared", 'e', 5_000);
+        store
+            .insert_resource(&shared, &access(&shared, bob.id, Role::Owner))
+            .await
+            .unwrap();
+        store
+            .put_access(&access(&shared, alice.id, Role::Member))
+            .await
+            .unwrap();
+        store.delete_account(alice.id).await.unwrap();
+        assert_eq!(
+            store.resource_by_id(desk.id).await.unwrap(),
+            None,
+            "{name}: owned go with the account"
+        );
+        assert_eq!(
+            store.accesses(shared.id).await.unwrap().len(),
+            1,
+            "{name}: and its access elsewhere"
+        );
     }
     stores.finish().await;
 }
