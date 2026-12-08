@@ -34,6 +34,10 @@ impl Outbox {
             .expect("no code was sent")
     }
 
+    pub fn last(&self) -> Option<Message> {
+        self.sent.lock().unwrap().last().cloned()
+    }
+
     pub fn len(&self) -> usize {
         self.sent.lock().unwrap().len()
     }

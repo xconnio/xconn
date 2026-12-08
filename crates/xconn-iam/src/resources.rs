@@ -126,6 +126,7 @@ impl Iam {
             Err(StoreError::NotFound) => return Err(resource_not_found()),
             Err(error) => return Err(error.into()),
         }
+        self.drop_invite(resource.id, &account.email).await?;
         if previous.is_none_or(|previous| previous.role != role) {
             self.events.access_changed(&resource, &account, Some(role)).await;
         }
@@ -182,7 +183,12 @@ impl Iam {
     }
 
     /// A resource the caller can't see is reported as not found.
-    async fn member(&self, email: &str, resource_id: Uuid, least: Role) -> Result<(Access, Resource), IamError> {
+    pub(crate) async fn member(
+        &self,
+        email: &str,
+        resource_id: Uuid,
+        least: Role,
+    ) -> Result<(Access, Resource), IamError> {
         let account = self.verified_account(email).await?;
         let resource = self
             .store
@@ -219,6 +225,6 @@ fn resource_exists() -> IamError {
     )
 }
 
-fn resource_not_found() -> IamError {
+pub(crate) fn resource_not_found() -> IamError {
     IamError::new(RESOURCE_NOT_FOUND, "Resource not found")
 }
