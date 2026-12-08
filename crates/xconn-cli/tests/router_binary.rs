@@ -2031,6 +2031,7 @@ realms:
         - {uri: io.xconn.iam.account.verify, match: exact, allow: [call]}
         - {uri: test.email.send, match: exact, allow: [register]}
         - {uri: test.ticket.check, match: exact, allow: [register]}
+        - {uri: test.share.authorize, match: exact, allow: [register]}
       user:
         - {uri: io.xconn.iam., allow: [call]}
 iam:
@@ -2040,6 +2041,7 @@ iam:
   resources:
     grace: 1
     ticket: test.ticket.check
+    forward: [test.share.authorize]
     roles:
       owner: [{uri: app., allow: [call]}]
       admin: [{uri: app., allow: [call]}]
@@ -2047,6 +2049,7 @@ iam:
       resource:
         - {uri: app., allow: [register]}
         - {uri: io.xconn.iam.resource.access.keys, match: exact, allow: [call]}
+        - {uri: test.share.authorize, match: exact, allow: [call]}
       guest: [{uri: app.echo, match: exact, allow: [call]}]
 ",
         )
@@ -2105,6 +2108,13 @@ iam:
             .send()
             .await
             .unwrap();
+        mailer
+            .register("test.share.authorize", |invocation| async move {
+                RpcResult::arg(invocation.details.get("forward_for").cloned().unwrap_or(Value::Null))
+            })
+            .send()
+            .await
+            .unwrap();
         let ticket = |ticket: &str| Box::new(TicketAuthenticator::new("link-1", ticket, HashMap::new()));
         for (email, byte) in [("alice@example.com", "a1"), ("bob@example.com", "b1")] {
             call(
@@ -2145,6 +2155,15 @@ iam:
             .send()
             .await
             .unwrap();
+        let Value::List(forward_for) = call(machine.clone(), "test.share.authorize", vec![]).await.unwrap() else {
+            panic!("expected forward_for");
+        };
+        let Value::Dict(caller) = &forward_for[0] else {
+            panic!("expected the caller");
+        };
+        assert_eq!(caller["authid"], "machine-1".into());
+        assert_eq!(caller["authrole"], "resource".into());
+        assert_eq!(caller["realm"], realm.clone().into());
         let keys = call(machine.clone(), "io.xconn.iam.resource.access.keys", vec![])
             .await
             .unwrap();

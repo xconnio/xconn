@@ -351,6 +351,13 @@ impl Dealer {
                     }
                 }
 
+                // Only the router's own sessions may say whom they call for.
+                if self.sessions[&session].auth_method == "internal"
+                    && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
+                {
+                    details.insert("forward_for".into(), forward_for.clone());
+                }
+
                 let mut out = BTreeMap::from([
                     ("request_id".into(), Value::Int(invocation)),
                     ("registration_id".into(), Value::Int(p.registration_id)),

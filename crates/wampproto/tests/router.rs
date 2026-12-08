@@ -201,6 +201,20 @@ fn dealer_cancel_modes_and_late_responses() {
 }
 
 #[test]
+fn dealer_passes_forward_for_only_from_internal_callers() {
+    let mut d = dealer();
+    let internal = session(4).with_authentication("internal".into(), HashMap::new(), HashMap::new(), String::new());
+    d.add_session(internal).unwrap();
+    let forward_for = json!([{"session": 9, "authid": "machine-1", "authrole": "resource"}]);
+    let inv = route(&mut d, 4, json!([48, 1, {"forward_for": forward_for}, "add"]));
+    assert_eq!(wire(inv.message.as_ref())[3]["forward_for"], forward_for);
+    route(&mut d, 2, json!([70, wire(inv.message.as_ref())[1], {}]));
+
+    let inv = route(&mut d, 1, json!([48, 2, {"forward_for": forward_for}, "add"]));
+    assert!(wire(inv.message.as_ref())[3].get("forward_for").is_none());
+}
+
+#[test]
 fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
     let mut d = dealer();
     let missing = route(&mut d, 1, json!([48, 1, {}, "absent"]));
