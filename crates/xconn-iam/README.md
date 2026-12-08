@@ -4,15 +4,18 @@ Accounts, credentials and resource access, served as WAMP procedures.
 
 ```rust
 let iam = Arc::new(Iam::new(Arc::new(MemoryStore::new()), sender, Config::default()));
-let service = IamService::start(session, iam, None, Some("user")).await?;
+let roles = Roles { account: "user".into(), password: Some("password".into()) };
+let service = IamService::start(session, iam, None, Some(roles)).await?;
 ```
 
 Procedures are registered under `io.xconn.iam`; pass another root only to run
 more than one service on a realm.
 
 The hosting realm must disclose callers. Realm permissions decide who may call what.
-With a role (`"user"` above), only callers with that role act on an account, so
-another identity whose authid happens to be an account's email can't.
+With `roles`, only callers with the account role act on an account, so another
+identity whose authid happens to be an account's email can't. Callers with the
+password role may only use `account.login` and `account.login.verify`: a
+password sign-in then needs an emailed code before it gets a key.
 
 ## Procedures
 

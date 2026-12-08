@@ -132,6 +132,15 @@ impl Procedure {
     }
 }
 
+/// The caller roles the service accepts. Without them, any caller acts on the account its
+/// authid names.
+#[derive(Clone, Debug, Default)]
+pub struct Roles {
+    pub account: String,
+    /// Password sign-ins, which may only exchange a login code for a key; `account` if None.
+    pub password: Option<String>,
+}
+
 /// Serves an [`Iam`] as WAMP procedures. The hosting realm must disclose callers;
 /// who may call which procedure is left to the realm's permissions.
 pub struct IamService {
@@ -142,15 +151,15 @@ pub struct IamService {
 
 impl IamService {
     /// Registers under `prefix`, or [`DEFAULT_PREFIX`] if None. Override it only to
-    /// run more than one service on a realm. With `role`, only callers with that role act
+    /// run more than one service on a realm. With `roles`, only callers with those roles act
     /// on an account, so another identity whose authid is an account's email can't.
     pub async fn start(
         session: Session,
         iam: Arc<Iam>,
         prefix: Option<&str>,
-        role: Option<&str>,
+        roles: Option<Roles>,
     ) -> Result<Self, Error> {
-        let role: Option<Arc<str>> = role.map(Into::into);
+        let roles = roles.map(Arc::new);
         let prefix = prefix.unwrap_or(DEFAULT_PREFIX);
         validate_prefix(prefix)?;
         let service = Self {
@@ -159,12 +168,12 @@ impl IamService {
             executor: tokio::runtime::Handle::current(),
         };
         for procedure in Procedure::ALL {
-            let (iam, role) = (iam.clone(), role.clone());
+            let (iam, roles) = (iam.clone(), roles.clone());
             let uri = format!("{prefix}.{}", procedure.suffix());
             let registered = session
                 .register(&uri, move |invocation| {
-                    let (iam, role) = (iam.clone(), role.clone());
-                    async move { reply(handle(&iam, procedure, &invocation, role.as_deref()).await) }
+                    let (iam, roles) = (iam.clone(), roles.clone());
+                    async move { reply(handle(&iam, procedure, &invocation, roles.as_deref()).await) }
                 })
                 .send()
                 .await
@@ -219,7 +228,7 @@ async fn handle(
     iam: &Iam,
     procedure: Procedure,
     invocation: &Invocation,
-    role: Option<&str>,
+    roles: Option<&Roles>,
 ) -> Result<Option<Value>, IamError> {
     let params = Params {
         invocation,
@@ -233,17 +242,17 @@ async fn handle(
                 .await?;
             account_value(&account)
         }
-        Procedure::Get => account_value(&iam.account(&caller(invocation, role)?).await?),
+        Procedure::Get => account_value(&iam.account(&caller(invocation, roles)?).await?),
         Procedure::Update => {
             let name = params.optional_string("name")?;
             let password = params.optional_string("password")?;
             let account = iam
-                .update_account(&caller(invocation, role)?, name.as_deref(), password)
+                .update_account(&caller(invocation, roles)?, name.as_deref(), password)
                 .await?;
             account_value(&account)
         }
         Procedure::Delete => {
-            iam.delete_account(&caller(invocation, role)?).await?;
+            iam.delete_account(&caller(invocation, roles)?).await?;
             return Ok(None);
         }
         Procedure::Verify => {
@@ -275,12 +284,12 @@ async fn handle(
             return Ok(None);
         }
         Procedure::Login => {
-            iam.request_login(&caller_as(invocation, role, &params.string("email")?)?)
+            iam.request_login(&caller_as(invocation, roles, &params.string("email")?)?)
                 .await?;
             return Ok(None);
         }
         Procedure::VerifyLogin => {
-            let email = caller_as(invocation, role, &params.string("email")?)?;
+            let email = caller_as(invocation, roles, &params.string("email")?)?;
             let principal = iam
                 .verify_login(&email, &params.string("code")?, &params.string("public_key")?)
                 .await?;
@@ -291,7 +300,7 @@ async fn handle(
             let name = params.optional_string("name")?;
             let principal = iam
                 .add_principal(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     &params.string("code")?,
                     &params.string("public_key")?,
                     device_id.as_deref(),
@@ -301,13 +310,13 @@ async fn handle(
             principal_value(&principal)
         }
         Procedure::ListPrincipals => {
-            let principals = iam.principals(&caller(invocation, role)?).await?;
+            let principals = iam.principals(&caller(invocation, roles)?).await?;
             Value::List(principals.iter().map(principal_value).collect())
         }
         Procedure::RotatePrincipal => {
             let principal = iam
                 .rotate_principal(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     caller_pubkey(invocation),
                     &params.string("old_public_key")?,
                     &params.string("new_public_key")?,
@@ -323,13 +332,13 @@ async fn handle(
                 (None, Some(device_id)) => PrincipalRef::DeviceId(device_id),
                 _ => return Err(IamError::invalid("give either public_key or device_id")),
             };
-            iam.remove_principal(&caller(invocation, role)?, which).await?;
+            iam.remove_principal(&caller(invocation, roles)?, which).await?;
             return Ok(None);
         }
         Procedure::CreateResource => {
             let resource = iam
                 .create_resource(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     &params.string("name")?,
                     &params.string("authid")?,
                     &params.string("public_key")?,
@@ -338,7 +347,7 @@ async fn handle(
             resource_value(&resource, Some(Role::Owner))
         }
         Procedure::ListResources => {
-            let resources = iam.resources(&caller(invocation, role)?).await?;
+            let resources = iam.resources(&caller(invocation, roles)?).await?;
             let values = resources
                 .iter()
                 .map(|(resource, role)| resource_value(resource, Some(*role)));
@@ -349,7 +358,7 @@ async fn handle(
             let public_key = params.optional_string("public_key")?;
             let resource = iam
                 .update_resource(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     params.uuid("id")?,
                     name.as_deref(),
                     public_key.as_deref(),
@@ -358,19 +367,19 @@ async fn handle(
             resource_value(&resource, Some(Role::Owner))
         }
         Procedure::DeleteResource => {
-            iam.delete_resource(&caller(invocation, role)?, params.uuid("id")?)
+            iam.delete_resource(&caller(invocation, roles)?, params.uuid("id")?)
                 .await?;
             return Ok(None);
         }
         Procedure::GetAccess => {
             let access = iam
-                .my_access(&caller(invocation, role)?, params.uuid("resource_id")?)
+                .my_access(&caller(invocation, roles)?, params.uuid("resource_id")?)
                 .await?;
             access_value(&access, None)
         }
         Procedure::ListAccess => {
             let accesses = iam
-                .accesses(&caller(invocation, role)?, params.uuid("resource_id")?)
+                .accesses(&caller(invocation, roles)?, params.uuid("resource_id")?)
                 .await?;
             let values = accesses
                 .iter()
@@ -381,7 +390,7 @@ async fn handle(
             let access_role = params.role()?;
             let access = iam
                 .set_access(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     params.uuid("resource_id")?,
                     &params.string("email")?,
                     access_role,
@@ -391,7 +400,7 @@ async fn handle(
         }
         Procedure::RevokeAccess => {
             iam.revoke_access(
-                &caller(invocation, role)?,
+                &caller(invocation, roles)?,
                 params.uuid("resource_id")?,
                 &params.string("email")?,
             )
@@ -401,7 +410,7 @@ async fn handle(
         Procedure::CreateInvite => {
             let invite = iam
                 .invite(
-                    &caller(invocation, role)?,
+                    &caller(invocation, roles)?,
                     params.uuid("resource_id")?,
                     &params.string("email")?,
                     params.role()?,
@@ -411,27 +420,27 @@ async fn handle(
             invite_value(&invite, None, None)
         }
         Procedure::ReceivedInvites => {
-            let invites = iam.invites_received(&caller(invocation, role)?).await?;
+            let invites = iam.invites_received(&caller(invocation, roles)?).await?;
             let values = invites
                 .iter()
                 .map(|(invite, resource, inviter)| invite_value(invite, Some(resource), Some(inviter)));
             Value::List(values.collect())
         }
         Procedure::SentInvites => {
-            let invites = iam.invites_sent(&caller(invocation, role)?).await?;
+            let invites = iam.invites_sent(&caller(invocation, roles)?).await?;
             let values = invites
                 .iter()
                 .map(|(invite, resource)| invite_value(invite, Some(resource), None));
             Value::List(values.collect())
         }
         Procedure::CancelInvite => {
-            iam.cancel_invite(&caller(invocation, role)?, params.uuid("id")?)
+            iam.cancel_invite(&caller(invocation, roles)?, params.uuid("id")?)
                 .await?;
             return Ok(None);
         }
         Procedure::RespondInvite => {
             let access = iam
-                .respond_invite(&caller(invocation, role)?, params.uuid("id")?, params.bool("accept")?)
+                .respond_invite(&caller(invocation, roles)?, params.uuid("id")?, params.bool("accept")?)
                 .await?;
             return Ok(access.map(|access| access_value(&access, None)));
         }
@@ -529,8 +538,12 @@ pub fn principal_value(principal: &Principal) -> Value {
 }
 
 /// The login flow runs on a password session: it may only act on that account.
-fn caller_as(invocation: &Invocation, role: Option<&str>, email: &str) -> Result<String, IamError> {
-    let caller = caller(invocation, role)?;
+fn caller_as(invocation: &Invocation, roles: Option<&Roles>, email: &str) -> Result<String, IamError> {
+    let password = roles.and_then(|roles| roles.password.as_deref());
+    let caller = match password {
+        Some(password) if has_role(invocation, password) => authid(invocation)?,
+        _ => caller(invocation, roles)?,
+    };
     if normalize_email(&caller).ok() != Some(normalize_email(email)?) {
         return Err(IamError::new(USER_NOT_AUTHORIZED, "Cannot act on another user's login"));
     }
@@ -545,15 +558,23 @@ fn caller_pubkey(invocation: &Invocation) -> Option<&str> {
     }
 }
 
-fn caller(invocation: &Invocation, role: Option<&str>) -> Result<String, IamError> {
-    if let Some(role) = role
-        && invocation.details.get("caller_authrole") != Some(&Value::Str(role.into()))
+fn caller(invocation: &Invocation, roles: Option<&Roles>) -> Result<String, IamError> {
+    if let Some(roles) = roles
+        && !has_role(invocation, &roles.account)
     {
         return Err(IamError::new(
             USER_NOT_AUTHORIZED,
             "caller is not signed in as an account",
         ));
     }
+    authid(invocation)
+}
+
+fn has_role(invocation: &Invocation, role: &str) -> bool {
+    invocation.details.get("caller_authrole") == Some(&Value::Str(role.into()))
+}
+
+fn authid(invocation: &Invocation) -> Result<String, IamError> {
     match invocation.details.get("caller_authid") {
         Some(Value::Str(authid)) if !authid.is_empty() => Ok(authid.clone()),
         _ => Err(IamError::new(USER_NOT_AUTHORIZED, "caller disclosure is required")),

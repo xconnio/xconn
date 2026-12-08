@@ -302,13 +302,17 @@ with a password (`wampcra`, the email as auth ID) or a registered key
 iam:
   realm: realm1
   role: user                     # role of every signed-in account
+  password_role: password        # optional; password sign-ins only get a key
+                                 # with an emailed code (account.login)
   prefix: io.xconn.iam           # optional; the default
   store: {sqlite: iam.db}        # memory (default), {sqlite: path}, or
                                  # {postgres: {url: 'postgres://...', schema: iam}}
   sender: {procedure: com.example.email.send}   # or: log
 ```
 
-The realm needs `disclose_caller: true` and the `role`. Give its anonymous
+The realm needs `disclose_caller: true` and the roles. Give `password_role`
+only `io.xconn.iam.account.login` and `io.xconn.iam.account.login.verify`;
+resource realms then accept keys only. Give its anonymous
 role permission to call the sign-up procedures it should offer, such as
 `io.xconn.iam.account.create` and `io.xconn.iam.account.verify`. Users in the
 realm's `users:` sign in with their own credentials first.

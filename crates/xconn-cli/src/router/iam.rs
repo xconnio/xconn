@@ -17,7 +17,7 @@ use xconn::{
     session::Session,
 };
 use xconn_iam::{
-    EventPublisher, Events, Iam, IamService, Message, ProcedureSender, Sender,
+    EventPublisher, Events, Iam, IamService, Message, ProcedureSender, Roles, Sender,
     error::RESOURCE_OFFLINE,
     model::{Account, Principal, Resource, Role},
     store,
@@ -65,7 +65,11 @@ impl IamRouter {
         let iam = Iam::new(store, sender, xconn_iam::Config::default()).with_events(events.clone());
         let iam = Arc::new(iam);
         let _ = events.iam.set(Arc::downgrade(&iam));
-        let service = IamService::start(session, iam.clone(), Some(&prefix), Some(&config.role)).await?;
+        let roles = Roles {
+            account: config.role.clone(),
+            password: config.password_role.clone(),
+        };
+        let service = IamService::start(session, iam.clone(), Some(&prefix), Some(roles)).await?;
         let sign_in = Arc::new(SignIn {
             iam: iam.clone(),
             attempts: Mutex::default(),
@@ -75,6 +79,7 @@ impl IamRouter {
             Arc::new(IamAuthenticator {
                 sign_in: sign_in.clone(),
                 local,
+                password_role: config.password_role.clone().unwrap_or_else(|| config.role.clone()),
                 role: config.role,
             }),
         )?;
@@ -85,6 +90,7 @@ impl IamRouter {
                 &resources,
                 prefix,
                 resource_sessions,
+                config.password_role.is_none(),
             )?);
         }
         tracing::info!(target: LIFECYCLE, realm = %config.realm, "IAM accounts sign in on realm {}", config.realm);
@@ -181,6 +187,7 @@ struct IamAuthenticator {
     sign_in: Arc<SignIn>,
     local: Authenticators,
     role: String,
+    password_role: String,
 }
 
 #[async_trait::async_trait]
@@ -202,7 +209,8 @@ impl AsyncAuthenticator for IamAuthenticator {
             return self.local.authenticate(request);
         }
         let (account, cra) = self.sign_in.account(request).await?;
-        Ok(response(account, &self.role, cra))
+        let role = if cra.is_some() { &self.password_role } else { &self.role };
+        Ok(response(account, role, cra))
     }
 }
 
@@ -219,6 +227,8 @@ struct ResourceRealms {
     grace: Duration,
     prefix: String,
     sessions: ResourceSessions,
+    /// False when a password alone only signs in to get a key.
+    passwords: bool,
     /// Per realm, serializes opening and closing it, and holds when its machine last joined.
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
 }
@@ -230,6 +240,7 @@ impl ResourceRealms {
         config: &IamResources,
         prefix: String,
         sessions: ResourceSessions,
+        passwords: bool,
     ) -> Result<Arc<Self>> {
         let mut roles = HashMap::new();
         for role in &config.roles {
@@ -244,6 +255,7 @@ impl ResourceRealms {
             grace: Duration::from_secs(config.grace),
             prefix,
             sessions,
+            passwords,
             gates: Mutex::default(),
         }))
     }
@@ -381,7 +393,11 @@ fn access_entry((account, role, principals): &(Account, Role, Vec<Principal>)) -
 #[async_trait::async_trait]
 impl AsyncAuthenticator for ResourceRealms {
     fn methods(&self, _realm: &str, _authid: &str) -> Vec<String> {
-        vec!["cryptosign".into(), "wampcra".into()]
+        let mut methods = vec!["cryptosign".to_owned()];
+        if self.passwords {
+            methods.push("wampcra".into());
+        }
+        methods
     }
 
     async fn authenticate(&self, request: &AuthRequest) -> std::result::Result<AuthResponse, Error> {
@@ -392,6 +408,9 @@ impl AsyncAuthenticator for ResourceRealms {
                 return Err(denied());
             }
             return Ok(AuthResponse::new(resource.authid, RESOURCE_ROLE));
+        }
+        if request.method == "wampcra" && !self.passwords {
+            return Err(denied());
         }
         let (account, cra) = self.sign_in.account(request).await?;
         let role = self.sign_in.iam.role(&resource, &account).await.map_err(|error| {
