@@ -42,6 +42,20 @@ pub trait AsyncAuthenticator: Send + Sync {
     async fn authenticate(&self, request: &AuthRequest) -> Result<AuthResponse, AuthenticationError>;
 }
 
+/// Decides network joins to realms the router doesn't have.
+#[async_trait::async_trait]
+pub trait RealmResolver: AsyncAuthenticator {
+    /// Whether to take joins to `realm`; the rest are refused as `no_such_realm`.
+    fn handles(&self, realm: &str) -> bool;
+
+    /// Called once the session has proven its identity, which `authenticate` runs before:
+    /// add the realm (with [`Router::add_realm`]) for the session to join it, or refuse.
+    async fn resolve(&self, details: &SessionDetails) -> Result<(), AuthenticationError>;
+}
+
+/// Runs under the realm's lock, so it must hand work off rather than call the router.
+pub type LeaveHook = Arc<dyn Fn(&SessionDetails) + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub struct Permission {
     pub uri: String,
@@ -114,6 +128,7 @@ struct Realm {
     rpc_streams: Arc<super::rpc_streams::Registry>,
     config: RealmConfig,
     async_authenticator: Option<Arc<dyn AsyncAuthenticator>>,
+    leave_hook: Option<LeaveHook>,
     managed_name: Option<String>,
     broker: Broker,
     dealer: Dealer,
@@ -131,6 +146,7 @@ impl Realm {
             rpc_streams: Arc::new(super::rpc_streams::Registry::default()),
             config,
             async_authenticator: None,
+            leave_hook: None,
             managed_name,
             broker,
             dealer,
@@ -173,8 +189,11 @@ impl Realm {
             self.meta_event(id, false);
         }
 
-        if self.clients.remove(&id).is_none() {
+        let Some(client) = self.clients.remove(&id) else {
             return;
+        };
+        if let Some(hook) = &self.leave_hook {
+            hook(&client.details);
         }
 
         let _ = self.broker.remove_session(id);
@@ -325,6 +344,7 @@ pub struct Router {
     keepalive: Option<(Duration, Duration)>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<Mutex<Realm>>>>>,
+    resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
 }
 
 impl Router {
@@ -418,6 +438,19 @@ impl Router {
         let realms = self.realms.lock().unwrap();
         let realm = realms.get(name).ok_or_else(|| Error::new("no such realm"))?;
         realm.lock().unwrap().async_authenticator = Some(authenticator);
+        Ok(())
+    }
+
+    /// Hand network joins to realms the router doesn't have to `resolver`.
+    pub fn set_realm_resolver(&self, resolver: Arc<dyn RealmResolver>) {
+        *self.resolver.lock().unwrap() = Some(resolver);
+    }
+
+    /// Call `hook` whenever a session leaves the realm.
+    pub fn set_leave_hook(&self, name: &str, hook: LeaveHook) -> Result<(), Error> {
+        let realms = self.realms.lock().unwrap();
+        let realm = realms.get(name).ok_or_else(|| Error::new("no such realm"))?;
+        realm.lock().unwrap().leave_hook = Some(hook);
         Ok(())
     }
 
@@ -545,22 +578,38 @@ impl Router {
             .downcast_ref::<wampproto::messages::hello::Hello>()
             .ok_or_else(|| Error::new("expected HELLO"))?;
         let realm = self.realms.lock().unwrap().get(&hello.realm).cloned();
-        let Some(realm) = realm else {
-            return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await;
-        };
-        let (factory, policy, meta_api) = {
-            let realm = realm.lock().unwrap();
-            let factory = self
-                .authentication_override
+        let resolver = match &realm {
+            Some(_) => None,
+            None if self.authentication_override.is_none() => self
+                .resolver
+                .lock()
+                .unwrap()
                 .clone()
-                .unwrap_or_else(|| realm.config.authentication.clone());
-            let policy = if self.authentication_override.is_none() {
-                realm.async_authenticator.clone()
-            } else {
-                None
-            };
-            (factory, policy, realm.config.meta_api)
+                .filter(|resolver| resolver.handles(&hello.realm)),
+            None => None,
         };
+        let (factory, policy, meta_api): (AuthenticationFactory, Option<Arc<dyn AsyncAuthenticator>>, bool) =
+            match (&realm, &resolver) {
+                (Some(realm), _) => {
+                    let realm = realm.lock().unwrap();
+                    let factory = self
+                        .authentication_override
+                        .clone()
+                        .unwrap_or_else(|| realm.config.authentication.clone());
+                    let policy = if self.authentication_override.is_none() {
+                        realm.async_authenticator.clone()
+                    } else {
+                        None
+                    };
+                    (factory, policy, realm.config.meta_api)
+                }
+                (None, Some(resolver)) => (
+                    Arc::new(|| Box::new(AnonymousAuthenticator)),
+                    Some(resolver.clone() as Arc<dyn AsyncAuthenticator>),
+                    false,
+                ),
+                (None, None) => return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await,
+            };
         let mut acceptor = Acceptor::new(serializer.clone(), factory()).with_session_meta_api(meta_api);
         let policy = policy.map(|policy| {
             let methods = policy.methods(&hello.realm, &hello.authid);
@@ -575,12 +624,14 @@ impl Router {
                         let response = tokio::time::timeout(Duration::from_secs(10), policy.authenticate(&request))
                             .await
                             .unwrap_or_else(|_| Err(AuthenticationError::new("authentication timed out")))
-                            .and_then(|response| {
-                                if realm.lock().unwrap().config.roles.contains_key(&response.auth_role) {
-                                    Ok(response)
-                                } else {
+                            .and_then(|response| match &realm {
+                                Some(realm)
+                                    if !realm.lock().unwrap().config.roles.contains_key(&response.auth_role) =>
+                                {
                                     Err(AuthenticationError::new("unknown authentication role"))
                                 }
+                                // A resolved realm doesn't exist yet; its role is checked once it does.
+                                _ => Ok(response),
                             });
                         acceptor.complete_authentication(response)?
                     }
@@ -602,8 +653,41 @@ impl Router {
             message = serializer.deserialize(data)?;
         };
 
+        let realm = match realm {
+            Some(realm) => realm,
+            None => match self.resolved(resolver, &details).await {
+                Ok(realm) => realm,
+                Err(reason) => {
+                    let abort = wampproto::messages::abort::Abort {
+                        details: HashMap::new(),
+                        reason,
+                        args: None,
+                        kwargs: None,
+                    };
+                    peer.write(serializer.serialize(&abort)?).await?;
+                    return Err(Error::new("realm not resolved"));
+                }
+            },
+        };
         self.run_established(realm, peer, serializer, details, authenticated, Some(welcome))
             .await
+    }
+
+    async fn resolved(
+        &self,
+        resolver: Option<Arc<dyn RealmResolver>>,
+        details: &SessionDetails,
+    ) -> Result<Arc<Mutex<Realm>>, String> {
+        let failed = "wamp.error.authentication_failed".to_owned();
+        let resolver = resolver.ok_or_else(|| failed.clone())?;
+        tokio::time::timeout(Duration::from_secs(10), resolver.resolve(details))
+            .await
+            .map_err(|_| failed.clone())?
+            .map_err(|error| error.reason.unwrap_or_else(|| failed.clone()))?;
+        let realm = self.realms.lock().unwrap().get(&details.realm).cloned();
+        realm
+            .filter(|realm| realm.lock().unwrap().config.roles.contains_key(&details.auth_role))
+            .ok_or_else(|| "wamp.error.no_such_realm".to_owned())
     }
 
     async fn run_established(
