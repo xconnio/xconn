@@ -1,16 +1,29 @@
-use super::config::{Authenticators, IAM_ROLE, IamConfig, IamSender, IamStore, Result};
+use super::config::{Authenticators, IAM_ROLE, IamConfig, IamResources, IamSender, IamStore, Result};
 use super::logging::LIFECYCLE;
 use super::rpc_authentication::PasswordAttempts;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::{Duration, Instant},
+};
 use wampproto::{
     authenticators::server::{AuthRequest, AuthResponse, CRAKey, Salt, ServerAuthenticator},
     messages::types::Error,
+    types::SessionDetails,
 };
 use xconn::{
-    JSONSerializerSpec,
-    router::{AsyncAuthenticator, Router},
+    JSONSerializerSpec, Result as RpcResult, Value,
+    router::{AsyncAuthenticator, Permission as Rule, RealmConfig, RealmResolver, Router},
+    session::Session,
 };
-use xconn_iam::{EventPublisher, Iam, IamService, Message, ProcedureSender, Sender, store};
+use xconn_iam::{
+    EventPublisher, Events, Iam, IamService, Message, ProcedureSender, Sender,
+    error::RESOURCE_OFFLINE,
+    model::{Account, Principal, Resource, Role},
+    store,
+};
+
+const RESOURCE_ROLE: &str = "resource";
 
 pub struct IamRouter {
     _service: IamService,
@@ -36,20 +49,44 @@ impl IamRouter {
             }
             IamSender::Procedure(uri) => Arc::new(ProcedureSender::new(session.clone(), uri)),
         };
-        let prefix = config.prefix.as_deref();
-        let iam = Iam::new(store, sender, xconn_iam::Config::default())
-            .with_events(Arc::new(EventPublisher::new(session.clone(), prefix)));
+        let prefix = config
+            .prefix
+            .clone()
+            .unwrap_or_else(|| xconn_iam::DEFAULT_PREFIX.into());
+        let resource_sessions = ResourceSessions::default();
+        let events = Arc::new(RouterEvents {
+            router: router.clone(),
+            iam: OnceLock::new(),
+            iam_realm: config.realm.clone(),
+            publisher: EventPublisher::new(session.clone(), Some(&prefix)),
+            sessions: resource_sessions.clone(),
+            prefix: prefix.clone(),
+        });
+        let iam = Iam::new(store, sender, xconn_iam::Config::default()).with_events(events.clone());
         let iam = Arc::new(iam);
-        let service = IamService::start(session, iam.clone(), prefix, Some(&config.role)).await?;
+        let _ = events.iam.set(Arc::downgrade(&iam));
+        let service = IamService::start(session, iam.clone(), Some(&prefix), Some(&config.role)).await?;
+        let sign_in = Arc::new(SignIn {
+            iam: iam.clone(),
+            attempts: Mutex::default(),
+        });
         router.set_async_authenticator(
             &config.realm,
             Arc::new(IamAuthenticator {
-                iam,
+                sign_in: sign_in.clone(),
                 local,
                 role: config.role,
-                attempts: Mutex::default(),
             }),
         )?;
+        if let Some(resources) = config.resources {
+            router.set_realm_resolver(ResourceRealms::new(
+                router.clone(),
+                sign_in,
+                &resources,
+                prefix,
+                resource_sessions,
+            )?);
+        }
         tracing::info!(target: LIFECYCLE, realm = %config.realm, "IAM accounts sign in on realm {}", config.realm);
         Ok(Self { _service: service })
     }
@@ -67,11 +104,72 @@ impl Sender for LogSender {
     }
 }
 
-struct IamAuthenticator {
+fn denied() -> Error {
+    Error::new("authentication denied")
+}
+
+struct SignIn {
     iam: Arc<Iam>,
+    attempts: Mutex<PasswordAttempts>,
+}
+
+impl SignIn {
+    /// For a password, also the key its proof is checked with.
+    async fn account(&self, request: &AuthRequest) -> std::result::Result<(Account, Option<CRAKey>), Error> {
+        let failed = |error: xconn_iam::IamError| {
+            tracing::warn!("IAM sign-in failed: {error}");
+            denied()
+        };
+        match request.method.as_str() {
+            "wampcra" => {
+                let account = self.iam.account_for_login(&request.authid).await.map_err(failed)?;
+                let (account, password) = account
+                    .and_then(|account| account.password.clone().map(|password| (account, password)))
+                    .ok_or_else(denied)?;
+                // Counted only for real accounts, so made-up emails can't fill the table and
+                // lock everyone out. A locked account can still sign in with a key.
+                if !self.attempts.lock().unwrap().admit(&account.email) {
+                    return Err(Error::new("too many authentication attempts"));
+                }
+                let key = CRAKey {
+                    key: password.hash.into_bytes(),
+                    salt: Some(Salt {
+                        salt: password.salt,
+                        iterations: password.iterations,
+                        key_length: password.key_length as usize,
+                    }),
+                };
+                Ok((account, Some(key)))
+            }
+            "cryptosign" => {
+                let key = request.public_key.as_deref().ok_or_else(denied)?;
+                let (account, _) = self
+                    .iam
+                    .principal_for_login(key)
+                    .await
+                    .map_err(failed)?
+                    .ok_or_else(denied)?;
+                // A client may leave authid out; one it names must be the key's account.
+                if !request.authid.is_empty() && request.authid.trim().to_lowercase() != account.email {
+                    return Err(denied());
+                }
+                Ok((account, None))
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+
+fn response(account: Account, role: &str, cra: Option<CRAKey>) -> AuthResponse {
+    let mut response = AuthResponse::new(account.email, role);
+    response.cra = cra;
+    response
+}
+
+struct IamAuthenticator {
+    sign_in: Arc<SignIn>,
     local: Authenticators,
     role: String,
-    attempts: Mutex<PasswordAttempts>,
 }
 
 #[async_trait::async_trait]
@@ -92,48 +190,326 @@ impl AsyncAuthenticator for IamAuthenticator {
         if self.local.is_static_identity(request) {
             return self.local.authenticate(request);
         }
-        let denied = || Error::new("authentication denied");
-        let failed = |error: xconn_iam::IamError| {
-            tracing::warn!("IAM sign-in failed: {error}");
-            denied()
-        };
-        match request.method.as_str() {
-            "wampcra" => {
-                let account = self.iam.account_for_login(&request.authid).await.map_err(failed)?;
-                let (account, password) = account
-                    .and_then(|account| account.password.clone().map(|password| (account, password)))
-                    .ok_or_else(denied)?;
-                // Counted only for real accounts, so made-up emails can't fill the table and
-                // lock everyone out. A locked account can still sign in with a key.
-                if !self.attempts.lock().unwrap().admit(&account.email) {
-                    return Err(Error::new("too many authentication attempts"));
-                }
-                let mut response = AuthResponse::new(account.email, &self.role);
-                response.cra = Some(CRAKey {
-                    key: password.hash.into_bytes(),
-                    salt: Some(Salt {
-                        salt: password.salt,
-                        iterations: password.iterations,
-                        key_length: password.key_length as usize,
-                    }),
-                });
-                Ok(response)
-            }
-            "cryptosign" => {
-                let key = request.public_key.as_deref().ok_or_else(denied)?;
-                let (account, _) = self
-                    .iam
-                    .principal_for_login(key)
-                    .await
-                    .map_err(failed)?
-                    .ok_or_else(denied)?;
-                // A client may leave authid out; one it names must be the key's account.
-                if !request.authid.is_empty() && request.authid.trim().to_lowercase() != account.email {
-                    return Err(denied());
-                }
-                Ok(AuthResponse::new(account.email, &self.role))
-            }
-            _ => Err(denied()),
+        let (account, cra) = self.sign_in.account(request).await?;
+        Ok(response(account, &self.role, cra))
+    }
+}
+
+#[derive(Clone, Default)]
+struct ResourceSessions(Arc<Mutex<HashMap<String, Session>>>);
+
+/// Opens a resource's realm when its machine connects, and closes it once the machine has
+/// been gone for the grace period.
+struct ResourceRealms {
+    me: Weak<Self>,
+    router: Router,
+    sign_in: Arc<SignIn>,
+    roles: HashMap<String, Vec<Rule>>,
+    grace: Duration,
+    prefix: String,
+    sessions: ResourceSessions,
+    /// Per realm, serializes opening and closing it, and holds when its machine last joined.
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
+}
+
+impl ResourceRealms {
+    fn new(
+        router: Router,
+        sign_in: Arc<SignIn>,
+        config: &IamResources,
+        prefix: String,
+        sessions: ResourceSessions,
+    ) -> Result<Arc<Self>> {
+        let mut roles = HashMap::new();
+        for role in &config.roles {
+            roles.insert(role.name.clone(), role.rules(None)?);
         }
+        roles.insert(IAM_ROLE.into(), vec![Rule::all()]);
+        Ok(Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            router,
+            sign_in,
+            roles,
+            grace: Duration::from_secs(config.grace),
+            prefix,
+            sessions,
+            gates: Mutex::default(),
+        }))
+    }
+
+    fn gate(&self, realm: &str) -> Arc<tokio::sync::Mutex<Instant>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates
+            .entry(realm.into())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Instant::now())))
+            .clone()
+    }
+
+    /// Checks back after the grace period, in case the machine never joins.
+    async fn open(self: Arc<Self>, realm: String) -> std::result::Result<(), Error> {
+        let gate = self.gate(&realm);
+        let mut joined_at = gate.lock().await;
+        *joined_at = Instant::now();
+        if !self.router.has_realm(&realm) {
+            self.create(&realm).await?;
+        }
+        drop(joined_at);
+        tokio::spawn(self.clone().close_when_idle(realm));
+        Ok(())
+    }
+
+    async fn create(&self, realm: &str) -> std::result::Result<(), Error> {
+        let me = self.me.upgrade().ok_or_else(denied)?;
+        let config = RealmConfig {
+            authentication: Arc::new(|| Box::<Authenticators>::default()),
+            roles: self.roles.clone(),
+            disclose_caller: true,
+            ..RealmConfig::default()
+        };
+        self.router
+            .add_realm_with_async_authenticator(realm, config, me.clone())
+            .map_err(|_| denied())?;
+        let watcher = Arc::downgrade(&me);
+        let name = realm.to_owned();
+        let hook = Arc::new(move |details: &SessionDetails| {
+            if details.auth_role == RESOURCE_ROLE
+                && let (Some(realms), Ok(runtime)) = (watcher.upgrade(), tokio::runtime::Handle::try_current())
+            {
+                runtime.spawn(realms.close_when_idle(name.clone()));
+            }
+        });
+        let opened = async {
+            self.router.set_leave_hook(realm, hook)?;
+            let session = self
+                .router
+                .connect_internal(realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+                .await?;
+            self.serve_access_keys(&session, realm).await?;
+            self.sessions.0.lock().unwrap().insert(realm.into(), session);
+            Ok::<_, xconn::Error>(())
+        };
+        if let Err(error) = opened.await {
+            tracing::warn!("couldn't open resource realm {realm}: {error}");
+            let _ = self.router.remove_realm(realm);
+            return Err(denied());
+        }
+        tracing::debug!(realm, "resource realm opened");
+        Ok(())
+    }
+
+    async fn close_when_idle(self: Arc<Self>, realm: String) {
+        tokio::time::sleep(self.grace).await;
+        let gate = self.gate(&realm);
+        let joined_at = gate.lock().await;
+        // A later join checks back itself.
+        if joined_at.elapsed() < self.grace {
+            return;
+        }
+        let online = self
+            .router
+            .sessions(&realm)
+            .is_ok_and(|sessions| sessions.iter().any(|session| session.auth_role == RESOURCE_ROLE));
+        if !online {
+            self.sessions.0.lock().unwrap().remove(&realm);
+            if self.router.remove_realm(&realm).is_ok() {
+                tracing::debug!(realm, "resource realm closed");
+            }
+        }
+    }
+
+    async fn serve_access_keys(&self, session: &Session, realm: &str) -> std::result::Result<(), xconn::Error> {
+        let iam = self.sign_in.iam.clone();
+        let realm = realm.to_owned();
+        let registered = session
+            .register(&format!("{}.resource.access.keys", self.prefix), move |_| {
+                let (iam, realm) = (iam.clone(), realm.clone());
+                async move { access_keys(&iam, &realm).await }
+            })
+            .send()
+            .await?;
+        match registered.error {
+            Some(error) => Err(xconn::Error::application(error)),
+            None => Ok(()),
+        }
+    }
+
+    async fn resource(&self, realm: &str) -> std::result::Result<Resource, Error> {
+        let resource = self.sign_in.iam.resource_for_realm(realm).await.map_err(|error| {
+            tracing::warn!("IAM resource lookup failed: {error}");
+            denied()
+        })?;
+        resource.ok_or_else(denied)
+    }
+}
+
+async fn access_keys(iam: &Iam, realm: &str) -> RpcResult {
+    let keys = match iam.resource_for_realm(realm).await {
+        Ok(Some(resource)) => iam.access_keys(&resource).await,
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    };
+    match keys {
+        Ok(keys) => RpcResult::arg(Value::List(keys.iter().map(access_entry).collect())),
+        Err(error) => RpcResult::error(error.uri),
+    }
+}
+
+fn access_entry((account, role, principals): &(Account, Role, Vec<Principal>)) -> Value {
+    let keys = principals.iter().map(|key| Value::Str(key.public_key.clone()));
+    let expiries = principals
+        .iter()
+        .filter_map(|key| Some((key.public_key.clone(), Value::Int(key.expires_at?))));
+    Value::Dict(HashMap::from([
+        ("authid".into(), Value::Str(account.email.clone())),
+        ("authrole".into(), Value::Str(role.as_str().into())),
+        ("authorized_keys".into(), Value::List(keys.collect())),
+        ("key_expires_at".into(), Value::Dict(expiries.collect())),
+    ]))
+}
+
+#[async_trait::async_trait]
+impl AsyncAuthenticator for ResourceRealms {
+    fn methods(&self, _realm: &str, _authid: &str) -> Vec<String> {
+        vec!["cryptosign".into(), "wampcra".into()]
+    }
+
+    async fn authenticate(&self, request: &AuthRequest) -> std::result::Result<AuthResponse, Error> {
+        let resource = self.resource(&request.realm).await?;
+        let own_key = request.public_key.as_deref();
+        if request.method == "cryptosign" && own_key.is_some_and(|key| key.eq_ignore_ascii_case(&resource.public_key)) {
+            if !request.authid.is_empty() && request.authid != resource.authid {
+                return Err(denied());
+            }
+            return Ok(AuthResponse::new(resource.authid, RESOURCE_ROLE));
+        }
+        let (account, cra) = self.sign_in.account(request).await?;
+        let role = self.sign_in.iam.role(&resource, &account).await.map_err(|error| {
+            tracing::warn!("IAM role lookup failed: {error}");
+            denied()
+        })?;
+        // A closed realm is reported by `resolve`, once the account has proven itself.
+        let role = role.ok_or_else(denied)?;
+        Ok(response(account, role.as_str(), cra))
+    }
+}
+
+#[async_trait::async_trait]
+impl RealmResolver for ResourceRealms {
+    fn handles(&self, realm: &str) -> bool {
+        uuid::Uuid::parse_str(realm).is_ok()
+    }
+
+    async fn resolve(&self, details: &SessionDetails) -> std::result::Result<(), Error> {
+        if details.auth_role != RESOURCE_ROLE {
+            return Err(Error::with_reason(RESOURCE_OFFLINE, "the resource is offline"));
+        }
+        let resource = self.resource(&details.realm).await?;
+        if resource.authid != details.authid {
+            return Err(denied());
+        }
+        // Spawned so the router's timeout can't stop it halfway through opening the realm.
+        let me = self.me.upgrade().ok_or_else(denied)?;
+        tokio::spawn(me.open(details.realm.clone()))
+            .await
+            .map_err(|_| denied())?
+    }
+}
+
+struct RouterEvents {
+    router: Router,
+    /// Set once the service exists, which needs these events first.
+    iam: OnceLock<Weak<Iam>>,
+    iam_realm: String,
+    publisher: EventPublisher,
+    sessions: ResourceSessions,
+    prefix: String,
+}
+
+impl RouterEvents {
+    /// The realms IAM signs accounts in to: its own and the open resource realms.
+    fn realms(&self) -> Vec<String> {
+        let mut realms: Vec<_> = self.sessions.0.lock().unwrap().keys().cloned().collect();
+        realms.push(self.iam_realm.clone());
+        realms
+    }
+
+    async fn keys_changed(&self, account: &Account) {
+        let Some(iam) = self.iam.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let resources = iam.resources(&account.email).await.unwrap_or_default();
+        for (resource, role) in resources {
+            self.publish_change(&resource, account, Some(role)).await;
+        }
+    }
+
+    async fn publish_change(&self, resource: &Resource, account: &Account, role: Option<Role>) {
+        let session = self.sessions.0.lock().unwrap().get(&resource.realm).cloned();
+        if let Some(session) = session {
+            let role = role.map_or(Value::Null, |role| Value::Str(role.as_str().into()));
+            let _ = session
+                .publish(&format!("{}.resource.access.on_change", self.prefix))
+                .args(vec![Value::Str(account.email.clone()), role])
+                .await;
+        }
+    }
+
+    fn end_sessions(&self, realms: &[String], ended: impl Fn(&SessionDetails) -> bool) {
+        for realm in realms {
+            let Ok(sessions) = self.router.sessions(realm) else {
+                continue;
+            };
+            for session in sessions.iter().filter(|session| ended(session)) {
+                let _ = self
+                    .router
+                    .kill_session(realm, session.id, "wamp.close.authentication_revoked");
+            }
+        }
+    }
+
+    fn account_sessions(&self, realms: &[String], email: &str, key: Option<&str>) {
+        self.end_sessions(realms, |session| {
+            session.authid == email
+                && session.auth_method != "internal"
+                && key.is_none_or(|key| session.auth_extra.get("pubkey") == Some(&Value::Str(key.into())))
+        });
+    }
+}
+
+#[async_trait::async_trait]
+impl Events for RouterEvents {
+    async fn principal_added(&self, account: &Account, principal: &Principal) {
+        self.keys_changed(account).await;
+        self.publisher.principal_added(account, principal).await;
+    }
+
+    async fn principal_removed(&self, account: &Account, principal: &Principal) {
+        self.account_sessions(&self.realms(), &account.email, Some(&principal.public_key));
+        self.keys_changed(account).await;
+        self.publisher.principal_removed(account, principal).await;
+    }
+
+    /// Its access elsewhere was reported as revoked before this.
+    async fn account_deleted(&self, account: &Account, principals: &[Principal]) {
+        self.account_sessions(&self.realms(), &account.email, None);
+        self.publisher.account_deleted(account, principals).await;
+    }
+
+    async fn resource_updated(&self, old: &Resource, new: &Resource) {
+        if old.public_key != new.public_key {
+            self.end_sessions(std::slice::from_ref(&old.realm), |session| {
+                session.auth_role == RESOURCE_ROLE
+            });
+        }
+    }
+
+    async fn resource_deleted(&self, resource: &Resource) {
+        self.sessions.0.lock().unwrap().remove(&resource.realm);
+        let _ = self.router.remove_realm(&resource.realm);
+    }
+
+    async fn access_changed(&self, resource: &Resource, account: &Account, role: Option<Role>) {
+        self.account_sessions(std::slice::from_ref(&resource.realm), &account.email, None);
+        self.publish_change(resource, account, role).await;
     }
 }

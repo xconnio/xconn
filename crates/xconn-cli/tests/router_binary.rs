@@ -1975,3 +1975,157 @@ iam:
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn resource_realms_open_while_their_machine_is_connected() {
+    use std::collections::HashMap;
+    use wampproto::authenticators::{authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator};
+
+    tokio::time::timeout(Duration::from_secs(40), async {
+        let files = Files::new();
+        let path = files.0.join("config.yaml");
+        std::fs::write(
+            &path,
+            "version: '1'
+listen:
+  websocket: {address: '127.0.0.1:0', serializers: [json]}
+realms:
+  realm:
+    disclose_caller: true
+    anonymous_role: anonymous
+    roles:
+      anonymous:
+        - {uri: io.xconn.iam.account.create, match: exact, allow: [call]}
+        - {uri: io.xconn.iam.account.verify, match: exact, allow: [call]}
+        - {uri: test.email.send, match: exact, allow: [register]}
+      user:
+        - {uri: io.xconn.iam., allow: [call]}
+iam:
+  realm: realm
+  role: user
+  sender: {procedure: test.email.send}
+  resources:
+    grace: 1
+    roles:
+      owner: [{uri: app., allow: [call]}]
+      admin: [{uri: app., allow: [call]}]
+      member: [{uri: app., allow: [call]}]
+      resource:
+        - {uri: app., allow: [register]}
+        - {uri: io.xconn.iam.resource.access.keys, match: exact, allow: [call]}
+",
+        )
+        .unwrap();
+        let (_child, address) = start(&path).await;
+        let url = format!("ws://{address}");
+        let connect = |authenticator: Box<dyn ClientAuthenticator>, realm: String| {
+            let url = url.clone();
+            async move {
+                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                    .connect(&url, &realm)
+                    .await
+            }
+        };
+        let signer = |authid: &str, byte: &str| {
+            Box::new(CryptoSignAuthenticator::try_new(authid, &byte.repeat(32), HashMap::new()).unwrap())
+        };
+        let public_key = |byte: &str| match signer("", byte).auth_extra()["pubkey"].clone() {
+            Value::Str(key) => key,
+            _ => panic!("expected a public key"),
+        };
+        let call = |session: xconn::session::Session, uri: &'static str, args: Vec<Value>| async move {
+            let reply = session.call(uri).args(args).send().await.unwrap();
+            match reply.error {
+                Some(error) => Err(error.uri),
+                None => Ok(reply.args.unwrap_or_default().into_iter().next().unwrap_or(Value::Null)),
+            }
+        };
+
+        let mailer = connect(Box::<AnonymousAuthenticator>::default(), "realm".into())
+            .await
+            .unwrap();
+        let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        mailer
+            .register("test.email.send", move |invocation| {
+                let _ = codes.send(invocation.args.clone());
+                async { RpcResult::default() }
+            })
+            .send()
+            .await
+            .unwrap();
+        for (email, byte) in [("alice@example.com", "a1"), ("bob@example.com", "b1")] {
+            call(
+                mailer.clone(),
+                "io.xconn.iam.account.create",
+                vec![email.into(), "User".into()],
+            )
+            .await
+            .unwrap();
+            let Value::Str(code) = inbox.recv().await.unwrap()[1].clone() else {
+                panic!("expected a code");
+            };
+            let args = vec![email.into(), code.into(), public_key(byte).into()];
+            call(mailer.clone(), "io.xconn.iam.account.verify", args).await.unwrap();
+        }
+
+        let alice = connect(signer("", "a1"), "realm".into()).await.unwrap();
+        let args = vec!["laptop".into(), "machine-1".into(), public_key("c1").into()];
+        let Value::Dict(laptop) = call(alice.clone(), "io.xconn.iam.resource.create", args).await.unwrap() else {
+            panic!("expected a resource");
+        };
+        let (Value::Str(realm), Value::Str(id)) = (laptop["realm"].clone(), laptop["id"].clone()) else {
+            panic!("expected a realm and ID");
+        };
+
+        let offline = connect(signer("", "a1"), realm.clone()).await.unwrap_err();
+        assert!(offline.to_string().contains("resource_offline"), "{offline}");
+        assert!(connect(signer("intruder", "d1"), realm.clone()).await.is_err());
+        let typo = connect(signer("", "a1"), "not-a-resource".into()).await.unwrap_err();
+        assert!(typo.to_string().contains("no_such_realm"), "{typo}");
+
+        let machine = connect(signer("machine-1", "c1"), realm.clone()).await.unwrap();
+        assert_eq!(machine.details().auth_role(), "resource");
+        machine
+            .register("app.echo", |invocation| async move { RpcResult::args(invocation.args) })
+            .send()
+            .await
+            .unwrap();
+        let keys = call(machine.clone(), "io.xconn.iam.resource.access.keys", vec![])
+            .await
+            .unwrap();
+        assert!(format!("{keys:?}").contains("alice@example.com"), "{keys:?}");
+
+        let owner = connect(signer("", "a1"), realm.clone()).await.unwrap();
+        assert_eq!(owner.details().auth_role(), "owner");
+        assert_eq!(
+            call(owner.clone(), "app.echo", vec!["hi".into()]).await,
+            Ok("hi".into())
+        );
+        let outsider = connect(signer("", "b1"), realm.clone()).await.unwrap_err();
+        assert!(!outsider.to_string().contains("resource_offline"), "{outsider}");
+
+        let args = vec![id.clone().into(), "bob@example.com".into(), "member".into()];
+        call(alice.clone(), "io.xconn.iam.resource.access.set", args)
+            .await
+            .unwrap();
+        let bob = connect(signer("", "b1"), realm.clone()).await.unwrap();
+        assert_eq!(bob.details().auth_role(), "member");
+        let args = vec![id.into(), "bob@example.com".into()];
+        call(alice.clone(), "io.xconn.iam.resource.access.revoke", args)
+            .await
+            .unwrap();
+        bob.wait_disconnect().await;
+        assert!(connect(signer("", "b1"), realm.clone()).await.is_err());
+
+        machine.leave().await.unwrap();
+        owner.wait_disconnect().await;
+        let closed = connect(signer("", "a1"), realm.clone()).await.unwrap_err();
+        assert!(closed.to_string().contains("resource_offline"), "{closed}");
+        assert!(
+            connect(signer("machine-1", "c1"), realm).await.is_ok(),
+            "the machine reopens it"
+        );
+    })
+    .await
+    .unwrap();
+}
