@@ -1,6 +1,6 @@
 use crate::error::{IamError, USER_NOT_AUTHORIZED};
 use crate::iam::{Iam, PrincipalRef, normalize_email};
-use crate::model::{Access, Account, Principal, Resource, Role};
+use crate::model::{Access, Account, Invite, Principal, Resource, Role};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex as AsyncMutex;
 use xconn::{Error, Invocation, Result as RpcResult, Value, WampError, session::Session};
@@ -32,10 +32,15 @@ enum Procedure {
     ListAccess,
     SetAccess,
     RevokeAccess,
+    CreateInvite,
+    ReceivedInvites,
+    SentInvites,
+    CancelInvite,
+    RespondInvite,
 }
 
 impl Procedure {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 27] = [
         Self::Create,
         Self::Get,
         Self::Update,
@@ -58,6 +63,11 @@ impl Procedure {
         Self::ListAccess,
         Self::SetAccess,
         Self::RevokeAccess,
+        Self::CreateInvite,
+        Self::ReceivedInvites,
+        Self::SentInvites,
+        Self::CancelInvite,
+        Self::RespondInvite,
     ];
 
     fn suffix(self) -> &'static str {
@@ -84,6 +94,11 @@ impl Procedure {
             Self::ListAccess => "resource.access.list",
             Self::SetAccess => "resource.access.set",
             Self::RevokeAccess => "resource.access.revoke",
+            Self::CreateInvite => "resource.invite.create",
+            Self::ReceivedInvites => "resource.invite.received",
+            Self::SentInvites => "resource.invite.sent",
+            Self::CancelInvite => "resource.invite.cancel",
+            Self::RespondInvite => "resource.invite.respond",
         }
     }
 
@@ -104,7 +119,15 @@ impl Procedure {
             Self::GetAccess | Self::ListAccess => &["resource_id"],
             Self::SetAccess => &["resource_id", "email", "role"],
             Self::RevokeAccess => &["resource_id", "email"],
-            Self::Get | Self::Delete | Self::ListPrincipals | Self::ListResources => &[],
+            Self::CreateInvite => &["resource_id", "email", "role", "expires_in_hours"],
+            Self::CancelInvite => &["id"],
+            Self::RespondInvite => &["id", "accept"],
+            Self::Get
+            | Self::Delete
+            | Self::ListPrincipals
+            | Self::ListResources
+            | Self::ReceivedInvites
+            | Self::SentInvites => &[],
         }
     }
 }
@@ -355,8 +378,7 @@ async fn handle(
             Value::List(values.collect())
         }
         Procedure::SetAccess => {
-            let name = params.string("role")?;
-            let access_role = Role::parse(&name).ok_or_else(|| IamError::invalid("role must be admin or member"))?;
+            let access_role = params.role()?;
             let access = iam
                 .set_access(
                     &caller(invocation, role)?,
@@ -375,6 +397,43 @@ async fn handle(
             )
             .await?;
             return Ok(None);
+        }
+        Procedure::CreateInvite => {
+            let invite = iam
+                .invite(
+                    &caller(invocation, role)?,
+                    params.uuid("resource_id")?,
+                    &params.string("email")?,
+                    params.role()?,
+                    params.optional_u32("expires_in_hours")?,
+                )
+                .await?;
+            invite_value(&invite, None, None)
+        }
+        Procedure::ReceivedInvites => {
+            let invites = iam.invites_received(&caller(invocation, role)?).await?;
+            let values = invites
+                .iter()
+                .map(|(invite, resource, inviter)| invite_value(invite, Some(resource), Some(inviter)));
+            Value::List(values.collect())
+        }
+        Procedure::SentInvites => {
+            let invites = iam.invites_sent(&caller(invocation, role)?).await?;
+            let values = invites
+                .iter()
+                .map(|(invite, resource)| invite_value(invite, Some(resource), None));
+            Value::List(values.collect())
+        }
+        Procedure::CancelInvite => {
+            iam.cancel_invite(&caller(invocation, role)?, params.uuid("id")?)
+                .await?;
+            return Ok(None);
+        }
+        Procedure::RespondInvite => {
+            let access = iam
+                .respond_invite(&caller(invocation, role)?, params.uuid("id")?, params.bool("accept")?)
+                .await?;
+            return Ok(access.map(|access| access_value(&access, None)));
         }
     };
     Ok(Some(value))
@@ -430,6 +489,25 @@ pub fn access_value(access: &Access, account: Option<&Account>) -> Value {
     if let Some(account) = account {
         fields.insert("email".into(), Value::Str(account.email.clone()));
         fields.insert("name".into(), Value::Str(account.name.clone()));
+    }
+    Value::Dict(fields)
+}
+
+pub fn invite_value(invite: &Invite, resource: Option<&Resource>, inviter: Option<&Account>) -> Value {
+    let mut fields = HashMap::from([
+        ("id".into(), Value::Str(invite.id.to_string())),
+        ("resource_id".into(), Value::Str(invite.resource_id.to_string())),
+        ("email".into(), Value::Str(invite.email.clone())),
+        ("role".into(), Value::Str(invite.role.as_str().into())),
+        ("created_at".into(), Value::Int(invite.created_at)),
+        ("expires_at".into(), Value::Int(invite.expires_at)),
+    ]);
+    if let Some(resource) = resource {
+        fields.insert("resource_name".into(), Value::Str(resource.name.clone()));
+    }
+    if let Some(inviter) = inviter {
+        fields.insert("inviter_email".into(), Value::Str(inviter.email.clone()));
+        fields.insert("inviter_name".into(), Value::Str(inviter.name.clone()));
     }
     Value::Dict(fields)
 }
@@ -508,6 +586,31 @@ impl Params<'_> {
     fn string(&self, name: &str) -> Result<String, IamError> {
         self.optional_string(name)?
             .ok_or_else(|| IamError::invalid(format!("{name} is required")))
+    }
+
+    fn role(&self) -> Result<Role, IamError> {
+        let role = self.string("role")?;
+        Role::parse(&role).ok_or_else(|| IamError::invalid("role must be admin or member"))
+    }
+
+    fn optional_u32(&self, name: &str) -> Result<Option<u32>, IamError> {
+        let number = match self.get(name) {
+            None => return Ok(None),
+            Some(Value::Int(number)) => u32::try_from(*number).ok(),
+            Some(Value::UInt(number)) => u32::try_from(*number).ok(),
+            Some(_) => None,
+        };
+        number
+            .map(Some)
+            .ok_or_else(|| IamError::invalid(format!("{name} must be a whole number")))
+    }
+
+    fn bool(&self, name: &str) -> Result<bool, IamError> {
+        match self.get(name) {
+            Some(Value::Bool(value)) => Ok(*value),
+            None => Err(IamError::invalid(format!("{name} is required"))),
+            Some(_) => Err(IamError::invalid(format!("{name} must be true or false"))),
+        }
     }
 
     fn uuid(&self, name: &str) -> Result<uuid::Uuid, IamError> {

@@ -43,6 +43,11 @@ account whose email is the caller's authid.
 | `resource.access.list` | `resource_id` | access, with `email` (owner, admin) |
 | `resource.access.set` | `resource_id`, `email`, `role` | access (owner) |
 | `resource.access.revoke` | `resource_id`, `email` | (owner, or the account itself) |
+| `resource.invite.create` | `resource_id`, `email`, `role`, `expires_in_hours`? | invite (owner, admin) |
+| `resource.invite.received` | | invites to the caller |
+| `resource.invite.sent` | | invites from the caller |
+| `resource.invite.cancel` | `id` | (inviter) |
+| `resource.invite.respond` | `id`, `accept` | access, if accepted |
 
 - An account is `{id, email, name, verified}`. Emails ignore case.
 - A principal is `{id, public_key, device_id, name, created_at, issued_at,
@@ -67,6 +72,12 @@ account whose email is the caller's authid.
 - Access is a role on a resource: `owner` (its creator), `admin` or `member`.
   Admins see who has access; only the owner changes it. A resource the caller
   has no access to is reported as not found.
+- An invite offers admin or member to an email, which needn't have an account
+  yet: `{id, resource_id, email, role, created_at, expires_at}`, plus
+  `resource_name` and the inviter's `inviter_email` and `inviter_name` when
+  listed. Admins invite members; only the owner invites admins. It expires
+  after 72 hours by default (at most 168), and stops working if the inviter can
+  no longer give that role or the email's account already has access.
 
 ## Events
 
@@ -88,14 +99,15 @@ account whose email is the caller's authid.
 | `PgStore::connect(url, None)` | `postgres` | tables in schema `iam` |
 
 The SQL stores create their tables and apply new migrations when they connect.
-To use your own storage, implement `store::AccountStore` and
-`store::PrincipalStore`. Updates are compare-and-set on `version`, and the
+To use your own storage, implement `store::AccountStore`,
+`store::PrincipalStore`, `store::ResourceStore` and `store::InviteStore`. Updates are compare-and-set on `version`, and the
 service retries ones that lose a race. `tests/stores.rs` checks the rules
 every store must follow.
 
 ## Codes
 
-`Sender` delivers verification, login and reset codes; `ProcedureSender`
-calls a WAMP procedure with `[to, code, purpose]`. `OtpPolicy` sets the
+`Sender` delivers verification, login and reset codes, and invites;
+`ProcedureSender` calls a WAMP procedure with `[to, code, purpose]`, or
+`[to, null, "invite"]` with keywords `inviter`, `resource` and `role`. `OtpPolicy` sets the
 code length, lifetime, resend cooldown, sends per window and wrong guesses
 allowed.

@@ -62,7 +62,7 @@ pub enum PrincipalRef<'a> {
 
 pub struct Iam {
     pub(crate) store: Arc<dyn Store>,
-    sender: Arc<dyn Sender>,
+    pub(crate) sender: Arc<dyn Sender>,
     pub(crate) events: Arc<dyn Events>,
     config: Config,
 }

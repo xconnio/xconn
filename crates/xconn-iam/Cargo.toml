@@ -49,3 +49,7 @@ required-features = ["memory"]
 [[test]]
 name = "resources"
 required-features = ["memory"]
+
+[[test]]
+name = "invites"
+required-features = ["memory"]
