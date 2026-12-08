@@ -1,6 +1,6 @@
-use super::{AccountStore, PrincipalStore, ResourceStore};
+use super::{AccountStore, InviteStore, PrincipalStore, ResourceStore};
 use crate::error::StoreError;
-use crate::model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role};
+use crate::model::{Access, Account, Invite, OtpPurpose, OtpState, Principal, Resource, Role};
 use async_trait::async_trait;
 use std::{collections::HashMap, sync::Mutex};
 use uuid::Uuid;
@@ -19,6 +19,7 @@ struct State {
     keys: HashMap<String, Uuid>,
     resources: HashMap<Uuid, Resource>,
     access: HashMap<(Uuid, Uuid), Access>,
+    invites: HashMap<Uuid, Invite>,
 }
 
 impl State {
@@ -48,6 +49,7 @@ impl State {
 
     fn remove_resource(&mut self, id: Uuid) -> Option<Resource> {
         self.access.retain(|(resource_id, _), _| *resource_id != id);
+        self.invites.retain(|_, invite| invite.resource_id != id);
         self.resources.remove(&id)
     }
 }
@@ -123,6 +125,7 @@ impl AccountStore for MemoryStore {
             state.remove_resource(resource);
         }
         state.access.retain(|(_, account_id), _| *account_id != id);
+        state.invites.retain(|_, invite| invite.inviter_id != id);
         Ok(())
     }
 
@@ -316,5 +319,64 @@ impl ResourceStore for MemoryStore {
             .remove(&(resource_id, account_id))
             .map(|_| ())
             .ok_or(StoreError::NotFound)
+    }
+}
+
+fn oldest_first(mut invites: Vec<Invite>) -> Vec<Invite> {
+    invites.sort_by_key(|invite| (invite.created_at, invite.id));
+    invites
+}
+
+#[async_trait]
+impl InviteStore for MemoryStore {
+    async fn insert_invite(&self, invite: &Invite) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.resources.contains_key(&invite.resource_id) || !state.accounts.contains_key(&invite.inviter_id) {
+            return Err(StoreError::NotFound);
+        }
+        let taken = state.invites.values().any(|stored| {
+            stored.id == invite.id || stored.resource_id == invite.resource_id && stored.email == invite.email
+        });
+        if taken {
+            return Err(StoreError::Conflict);
+        }
+        state.invites.insert(invite.id, invite.clone());
+        Ok(())
+    }
+
+    async fn invite(&self, id: Uuid) -> Result<Option<Invite>, StoreError> {
+        Ok(self.state.lock().unwrap().invites.get(&id).cloned())
+    }
+
+    async fn invites_to(&self, email: &str) -> Result<Vec<Invite>, StoreError> {
+        let state = self.state.lock().unwrap();
+        let invites = state.invites.values().filter(|invite| invite.email == email);
+        Ok(oldest_first(invites.cloned().collect()))
+    }
+
+    async fn invites_from(&self, inviter_id: Uuid) -> Result<Vec<Invite>, StoreError> {
+        let state = self.state.lock().unwrap();
+        let invites = state.invites.values().filter(|invite| invite.inviter_id == inviter_id);
+        Ok(oldest_first(invites.cloned().collect()))
+    }
+
+    async fn delete_invite(&self, id: Uuid) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        state.invites.remove(&id).map(|_| ()).ok_or(StoreError::NotFound)
+    }
+
+    async fn accept_invite(&self, id: Uuid, access: &Access) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.invites.contains_key(&id)
+            || !state.resources.contains_key(&access.resource_id)
+            || !state.accounts.contains_key(&access.account_id)
+        {
+            return Err(StoreError::NotFound);
+        }
+        state.invites.remove(&id);
+        state
+            .access
+            .insert((access.resource_id, access.account_id), access.clone());
+        Ok(())
     }
 }

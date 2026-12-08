@@ -7,7 +7,7 @@ use support::Harness;
 use uuid::Uuid;
 use xconn_iam::{
     StoreError,
-    model::{Access, Account, OtpPurpose, OtpState, Password, Principal, Resource, Role},
+    model::{Access, Account, Invite, OtpPurpose, OtpState, Password, Principal, Resource, Role},
     store::{MemoryStore, Store},
 };
 
@@ -585,6 +585,107 @@ async fn resources_follow_the_store_rules() {
             store.accesses(shared.id).await.unwrap().len(),
             1,
             "{name}: and its access elsewhere"
+        );
+    }
+    stores.finish().await;
+}
+
+fn invite(resource: &Resource, inviter_id: Uuid, email: &str, created_at: i64) -> Invite {
+    Invite {
+        id: Uuid::new_v4(),
+        resource_id: resource.id,
+        inviter_id,
+        email: email.into(),
+        role: Role::Member,
+        created_at,
+        expires_at: created_at + 1_000,
+    }
+}
+
+#[tokio::test]
+async fn invites_follow_the_store_rules() {
+    let stores = stores().await;
+    for (name, store) in stores.iter() {
+        let alice = account("alice@example.com");
+        let bob = account("bob@example.com");
+        store.insert_account(&alice).await.unwrap();
+        store.insert_account(&bob).await.unwrap();
+        let laptop = resource(alice.id, "laptop", 'a', 1_000);
+        let desk = resource(alice.id, "desk", 'b', 1_000);
+        for resource in [&laptop, &desk] {
+            let owner = access(resource, alice.id, Role::Owner);
+            store.insert_resource(resource, &owner).await.unwrap();
+        }
+
+        let to_bob = invite(&laptop, alice.id, "bob@example.com", 2_000);
+        let to_carol = invite(&desk, alice.id, "carol@example.com", 1_000);
+        store.insert_invite(&to_bob).await.unwrap();
+        store.insert_invite(&to_carol).await.unwrap();
+        assert_eq!(store.invite(to_bob.id).await.unwrap(), Some(to_bob.clone()), "{name}");
+        assert_eq!(
+            store.invites_from(alice.id).await.unwrap(),
+            vec![to_carol.clone(), to_bob.clone()],
+            "{name}: oldest first"
+        );
+        assert_eq!(
+            store.invites_to("carol@example.com").await.unwrap(),
+            vec![to_carol.clone()],
+            "{name}: before sign-up"
+        );
+        assert_eq!(
+            store
+                .insert_invite(&invite(&laptop, alice.id, "bob@example.com", 3_000))
+                .await,
+            Err(StoreError::Conflict),
+            "{name}: one per email and resource"
+        );
+        let orphan = Resource {
+            id: Uuid::new_v4(),
+            ..laptop.clone()
+        };
+        assert_eq!(
+            store
+                .insert_invite(&invite(&orphan, alice.id, "dan@example.com", 3_000))
+                .await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+
+        let granted = access(&laptop, bob.id, Role::Member);
+        store.accept_invite(to_bob.id, &granted).await.unwrap();
+        assert_eq!(store.invite(to_bob.id).await.unwrap(), None, "{name}");
+        assert_eq!(
+            store.access(laptop.id, bob.id).await.unwrap(),
+            Some(granted.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            store.accept_invite(to_bob.id, &granted).await,
+            Err(StoreError::NotFound),
+            "{name}: accepted once"
+        );
+
+        store.delete_invite(to_carol.id).await.unwrap();
+        assert_eq!(
+            store.delete_invite(to_carol.id).await,
+            Err(StoreError::NotFound),
+            "{name}"
+        );
+
+        store.insert_invite(&to_carol).await.unwrap();
+        store.delete_resource(desk.id).await.unwrap();
+        assert_eq!(
+            store.invite(to_carol.id).await.unwrap(),
+            None,
+            "{name}: go with the resource"
+        );
+        let to_dan = invite(&laptop, alice.id, "dan@example.com", 4_000);
+        store.insert_invite(&to_dan).await.unwrap();
+        store.delete_account(alice.id).await.unwrap();
+        assert_eq!(
+            store.invite(to_dan.id).await.unwrap(),
+            None,
+            "{name}: and with the inviter"
         );
     }
     stores.finish().await;

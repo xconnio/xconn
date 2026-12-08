@@ -3,8 +3,8 @@
 // `get_opt_ts` conversions for its column types.
 
 use crate::error::StoreError;
-use crate::model::{Access, Account, OtpPurpose, OtpState, Password, Principal, Resource, Role};
-use crate::store::{AccountStore, PrincipalStore, ResourceStore};
+use crate::model::{Access, Account, Invite, OtpPurpose, OtpState, Password, Principal, Resource, Role};
+use crate::store::{AccountStore, InviteStore, PrincipalStore, ResourceStore};
 use async_trait::async_trait;
 use sqlx::Row;
 use uuid::Uuid;
@@ -101,6 +101,18 @@ fn access_from(row: &DbRow) -> Result<Access, StoreError> {
         account_id: get_id(row, "account_id")?,
         role: role_from(row)?,
         created_at: get_ts(row, "created_at")?,
+    })
+}
+
+fn invite_from(row: &DbRow) -> Result<Invite, StoreError> {
+    Ok(Invite {
+        id: get_id(row, "id")?,
+        resource_id: get_id(row, "resource_id")?,
+        inviter_id: get_id(row, "inviter_id")?,
+        email: row.try_get("email").map_err(backend)?,
+        role: role_from(row)?,
+        created_at: get_ts(row, "created_at")?,
+        expires_at: get_ts(row, "expires_at")?,
     })
 }
 
@@ -491,4 +503,84 @@ async fn put_access<'c>(executor: impl sqlx::Executor<'c, Database = Db>, access
     .await
     .map_err(classify)?;
     Ok(())
+}
+
+#[async_trait]
+impl InviteStore for SqlStore {
+    async fn insert_invite(&self, invite: &Invite) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO invites (id, resource_id, inviter_id, email, role, created_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id(invite.id))
+        .bind(id(invite.resource_id))
+        .bind(id(invite.inviter_id))
+        .bind(&invite.email)
+        .bind(invite.role.as_str())
+        .bind(ts(invite.created_at))
+        .bind(ts(invite.expires_at))
+        .execute(&self.pool)
+        .await
+        .map_err(classify)?;
+        Ok(())
+    }
+
+    async fn invite(&self, invite_id: Uuid) -> Result<Option<Invite>, StoreError> {
+        sqlx::query("SELECT * FROM invites WHERE id = $1")
+            .bind(id(invite_id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(invite_from)
+            .transpose()
+    }
+
+    async fn invites_to(&self, email: &str) -> Result<Vec<Invite>, StoreError> {
+        sqlx::query("SELECT * FROM invites WHERE email = $1 ORDER BY created_at, id")
+            .bind(email)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(invite_from)
+            .collect()
+    }
+
+    async fn invites_from(&self, inviter_id: Uuid) -> Result<Vec<Invite>, StoreError> {
+        sqlx::query("SELECT * FROM invites WHERE inviter_id = $1 ORDER BY created_at, id")
+            .bind(id(inviter_id))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(invite_from)
+            .collect()
+    }
+
+    async fn delete_invite(&self, invite_id: Uuid) -> Result<(), StoreError> {
+        let deleted = sqlx::query("DELETE FROM invites WHERE id = $1")
+            .bind(id(invite_id))
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        if deleted.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    async fn accept_invite(&self, invite_id: Uuid, access: &Access) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(backend)?;
+        let deleted = sqlx::query("DELETE FROM invites WHERE id = $1")
+            .bind(id(invite_id))
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?;
+        if deleted.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        put_access(&mut *transaction, access).await?;
+        transaction.commit().await.map_err(backend)
+    }
 }

@@ -20,7 +20,7 @@ pub use postgres::{DEFAULT_SCHEMA, PgStore};
 pub use sqlite::SqliteStore;
 
 use crate::error::StoreError;
-use crate::model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role};
+use crate::model::{Access, Account, Invite, OtpPurpose, OtpState, Principal, Resource, Role};
 use async_trait::async_trait;
 use uuid::Uuid;
 
@@ -74,7 +74,23 @@ pub trait ResourceStore: Send + Sync {
     async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError>;
 }
 
-/// Everything the service stores.
-pub trait Store: AccountStore + PrincipalStore + ResourceStore {}
+#[async_trait]
+pub trait InviteStore: Send + Sync {
+    /// Conflict if the email is already invited to the resource. NotFound if the resource or
+    /// inviter doesn't exist.
+    async fn insert_invite(&self, invite: &Invite) -> Result<(), StoreError>;
+    async fn invite(&self, id: Uuid) -> Result<Option<Invite>, StoreError>;
+    /// Oldest first.
+    async fn invites_to(&self, email: &str) -> Result<Vec<Invite>, StoreError>;
+    /// Oldest first.
+    async fn invites_from(&self, inviter_id: Uuid) -> Result<Vec<Invite>, StoreError>;
+    async fn delete_invite(&self, id: Uuid) -> Result<(), StoreError>;
+    /// Deletes the invite and stores `access` in one step. NotFound if the invite, resource or
+    /// account is gone.
+    async fn accept_invite(&self, id: Uuid, access: &Access) -> Result<(), StoreError>;
+}
 
-impl<T: AccountStore + PrincipalStore + ResourceStore> Store for T {}
+/// Everything the service stores.
+pub trait Store: AccountStore + PrincipalStore + ResourceStore + InviteStore {}
+
+impl<T: AccountStore + PrincipalStore + ResourceStore + InviteStore> Store for T {}
