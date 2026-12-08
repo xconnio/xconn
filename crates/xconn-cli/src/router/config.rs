@@ -154,8 +154,10 @@ pub const IAM_ROLE: &str = "xconn.iam";
 pub struct IamConfig {
     pub realm: String,
     pub prefix: Option<String>,
-    /// The role of accounts signed in with a password or key.
+    /// The role of accounts signed in with a key, or a password without `password_role`.
     pub role: String,
+    /// A role for password sign-ins, to only let them get a key with an emailed login code.
+    pub password_role: Option<String>,
     #[serde(default)]
     pub store: IamStore,
     pub sender: IamSender,
@@ -532,11 +534,16 @@ impl Config {
             if !realm.disclose_caller {
                 return Err(format!("iam realm {} requires disclose_caller: true", iam.realm).into());
             }
-            if !realm.roles.iter().any(|role| role.name == iam.role) {
-                return Err(format!("iam role {} is not a role of realm {}", iam.role, iam.realm).into());
+            for role in std::iter::once(&iam.role).chain(&iam.password_role) {
+                if !realm.roles.iter().any(|candidate| &candidate.name == role) {
+                    return Err(format!("iam role {role} is not a role of realm {}", iam.realm).into());
+                }
             }
             if realm.roles.iter().any(|role| role.name == IAM_ROLE) {
                 return Err(format!("role {IAM_ROLE} is reserved for the iam service").into());
+            }
+            if iam.password_role.as_ref() == Some(&iam.role) {
+                return Err("iam password_role must differ from role".into());
             }
             if self
                 .realm_source
@@ -1406,6 +1413,16 @@ iam: {{{iam}}}
         for (realm, iam, error) in [
             ("roles: {user: []}", valid, "requires disclose_caller"),
             (disclose, "realm: realm1, role: absent, sender: log", "is not a role"),
+            (
+                disclose,
+                "realm: realm1, role: user, password_role: absent, sender: log",
+                "is not a role",
+            ),
+            (
+                disclose,
+                "realm: realm1, role: user, password_role: user, sender: log",
+                "must differ",
+            ),
             (disclose, "realm: other, role: user, sender: log", "is not configured"),
             (
                 disclose,

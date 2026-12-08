@@ -1899,9 +1899,14 @@ realms:
         - {uri: test.email.send, match: exact, allow: [register]}
       user:
         - {uri: io.xconn.iam., allow: [call]}
+      password:
+        - {uri: io.xconn.iam.account.login, match: exact, allow: [call]}
+        - {uri: io.xconn.iam.account.login.verify, match: exact, allow: [call]}
+        - {uri: io.xconn.iam.account.get, match: exact, allow: [call]}
 iam:
   realm: realm
   role: user
+  password_role: password
   store: {sqlite: iam.db}
   sender: {procedure: test.email.send}
 ",
@@ -1967,6 +1972,31 @@ iam:
         let cra = |secret: &str| Box::new(WAMPCRAAuthenticator::new("Alice@Example.com", secret, HashMap::new()));
         let by_password = connect(cra(password)).await.unwrap();
         assert_eq!(by_password.details().authid(), email);
+        assert_eq!(by_password.details().auth_role(), "password");
+        let denied = by_password.call("io.xconn.iam.account.get").send().await.unwrap();
+        assert!(denied.error.is_some(), "a password alone reaches no account data");
+        let login = by_password
+            .call("io.xconn.iam.account.login")
+            .args(vec![email.into()])
+            .send()
+            .await
+            .unwrap();
+        assert!(login.error.is_none(), "{:?}", login.error);
+        let Value::Str(code) = inbox.recv().await.unwrap()[1].clone() else {
+            panic!("expected a login code");
+        };
+        let second = || Box::new(CryptoSignAuthenticator::try_new("", &"44".repeat(32), HashMap::new()).unwrap());
+        let Value::Str(second_key) = second().auth_extra()["pubkey"].clone() else {
+            panic!("expected a public key");
+        };
+        let issued = by_password
+            .call("io.xconn.iam.account.login.verify")
+            .args(vec![email.into(), code.into(), second_key.into()])
+            .send()
+            .await
+            .unwrap();
+        assert!(issued.error.is_none(), "{:?}", issued.error);
+        assert_eq!(connect(second()).await.unwrap().details().auth_role(), "user");
         assert!(connect(cra("Wrong-horse1")).await.is_err());
         let stranger = Box::new(CryptoSignAuthenticator::try_new("", &"43".repeat(32), HashMap::new()).unwrap());
         assert!(connect(stranger).await.is_err());

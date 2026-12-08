@@ -7,7 +7,7 @@ use xconn::{
     router::{RealmConfig, Router},
     session::Session,
 };
-use xconn_iam::{EventPublisher, IamService, error};
+use xconn_iam::{EventPublisher, IamService, Roles, error};
 
 const EMAIL: &str = "alice@example.com";
 
@@ -253,9 +253,9 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             disclose_caller: true,
             ..Default::default()
         };
-        config
-            .roles
-            .insert("user".into(), vec![xconn::router::Permission::all()]);
+        for role in ["user", "password"] {
+            config.roles.insert(role.into(), vec![xconn::router::Permission::all()]);
+        }
         router.add_realm("lab", config).unwrap();
         let connect = |role: &'static str| router.connect_internal("lab", EMAIL, role, Box::new(JSONSerializerSpec));
         let h = Harness::new();
@@ -263,7 +263,11 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             .create_account(EMAIL, "Alice", Some(PASSWORD.into()))
             .await
             .unwrap();
-        let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some("user"))
+        let roles = Roles {
+            account: "user".into(),
+            password: Some("password".into()),
+        };
+        let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some(roles))
             .await
             .unwrap();
 
@@ -274,6 +278,19 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             Err(error::USER_NOT_AUTHORIZED.into())
         );
         assert!(get(connect("user").await.unwrap()).await.is_ok());
+        assert_eq!(
+            get(connect("password").await.unwrap()).await,
+            Err(error::USER_NOT_AUTHORIZED.into())
+        );
+        let password = connect("password").await.unwrap();
+        let login = call(
+            &password,
+            "io.xconn.iam.account.login",
+            vec![EMAIL.into()],
+            HashMap::new(),
+        )
+        .await;
+        assert_eq!(login, Err(error::USER_NOT_VERIFIED.into()), "past the role check");
         service.close().await.unwrap();
     })
     .await
