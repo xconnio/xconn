@@ -41,7 +41,7 @@ struct StartupChanges {
 impl RealmSource {
     pub async fn start(router: Router, config: RealmSourceConfig, local: Authenticators) -> Result<Self> {
         let session = router
-            .connect_internal(
+            .connect_own(
                 &config.control_realm,
                 "realm-source",
                 &config.role,

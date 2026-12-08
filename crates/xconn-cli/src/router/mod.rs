@@ -11,6 +11,7 @@ use clap::Subcommand;
 use config::{Config, Result};
 use std::path::{Path, PathBuf};
 use xconn::management::Management;
+use xconn::router::ROUTER_AUTH_METHOD;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -205,9 +206,11 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
     }
 
     let has_connected_clients = router.realm_names().iter().any(|realm| {
-        router
-            .sessions(realm)
-            .is_ok_and(|sessions| sessions.iter().any(|session| session.auth_method != "internal"))
+        router.sessions(realm).is_ok_and(|sessions| {
+            sessions
+                .iter()
+                .any(|session| !matches!(session.auth_method.as_str(), "internal" | ROUTER_AUTH_METHOD))
+        })
     });
     router.close();
 

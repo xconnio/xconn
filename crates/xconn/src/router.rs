@@ -339,6 +339,9 @@ impl Realm {
     }
 }
 
+/// The authentication method of the router's own sessions (`Router::connect_own`).
+pub const ROUTER_AUTH_METHOD: &str = "router";
+
 #[derive(Clone, Default)]
 pub struct Router {
     keepalive: Option<(Duration, Duration)>,
@@ -930,8 +933,16 @@ impl Realm {
         ]))
     }
 
+    /// The router's own sessions (`Router::connect_own`) aren't clients: the meta API neither
+    /// lists, kills nor announces them.
+    fn is_client(details: &SessionDetails) -> bool {
+        details.auth_method != ROUTER_AUTH_METHOD
+    }
+
     fn meta_event(&mut self, id: i64, joined: bool) {
-        let Some(client) = self.clients.get(&id) else { return };
+        let Some(client) = self.clients.get(&id).filter(|c| Self::is_client(&c.details)) else {
+            return;
+        };
         let args = if joined {
             vec![Self::meta_details(&client.details)]
         } else {
@@ -990,6 +1001,7 @@ impl Realm {
                     let mut ids: Vec<_> = self
                         .clients
                         .values()
+                        .filter(|c| Self::is_client(&c.details))
                         .filter(|c| {
                             roles.is_none_or(|roles| {
                                 roles.is_empty() || roles.contains(&Value::Str(c.details.auth_role.clone()))
@@ -1013,6 +1025,7 @@ impl Realm {
                     };
                     self.clients
                         .get(&id)
+                        .filter(|c| Self::is_client(&c.details))
                         .map(|c| vec![Self::meta_details(&c.details)])
                         .ok_or("wamp.error.no_such_session")
                 }
@@ -1025,7 +1038,7 @@ impl Realm {
                                 _ => return Err("wamp.error.invalid_argument"),
                             };
 
-                            if id == caller || !self.clients.contains_key(&id) {
+                            if id == caller || !self.clients.get(&id).is_some_and(|c| Self::is_client(&c.details)) {
                                 return Err("wamp.error.no_such_session");
                             }
 
@@ -1040,6 +1053,7 @@ impl Realm {
                                 .values()
                                 .filter(|c| {
                                     c.details.id != caller
+                                        && Self::is_client(&c.details)
                                         && if call.procedure.ends_with("authid") {
                                             &c.details.authid == value
                                         } else {
@@ -1054,7 +1068,11 @@ impl Realm {
                                 return Err("wamp.error.invalid_argument");
                             }
 
-                            self.clients.keys().filter(|id| **id != caller).copied().collect()
+                            self.clients
+                                .values()
+                                .filter(|c| c.details.id != caller && Self::is_client(&c.details))
+                                .map(|c| c.details.id)
+                                .collect()
                         }
                     };
                     let kwargs = call.kwargs.as_ref();
@@ -1304,6 +1322,34 @@ impl Router {
         spec: Box<dyn SerializerSpec>,
         capacity: usize,
     ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
+        self.connect_peer_as(realm_name, authid, role, "internal", spec, capacity)
+            .await
+    }
+
+    /// A session of the router itself, such as a service it runs: as `connect_internal`, but
+    /// left out of the session meta API.
+    pub async fn connect_own(
+        &self,
+        realm_name: &str,
+        authid: &str,
+        role: &str,
+        spec: Box<dyn SerializerSpec>,
+    ) -> Result<Session, Error> {
+        let (peer, details) = self
+            .connect_peer_as(realm_name, authid, role, ROUTER_AUTH_METHOD, spec.clone(), 256)
+            .await?;
+        Ok(Session::new(details, peer, spec.serializer()))
+    }
+
+    async fn connect_peer_as(
+        &self,
+        realm_name: &str,
+        authid: &str,
+        role: &str,
+        auth_method: &str,
+        spec: Box<dyn SerializerSpec>,
+        capacity: usize,
+    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
         let details = SessionDetails::new(
             wampproto::idgen::generate_session_id()?,
             realm_name.into(),
@@ -1312,7 +1358,7 @@ impl Router {
             false,
         )
         .with_authentication(
-            "internal".into(),
+            auth_method.into(),
             HashMap::new(),
             HashMap::new(),
             wampproto::authenticators::wampcra::utcnow(),
