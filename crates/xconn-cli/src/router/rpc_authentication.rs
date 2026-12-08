@@ -185,13 +185,7 @@ pub(super) struct PasswordAttempts {
 impl PasswordAttempts {
     // Match the per-account limit used by Deskconn Hub.
     pub(super) fn admit(&mut self, authid: &str) -> bool {
-        if self
-            .started
-            .is_none_or(|start| start.elapsed() >= Duration::from_secs(15 * 60))
-        {
-            self.started = Some(Instant::now());
-            self.counts.clear();
-        }
+        self.expire();
         let account = authid.trim().to_lowercase();
         if self.counts.len() >= 100_000 && !self.counts.contains_key(&account) {
             return false;
@@ -202,6 +196,24 @@ impl PasswordAttempts {
         }
         *count += 1;
         true
+    }
+
+    /// Whether `key` has used up its attempts, without counting one.
+    pub(super) fn exhausted(&mut self, key: &str) -> bool {
+        self.expire();
+        self.counts
+            .get(&key.trim().to_lowercase())
+            .is_some_and(|count| *count >= 20)
+    }
+
+    fn expire(&mut self) {
+        if self
+            .started
+            .is_none_or(|start| start.elapsed() >= Duration::from_secs(15 * 60))
+        {
+            self.started = Some(Instant::now());
+            self.counts.clear();
+        }
     }
 }
 
@@ -222,5 +234,17 @@ mod tests {
         attempts.started = Some(Instant::now() - Duration::from_secs(15 * 60));
         assert!(attempts.admit("0"));
         assert_eq!(attempts.counts.len(), 1);
+    }
+
+    #[test]
+    fn exhausted_counts_no_attempt() {
+        let mut attempts = PasswordAttempts::default();
+        for _ in 0..19 {
+            attempts.admit("realm");
+        }
+        assert!(!attempts.exhausted("realm"));
+        assert!(!attempts.exhausted("realm"));
+        attempts.admit("realm");
+        assert!(attempts.exhausted("realm"));
     }
 }

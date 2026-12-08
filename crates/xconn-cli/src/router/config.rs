@@ -174,6 +174,8 @@ pub struct IamResources {
     pub grace: u64,
     #[serde(deserialize_with = "named_roles")]
     pub roles: Vec<Role>,
+    /// Checks tickets for the realms' other roles, such as a link's guest.
+    pub ticket: Option<String>,
 }
 
 fn resource_grace() -> u64 {
@@ -562,8 +564,14 @@ impl Config {
             }
             if let Some(resources) = &iam.resources {
                 let names: HashSet<_> = resources.roles.iter().map(|role| role.name.as_str()).collect();
-                if names != HashSet::from(RESOURCE_ROLES) || names.len() != resources.roles.len() {
-                    return Err(format!("iam resources roles must be {}", RESOURCE_ROLES.join(", ")).into());
+                if !names.is_superset(&HashSet::from(RESOURCE_ROLES)) {
+                    return Err(format!("iam resources roles must include {}", RESOURCE_ROLES.join(", ")).into());
+                }
+                if names.contains(IAM_ROLE) {
+                    return Err(format!("role {IAM_ROLE} is reserved for the iam service").into());
+                }
+                if resources.ticket.as_deref().is_some_and(|uri| !valid_uri(uri)) {
+                    return Err("iam resources ticket must be a URI".into());
                 }
                 for role in &resources.roles {
                     role.rules(None)?;
@@ -1409,6 +1417,11 @@ iam: {{{iam}}}
         assert_eq!(path, Path::new("/etc/xconn/iam.db"));
         let postgres = format!("{valid}, store: {{postgres: {{url: 'postgres://localhost/db'}}}}");
         assert!(config(disclose, &postgres).is_ok());
+        let resources = |roles: &str, more: &str| {
+            format!("{valid}, resources: {{roles: {{owner: [], admin: [], member: [], resource: []{roles}}}{more}}}")
+        };
+        let guests = resources(", guest: []", ", ticket: com.example.ticket");
+        assert!(config(disclose, &guests).is_ok());
 
         for (realm, iam, error) in [
             ("roles: {user: []}", valid, "requires disclose_caller"),
@@ -1444,6 +1457,14 @@ iam: {{{iam}}}
                 valid,
                 "is reserved",
             ),
+            (
+                disclose,
+                "realm: realm1, role: user, sender: log, resources: {roles: {owner: [], admin: []}}",
+                "must include",
+            ),
+            (disclose, &resources(", xconn.iam: []", ""), "is reserved"),
+            (disclose, &resources(", owner: []", ""), "duplicate"),
+            (disclose, &resources("", ", ticket: 'a b'"), "ticket must be a URI"),
         ] {
             let error_text = config(realm, iam)
                 .err()
