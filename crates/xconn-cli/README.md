@@ -342,12 +342,21 @@ iam:
         - {uri: io.xconn.iam.resource.access., allow: [call, subscribe]}
       guest: [{uri: app.view, allow: [call]}]   # any other role, for tickets
     ticket: com.example.ticket.check   # optional
+    forward: [com.example.share.authorize]   # optional
 ```
 
 With `ticket`, a client may also join with a ticket. The router calls the
 procedure in the IAM realm with `[authid, ticket, realm]`; it returns
 `{authid, authrole}` or an error. The role must be one of the extra roles,
 not `owner`, `admin`, `member` or `resource`.
+
+Procedures in `forward` can be called in each resource's realm while it is
+open; the router calls the same procedure in the IAM realm, where a service
+registers it once. The service finds the caller in the invocation's
+`forward_for`, `[{session, authid, authrole, realm}]`, which only the router can
+set; `authrole` is the caller's role on that realm's resource. Give the realm
+roles that may call them `call` permission, and don't let the resource register
+the same URIs. A forwarded call fails after 30 seconds.
 
 In its realm, the resource can call `<prefix>.resource.access.keys` for each
 account with access, as `{authid, authrole, authorized_keys,

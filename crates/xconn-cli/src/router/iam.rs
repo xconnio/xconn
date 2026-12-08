@@ -12,7 +12,7 @@ use wampproto::{
     types::SessionDetails,
 };
 use xconn::{
-    JSONSerializerSpec, Result as RpcResult, Value,
+    Invocation, JSONSerializerSpec, Result as RpcResult, Value,
     router::{AsyncAuthenticator, Permission as Rule, RealmConfig, RealmResolver, Router},
     session::Session,
 };
@@ -230,6 +230,7 @@ struct ResourceRealms {
     ticket: Option<String>,
     /// Failed tickets per realm.
     ticket_failures: Mutex<PasswordAttempts>,
+    forward: Vec<String>,
     roles: HashMap<String, Vec<Rule>>,
     grace: Duration,
     prefix: String,
@@ -262,6 +263,7 @@ impl ResourceRealms {
             sign_in,
             ticket: config.ticket.clone(),
             ticket_failures: Mutex::default(),
+            forward: config.forward.clone(),
             roles,
             grace: Duration::from_secs(config.grace),
             prefix,
@@ -319,6 +321,7 @@ impl ResourceRealms {
                 .connect_internal(realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
                 .await?;
             self.serve_access_keys(&session, realm).await?;
+            self.serve_forwarded(&session, realm).await?;
             self.sessions.0.lock().unwrap().insert(realm.into(), session);
             Ok::<_, xconn::Error>(())
         };
@@ -365,6 +368,25 @@ impl ResourceRealms {
             Some(error) => Err(xconn::Error::application(error)),
             None => Ok(()),
         }
+    }
+
+    /// Registers the forwarded procedures, each calling the same one in the IAM realm for
+    /// its caller, who is named in `forward_for`.
+    async fn serve_forwarded(&self, session: &Session, realm: &str) -> std::result::Result<(), xconn::Error> {
+        for uri in &self.forward {
+            let (control, target, realm) = (self.control.clone(), uri.clone(), realm.to_owned());
+            let registered = session
+                .register(uri, move |invocation| {
+                    let (control, target, realm) = (control.clone(), target.clone(), realm.clone());
+                    async move { forward(&control, &target, &realm, invocation).await }
+                })
+                .send()
+                .await?;
+            if let Some(error) = registered.error {
+                return Err(xconn::Error::application(error));
+            }
+        }
+        Ok(())
     }
 
     /// Asks the ticket procedure, with `[authid, ticket, realm]`, for `{authid, authrole}`.
@@ -424,6 +446,38 @@ impl ResourceRealms {
             denied()
         })?;
         resource.ok_or_else(denied)
+    }
+}
+
+async fn forward(control: &Session, uri: &str, realm: &str, invocation: Invocation) -> RpcResult {
+    let caller = ["caller", "caller_authid", "caller_authrole"].map(|key| invocation.details.get(key).cloned());
+    let [Some(session), Some(authid), Some(authrole)] = caller else {
+        return RpcResult::error("wamp.error.not_authorized");
+    };
+    let forward_for = Value::List(vec![Value::Dict(HashMap::from([
+        ("session".into(), session),
+        ("authid".into(), authid),
+        ("authrole".into(), authrole),
+        ("realm".into(), Value::Str(realm.into())),
+    ]))]);
+    let call = control
+        .call(uri)
+        .args(invocation.args)
+        .kwargs(invocation.kwargs)
+        .option("forward_for", forward_for)
+        .send();
+    match tokio::time::timeout(Duration::from_secs(30), call).await {
+        Ok(Ok(reply)) => RpcResult {
+            args: reply.args,
+            kwargs: reply.kwargs,
+            error: reply.error,
+            ..Default::default()
+        },
+        Ok(Err(error)) => {
+            tracing::warn!("forwarding {uri} failed: {error}");
+            RpcResult::error("wamp.error.canceled")
+        }
+        Err(_) => RpcResult::error("wamp.error.timeout"),
     }
 }
 

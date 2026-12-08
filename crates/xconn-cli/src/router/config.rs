@@ -178,6 +178,9 @@ pub struct IamResources {
     pub roles: Vec<Role>,
     /// Checks tickets for the realms' other roles, such as a link's guest.
     pub ticket: Option<String>,
+    /// Procedures called in a resource's realm that run in the IAM realm.
+    #[serde(default)]
+    pub forward: Vec<String>,
 }
 
 fn resource_grace() -> u64 {
@@ -587,6 +590,9 @@ impl Config {
                 }
                 if resources.ticket.as_deref().is_some_and(|uri| !valid_uri(uri)) {
                     return Err("iam resources ticket must be a URI".into());
+                }
+                if resources.forward.iter().any(|uri| !valid_uri(uri)) {
+                    return Err("iam resources forward must list URIs".into());
                 }
                 for role in &resources.roles {
                     role.rules(None)?;
@@ -1495,6 +1501,7 @@ iam: {{{iam}}}
             (disclose, &resources(", xconn.iam: []", ""), "is reserved"),
             (disclose, &resources(", owner: []", ""), "duplicate"),
             (disclose, &resources("", ", ticket: 'a b'"), "ticket must be a URI"),
+            (disclose, &resources("", ", forward: ['a b']"), "forward must list URIs"),
         ] {
             let error_text = config(realm, iam)
                 .err()
