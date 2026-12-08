@@ -159,6 +159,23 @@ pub struct IamConfig {
     #[serde(default)]
     pub store: IamStore,
     pub sender: IamSender,
+    pub resources: Option<IamResources>,
+}
+
+pub const RESOURCE_ROLES: [&str; 4] = ["owner", "admin", "member", "resource"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IamResources {
+    /// Seconds a resource's realm stays open after the resource disconnects.
+    #[serde(default = "resource_grace")]
+    pub grace: u64,
+    #[serde(deserialize_with = "named_roles")]
+    pub roles: Vec<Role>,
+}
+
+fn resource_grace() -> u64 {
+    30
 }
 
 #[derive(Default, Deserialize)]
@@ -535,6 +552,15 @@ impl Config {
                 && !valid_uri(uri)
             {
                 return Err("iam sender procedure must be a URI".into());
+            }
+            if let Some(resources) = &iam.resources {
+                let names: HashSet<_> = resources.roles.iter().map(|role| role.name.as_str()).collect();
+                if names != HashSet::from(RESOURCE_ROLES) || names.len() != resources.roles.len() {
+                    return Err(format!("iam resources roles must be {}", RESOURCE_ROLES.join(", ")).into());
+                }
+                for role in &resources.roles {
+                    role.rules(None)?;
+                }
             }
         }
 

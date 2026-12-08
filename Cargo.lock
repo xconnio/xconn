@@ -4159,6 +4159,7 @@ dependencies = [
  "tracing-subscriber",
  "tungstenite",
  "url",
+ "uuid",
  "wampproto",
  "xconn",
  "xconn-iam",

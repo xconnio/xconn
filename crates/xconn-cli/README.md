@@ -318,6 +318,30 @@ The sender procedure receives `[to, code, purpose]`, where `purpose` is
 the code. `sender: log` writes codes to the router log instead, for
 development.
 
+With `resources`, each resource gets its own realm, which opens when the
+resource connects with its key and closes `grace` seconds after it leaves.
+Accounts with access join it with their role there; while it is closed they
+get `io.xconn.error.resource_offline`.
+
+```yaml
+iam:
+  resources:
+    grace: 30                    # the default
+    roles:                       # permissions in every resource's realm
+      owner: [{uri: app., allow: [call, subscribe]}]
+      admin: [{uri: app., allow: [call, subscribe]}]
+      member: [{uri: app., allow: [call]}]
+      resource:                  # the resource itself
+        - {uri: app., allow: [register, publish]}
+        - {uri: io.xconn.iam.resource.access., allow: [call, subscribe]}
+```
+
+In its realm, the resource can call `<prefix>.resource.access.keys` for each
+account with access, as `{authid, authrole, authorized_keys,
+key_expires_at}`, and subscribe to `<prefix>.resource.access.on_change`
+(`[email, role or null]`) to refetch when an account's access or keys change.
+Revoking access or changing a role ends that account's sessions there.
+
 ### Router management
 
 The router executable can expose the library's management WAMP procedures.
