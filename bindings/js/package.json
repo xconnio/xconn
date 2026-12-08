@@ -1,6 +1,6 @@
 {
   "name": "@xconnio/xconn",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Browser WAMP client backed by the shared Rust protocol engine",
   "license": "MIT",
   "author": "XConn Developers",
