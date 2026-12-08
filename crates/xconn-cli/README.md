@@ -343,6 +343,7 @@ iam:
       guest: [{uri: app.view, allow: [call]}]   # any other role, for tickets
     ticket: com.example.ticket.check   # optional
     forward: [com.example.share.authorize]   # optional
+    meta_api: true               # wamp.session.* events and procedures, as a realm's meta_api
 ```
 
 With `ticket`, a client may also join with a ticket. The router calls the

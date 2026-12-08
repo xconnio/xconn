@@ -231,6 +231,7 @@ struct ResourceRealms {
     /// Failed tickets per realm.
     ticket_failures: Mutex<PasswordAttempts>,
     forward: Vec<String>,
+    meta_api: bool,
     roles: HashMap<String, Vec<Rule>>,
     grace: Duration,
     prefix: String,
@@ -264,6 +265,7 @@ impl ResourceRealms {
             ticket: config.ticket.clone(),
             ticket_failures: Mutex::default(),
             forward: config.forward.clone(),
+            meta_api: config.meta_api,
             roles,
             grace: Duration::from_secs(config.grace),
             prefix,
@@ -300,6 +302,7 @@ impl ResourceRealms {
             authentication: Arc::new(|| Box::<Authenticators>::default()),
             roles: self.roles.clone(),
             disclose_caller: true,
+            meta_api: self.meta_api,
             ..RealmConfig::default()
         };
         self.router

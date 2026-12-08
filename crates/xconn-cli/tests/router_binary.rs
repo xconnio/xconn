@@ -2042,6 +2042,7 @@ iam:
     grace: 1
     ticket: test.ticket.check
     forward: [test.share.authorize]
+    meta_api: true
     roles:
       owner: [{uri: app., allow: [call]}]
       admin: [{uri: app., allow: [call]}]
@@ -2050,6 +2051,7 @@ iam:
         - {uri: app., allow: [register]}
         - {uri: io.xconn.iam.resource.access.keys, match: exact, allow: [call]}
         - {uri: test.share.authorize, match: exact, allow: [call]}
+        - {uri: wamp.session.on_leave, match: exact, allow: [subscribe]}
       guest: [{uri: app.echo, match: exact, allow: [call]}]
 ",
         )
@@ -2169,9 +2171,25 @@ iam:
             .unwrap();
         assert!(format!("{keys:?}").contains("alice@example.com"), "{keys:?}");
 
+        let (left, mut leaves) = tokio::sync::mpsc::unbounded_channel();
+        machine
+            .subscribe("wamp.session.on_leave", move |event| {
+                let _ = left.send(event.args.clone());
+                async {}
+            })
+            .send()
+            .await
+            .unwrap();
         let guest = connect(ticket("guest"), realm.clone()).await.unwrap();
         assert_eq!(guest.details().auth_role(), "guest");
-        assert_eq!(call(guest, "app.echo", vec!["hi".into()]).await, Ok("hi".into()));
+        let guest_id = guest.details().id();
+        assert_eq!(
+            call(guest.clone(), "app.echo", vec!["hi".into()]).await,
+            Ok("hi".into())
+        );
+        guest.leave().await.unwrap();
+        let left = leaves.recv().await.unwrap();
+        assert_eq!(left.first(), Some(&Value::Int(guest_id)), "{left:?}");
         assert!(connect(ticket("wrong"), realm.clone()).await.is_err());
         let posing = Box::new(TicketAuthenticator::new("alice@example.com", "guest", HashMap::new()));
         assert!(
