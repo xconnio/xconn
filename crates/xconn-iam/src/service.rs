@@ -24,6 +24,7 @@ enum Procedure {
     ListPrincipals,
     RotatePrincipal,
     DeletePrincipal,
+    GrantPrincipal,
     CreateResource,
     ListResources,
     UpdateResource,
@@ -40,7 +41,7 @@ enum Procedure {
 }
 
 impl Procedure {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::Create,
         Self::Get,
         Self::Update,
@@ -55,6 +56,7 @@ impl Procedure {
         Self::ListPrincipals,
         Self::RotatePrincipal,
         Self::DeletePrincipal,
+        Self::GrantPrincipal,
         Self::CreateResource,
         Self::ListResources,
         Self::UpdateResource,
@@ -86,6 +88,7 @@ impl Procedure {
             Self::ListPrincipals => "principal.list",
             Self::RotatePrincipal => "principal.rotate",
             Self::DeletePrincipal => "principal.delete",
+            Self::GrantPrincipal => "principal.grant",
             Self::CreateResource => "resource.create",
             Self::ListResources => "resource.list",
             Self::UpdateResource => "resource.update",
@@ -113,6 +116,7 @@ impl Procedure {
             Self::AddPrincipal => &["code", "public_key", "device_id", "name"],
             Self::RotatePrincipal => &["old_public_key", "new_public_key"],
             Self::DeletePrincipal => &["public_key", "device_id"],
+            Self::GrantPrincipal => &["email", "public_key", "name"],
             Self::CreateResource => &["name", "authid", "public_key"],
             Self::UpdateResource => &["id", "name", "public_key"],
             Self::DeleteResource => &["id"],
@@ -139,6 +143,8 @@ pub struct Roles {
     pub account: String,
     /// Password sign-ins, which may only exchange a login code for a key; `account` if None.
     pub password: Option<String>,
+    /// Trusted services, which may grant keys (`principal.grant`). None disables it.
+    pub service: Option<String>,
 }
 
 /// Serves an [`Iam`] as WAMP procedures. The hosting realm must disclose callers;
@@ -334,6 +340,17 @@ async fn handle(
             };
             iam.remove_principal(&caller(invocation, roles)?, which).await?;
             return Ok(None);
+        }
+        Procedure::GrantPrincipal => {
+            let service = roles.and_then(|roles| roles.service.as_deref());
+            if !service.is_some_and(|service| has_role(invocation, service)) {
+                return Err(IamError::new(USER_NOT_AUTHORIZED, "Only a trusted service grants keys"));
+            }
+            let name = params.optional_string("name")?;
+            let principal = iam
+                .grant_principal(&params.string("email")?, &params.string("public_key")?, name.as_deref())
+                .await?;
+            principal_value(&principal)
         }
         Procedure::CreateResource => {
             let resource = iam

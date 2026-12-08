@@ -68,6 +68,7 @@ impl IamRouter {
         let roles = Roles {
             account: config.role.clone(),
             password: config.password_role.clone(),
+            service: config.service_role.clone(),
         };
         let service = IamService::start(session.clone(), iam.clone(), Some(&prefix), Some(roles)).await?;
         let sign_in = Arc::new(SignIn {
