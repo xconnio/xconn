@@ -235,6 +235,23 @@ impl Iam {
         Ok(principal)
     }
 
+    /// Issues a login key without a code, for a trusted service that confirmed the account
+    /// itself, such as by a browser approval.
+    pub async fn grant_principal(
+        &self,
+        email: &str,
+        public_key: &str,
+        name: Option<&str>,
+    ) -> Result<Principal, IamError> {
+        let account = self.verified_account(email).await?;
+        let mut principal = self.issued(&account, normalize_public_key(public_key)?);
+        principal.name = name.map(|name| normalize_label("name", name)).transpose()?;
+        self.ensure_key_free(&account, &principal.public_key).await?;
+        let principal = self.store_principal(principal).await?;
+        self.events.principal_added(&account, &principal).await;
+        Ok(principal)
+    }
+
     /// Adds a key that never expires, so it needs a fresh login code (see [`Self::request_login`]):
     /// a session alone can't mint a lasting credential.
     pub async fn add_principal(

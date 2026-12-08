@@ -266,6 +266,7 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
         let roles = Roles {
             account: "user".into(),
             password: Some("password".into()),
+            service: Some("trusted".into()),
         };
         let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some(roles))
             .await
@@ -291,6 +292,20 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
         )
         .await;
         assert_eq!(login, Err(error::USER_NOT_VERIFIED.into()), "past the role check");
+
+        let grant = |session: Session| async move {
+            let args = vec![EMAIL.into(), "b".repeat(64).into()];
+            call(&session, "io.xconn.iam.principal.grant", args, HashMap::new()).await
+        };
+        assert_eq!(
+            grant(connect("user").await.unwrap()).await,
+            Err(error::USER_NOT_AUTHORIZED.into())
+        );
+        assert_eq!(
+            grant(connect("trusted").await.unwrap()).await,
+            Err(error::USER_NOT_VERIFIED.into()),
+            "past the role check"
+        );
         service.close().await.unwrap();
     })
     .await

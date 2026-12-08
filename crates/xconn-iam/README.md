@@ -4,7 +4,7 @@ Accounts, credentials and resource access, served as WAMP procedures.
 
 ```rust
 let iam = Arc::new(Iam::new(Arc::new(MemoryStore::new()), sender, Config::default()));
-let roles = Roles { account: "user".into(), password: Some("password".into()) };
+let roles = Roles { account: "user".into(), password: Some("password".into()), service: None };
 let service = IamService::start(session, iam, None, Some(roles)).await?;
 ```
 
@@ -15,7 +15,9 @@ The hosting realm must disclose callers. Realm permissions decide who may call w
 With `roles`, only callers with the account role act on an account, so another
 identity whose authid happens to be an account's email can't. Callers with the
 password role may only use `account.login` and `account.login.verify`: a
-password sign-in then needs an emailed code before it gets a key.
+password sign-in then needs an emailed code before it gets a key. Only callers
+with the service role may call `principal.grant`, which issues an account a
+login key without a code, for a service that confirmed the account itself.
 
 ## Procedures
 
@@ -38,6 +40,7 @@ account whose email is the caller's authid.
 | `principal.list` | | caller's principals |
 | `principal.rotate` | `old_public_key`, `new_public_key` | principal |
 | `principal.delete` | `public_key` or `device_id` | |
+| `principal.grant` | `email`, `public_key`, `name`? | principal (service role only) |
 | `resource.create` | `name`, `authid`, `public_key` | resource |
 | `resource.list` | | caller's resources, with `role` |
 | `resource.update` | `id`, `name`?, `public_key`? | resource (owner) |

@@ -528,3 +528,30 @@ async fn huge_lifetimes_saturate_instead_of_wrapping() {
     let principal = h.iam.principals(EMAIL).await.unwrap().remove(0);
     assert_eq!(principal.expires_at, Some(xconn_iam::model::MAX_TIME));
 }
+
+#[tokio::test]
+async fn a_granted_key_is_a_login_key_issued_without_a_code() {
+    let mut h = Harness::new();
+    let events = Arc::new(Recorded::default());
+    h.with_events(events.clone());
+    h.iam.create_account(EMAIL, "Alice", None).await.unwrap();
+    let unverified = h.iam.grant_principal(EMAIL, &key('b'), None).await.unwrap_err();
+    assert_eq!(unverified.uri, error::USER_NOT_VERIFIED);
+    h.iam
+        .verify_account(EMAIL, &h.outbox.code(EMAIL), Some(&key('a')))
+        .await
+        .unwrap();
+    let sent = h.outbox.len();
+
+    let granted = h
+        .iam
+        .grant_principal(EMAIL, &key('b'), Some("laptop CLI"))
+        .await
+        .unwrap();
+    assert_eq!(granted.expires_at, Some(granted.created_at + 30 * DAY_MS));
+    assert_eq!(granted.name.as_deref(), Some("laptop CLI"));
+    assert_eq!(h.outbox.len(), sent, "no code is sent");
+    assert_eq!(events.0.lock().unwrap().last().unwrap(), "added alice@example.com b");
+    let taken = h.iam.grant_principal(EMAIL, &key('a'), None).await.unwrap_err();
+    assert_eq!(taken.uri, error::PRINCIPAL_EXISTS);
+}

@@ -304,6 +304,7 @@ iam:
   role: user                     # role of every signed-in account
   password_role: password        # optional; password sign-ins only get a key
                                  # with an emailed code (account.login)
+  service_role: backend          # optional; may call principal.grant
   prefix: io.xconn.iam           # optional; the default
   store: {sqlite: iam.db}        # memory (default), {sqlite: path}, or
                                  # {postgres: {url: 'postgres://...', schema: iam}}
