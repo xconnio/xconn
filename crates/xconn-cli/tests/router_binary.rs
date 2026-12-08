@@ -2110,12 +2110,36 @@ iam:
             .unwrap();
         let bob = connect(signer("", "b1"), realm.clone()).await.unwrap();
         assert_eq!(bob.details().auth_role(), "member");
-        let args = vec![id.into(), "bob@example.com".into()];
+        let args = vec![id.clone().into(), "bob@example.com".into()];
         call(alice.clone(), "io.xconn.iam.resource.access.revoke", args)
             .await
             .unwrap();
         bob.wait_disconnect().await;
         assert!(connect(signer("", "b1"), realm.clone()).await.is_err());
+
+        let args = vec![id.clone().into(), "bob@example.com".into(), "admin".into()];
+        call(alice.clone(), "io.xconn.iam.resource.invite.create", args)
+            .await
+            .unwrap();
+        let mail = inbox.recv().await.unwrap();
+        assert_eq!(mail, vec!["bob@example.com".into(), Value::Null, "invite".into()]);
+        let bob = connect(signer("", "b1"), "realm".into()).await.unwrap();
+        let Value::List(received) = call(bob.clone(), "io.xconn.iam.resource.invite.received", vec![])
+            .await
+            .unwrap()
+        else {
+            panic!("expected invites");
+        };
+        let Value::Dict(invite) = &received[0] else {
+            panic!("expected an invite");
+        };
+        assert_eq!(invite["inviter_email"], "alice@example.com".into());
+        let args = vec![invite["id"].clone(), true.into()];
+        call(bob.clone(), "io.xconn.iam.resource.invite.respond", args)
+            .await
+            .unwrap();
+        let bob = connect(signer("", "b1"), realm.clone()).await.unwrap();
+        assert_eq!(bob.details().auth_role(), "admin");
 
         machine.leave().await.unwrap();
         owner.wait_disconnect().await;

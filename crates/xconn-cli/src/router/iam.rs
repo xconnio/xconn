@@ -97,8 +97,19 @@ struct LogSender;
 #[async_trait::async_trait]
 impl Sender for LogSender {
     async fn send(&self, message: Message) -> std::result::Result<(), String> {
-        if let Message::Code { to, code, purpose } = message {
-            tracing::info!(target: LIFECYCLE, "IAM {} code for {to}: {code}", purpose.as_str());
+        match message {
+            Message::Code { to, code, purpose } => {
+                tracing::info!(target: LIFECYCLE, "IAM {} code for {to}: {code}", purpose.as_str());
+            }
+            Message::Invite {
+                to,
+                inviter,
+                resource,
+                role,
+            } => {
+                tracing::info!(target: LIFECYCLE, "IAM invite for {to}: {inviter} offers {} on {resource}", role.as_str());
+            }
+            _ => {}
         }
         Ok(())
     }

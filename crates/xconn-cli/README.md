@@ -315,7 +315,8 @@ realm's `users:` sign in with their own credentials first.
 
 The sender procedure receives `[to, code, purpose]`, where `purpose` is
 `verify`, `login` or `password_reset`; the service that registers it delivers
-the code. `sender: log` writes codes to the router log instead, for
+the code. Resource invites arrive as `[to, null, "invite"]` with keywords
+`inviter`, `resource` and `role`. `sender: log` writes codes to the router log instead, for
 development.
 
 With `resources`, each resource gets its own realm, which opens when the
