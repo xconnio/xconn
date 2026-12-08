@@ -2251,10 +2251,18 @@ iam:
         owner.wait_disconnect().await;
         let closed = connect(signer("", "a1"), realm.clone()).await.unwrap_err();
         assert!(closed.to_string().contains("resource_offline"), "{closed}");
-        assert!(
-            connect(signer("machine-1", "c1"), realm).await.is_ok(),
-            "the machine reopens it"
-        );
+        let machine = connect(signer("machine-1", "c1"), realm.clone()).await;
+        assert!(machine.is_ok(), "the machine reopens it");
+
+        // A deleted resource's realm says so, unlike a sign-in the router can't check.
+        call(alice.clone(), "io.xconn.iam.resource.delete", vec![id.into()])
+            .await
+            .unwrap();
+        machine.unwrap().wait_disconnect().await;
+        let deleted = connect(signer("machine-1", "c1"), realm.clone()).await.unwrap_err();
+        assert!(deleted.to_string().contains("resource_not_found"), "{deleted}");
+        let owner = connect(signer("", "a1"), realm).await.unwrap_err();
+        assert!(owner.to_string().contains("resource_not_found"), "{owner}");
     })
     .await
     .unwrap();

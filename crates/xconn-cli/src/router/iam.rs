@@ -18,7 +18,7 @@ use xconn::{
 };
 use xconn_iam::{
     EventPublisher, Events, Iam, IamService, Message, ProcedureSender, Roles, Sender,
-    error::RESOURCE_OFFLINE,
+    error::{RESOURCE_NOT_FOUND, RESOURCE_OFFLINE},
     model::{Account, Principal, Resource, Role},
     store,
 };
@@ -448,7 +448,9 @@ impl ResourceRealms {
             tracing::warn!("IAM resource lookup failed: {error}");
             denied()
         })?;
-        resource.ok_or_else(denied)
+        // Said before any proof: a deleted resource has no key left to prove itself with. It
+        // tells only someone who knows the realm's random name that no resource has it.
+        resource.ok_or_else(|| Error::with_reason(RESOURCE_NOT_FOUND, "no such resource"))
     }
 }
 

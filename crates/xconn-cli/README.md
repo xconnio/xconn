@@ -327,7 +327,9 @@ development.
 With `resources`, each resource gets its own realm, which opens when the
 resource connects with its key and closes `grace` seconds after it leaves.
 Accounts with access join it with their role there; while it is closed they
-get `io.xconn.error.resource_offline`.
+get `io.xconn.error.resource_offline`. A realm with no resource, such as a
+deleted one's, gives `io.xconn.error.resource_not_found` before any sign-in
+is checked; a failed lookup gives `wamp.error.authentication_failed`.
 
 ```yaml
 iam:
