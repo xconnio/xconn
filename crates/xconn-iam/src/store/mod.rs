@@ -20,7 +20,7 @@ pub use postgres::{DEFAULT_SCHEMA, PgStore};
 pub use sqlite::SqliteStore;
 
 use crate::error::StoreError;
-use crate::model::{Account, OtpPurpose, OtpState, Principal};
+use crate::model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role};
 use async_trait::async_trait;
 use uuid::Uuid;
 
@@ -53,7 +53,28 @@ pub trait PrincipalStore: Send + Sync {
     async fn delete_principal(&self, id: Uuid) -> Result<(), StoreError>;
 }
 
-/// Everything the service stores.
-pub trait Store: AccountStore + PrincipalStore {}
+#[async_trait]
+pub trait ResourceStore: Send + Sync {
+    /// Stores `resource` and its owner's `access` in one step. Conflict if its authid, key or
+    /// realm is taken, or its name among the owner's resources. NotFound if the owner doesn't exist.
+    async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError>;
+    async fn resource_by_id(&self, id: Uuid) -> Result<Option<Resource>, StoreError>;
+    async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError>;
+    /// The resources `account_id` has access to, with its role, oldest first.
+    async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError>;
+    /// Conflict as for insert.
+    async fn update_resource(&self, resource: &Resource) -> Result<(), StoreError>;
+    async fn delete_resource(&self, id: Uuid) -> Result<(), StoreError>;
 
-impl<T: AccountStore + PrincipalStore> Store for T {}
+    async fn access(&self, resource_id: Uuid, account_id: Uuid) -> Result<Option<Access>, StoreError>;
+    /// Oldest first.
+    async fn accesses(&self, resource_id: Uuid) -> Result<Vec<Access>, StoreError>;
+    /// Inserts or replaces. NotFound if the resource or account doesn't exist.
+    async fn put_access(&self, access: &Access) -> Result<(), StoreError>;
+    async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError>;
+}
+
+/// Everything the service stores.
+pub trait Store: AccountStore + PrincipalStore + ResourceStore {}
+
+impl<T: AccountStore + PrincipalStore + ResourceStore> Store for T {}

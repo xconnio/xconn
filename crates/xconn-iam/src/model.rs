@@ -128,3 +128,53 @@ impl OtpState {
         }
     }
 }
+
+/// Something accounts get access to, such as a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resource {
+    pub id: Uuid,
+    pub owner_id: Uuid,
+    /// Unique among the owner's resources.
+    pub name: String,
+    /// The resource's own identity when it connects.
+    pub authid: String,
+    pub public_key: String,
+    pub realm: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    Owner,
+    Admin,
+    Member,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Admin => "admin",
+            Self::Member => "member",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "owner" => Some(Self::Owner),
+            "admin" => Some(Self::Admin),
+            "member" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub resource_id: Uuid,
+    pub account_id: Uuid,
+    pub role: Role,
+    pub created_at: Timestamp,
+}

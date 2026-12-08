@@ -331,8 +331,8 @@ mod flaky {
     use uuid::Uuid;
     use xconn_iam::{
         StoreError,
-        model::{Account, OtpPurpose, OtpState, Principal},
-        store::{AccountStore, MemoryStore, PrincipalStore},
+        model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role},
+        store::{AccountStore, MemoryStore, PrincipalStore, ResourceStore},
     };
 
     /// Fails the next principal insert, as if another request took the key first.
@@ -386,6 +386,40 @@ mod flaky {
         }
         async fn delete_principal(&self, id: Uuid) -> Result<(), StoreError> {
             self.inner.delete_principal(id).await
+        }
+    }
+
+    #[async_trait]
+    impl ResourceStore for Store {
+        async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError> {
+            self.inner.insert_resource(resource, owner).await
+        }
+        async fn resource_by_id(&self, id: Uuid) -> Result<Option<Resource>, StoreError> {
+            self.inner.resource_by_id(id).await
+        }
+        async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError> {
+            self.inner.resource_by_realm(realm).await
+        }
+        async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError> {
+            self.inner.resources_for(account_id).await
+        }
+        async fn update_resource(&self, resource: &Resource) -> Result<(), StoreError> {
+            self.inner.update_resource(resource).await
+        }
+        async fn delete_resource(&self, id: Uuid) -> Result<(), StoreError> {
+            self.inner.delete_resource(id).await
+        }
+        async fn access(&self, resource_id: Uuid, account_id: Uuid) -> Result<Option<Access>, StoreError> {
+            self.inner.access(resource_id, account_id).await
+        }
+        async fn accesses(&self, resource_id: Uuid) -> Result<Vec<Access>, StoreError> {
+            self.inner.accesses(resource_id).await
+        }
+        async fn put_access(&self, access: &Access) -> Result<(), StoreError> {
+            self.inner.put_access(access).await
+        }
+        async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError> {
+            self.inner.delete_access(resource_id, account_id).await
         }
     }
 }

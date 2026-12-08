@@ -1,6 +1,6 @@
-use super::{AccountStore, PrincipalStore};
+use super::{AccountStore, PrincipalStore, ResourceStore};
 use crate::error::StoreError;
-use crate::model::{Account, OtpPurpose, OtpState, Principal};
+use crate::model::{Access, Account, OtpPurpose, OtpState, Principal, Resource, Role};
 use async_trait::async_trait;
 use std::{collections::HashMap, sync::Mutex};
 use uuid::Uuid;
@@ -17,6 +17,8 @@ struct State {
     otp: HashMap<(Uuid, OtpPurpose), OtpState>,
     principals: HashMap<Uuid, Principal>,
     keys: HashMap<String, Uuid>,
+    resources: HashMap<Uuid, Resource>,
+    access: HashMap<(Uuid, Uuid), Access>,
 }
 
 impl State {
@@ -30,6 +32,23 @@ impl State {
                         && stored.device_id == principal.device_id
                         && other(&stored.id)
                 })
+    }
+}
+
+impl State {
+    fn resource_taken(&self, resource: &Resource) -> bool {
+        self.resources.values().any(|stored| {
+            stored.id != resource.id
+                && (stored.authid == resource.authid
+                    || stored.public_key == resource.public_key
+                    || stored.realm == resource.realm
+                    || stored.owner_id == resource.owner_id && stored.name == resource.name)
+        })
+    }
+
+    fn remove_resource(&mut self, id: Uuid) -> Option<Resource> {
+        self.access.retain(|(resource_id, _), _| *resource_id != id);
+        self.resources.remove(&id)
     }
 }
 
@@ -94,6 +113,16 @@ impl AccountStore for MemoryStore {
             }
             keep
         });
+        let owned: Vec<_> = state
+            .resources
+            .values()
+            .filter(|resource| resource.owner_id == id)
+            .map(|resource| resource.id)
+            .collect();
+        for resource in owned {
+            state.remove_resource(resource);
+        }
+        state.access.retain(|(_, account_id), _| *account_id != id);
         Ok(())
     }
 
@@ -180,5 +209,112 @@ impl PrincipalStore for MemoryStore {
         let principal = state.principals.remove(&id).ok_or(StoreError::NotFound)?;
         state.keys.remove(&principal.public_key);
         Ok(())
+    }
+}
+
+#[async_trait]
+impl ResourceStore for MemoryStore {
+    async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.accounts.contains_key(&resource.owner_id) || !state.accounts.contains_key(&owner.account_id) {
+            return Err(StoreError::NotFound);
+        }
+        if state.resource_taken(resource) || state.resources.contains_key(&resource.id) {
+            return Err(StoreError::Conflict);
+        }
+        state.resources.insert(resource.id, resource.clone());
+        state.access.insert((resource.id, owner.account_id), owner.clone());
+        Ok(())
+    }
+
+    async fn resource_by_id(&self, id: Uuid) -> Result<Option<Resource>, StoreError> {
+        Ok(self.state.lock().unwrap().resources.get(&id).cloned())
+    }
+
+    async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .resources
+            .values()
+            .find(|resource| resource.realm == realm)
+            .cloned())
+    }
+
+    async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError> {
+        let state = self.state.lock().unwrap();
+        let mut resources: Vec<_> = state
+            .access
+            .values()
+            .filter(|access| access.account_id == account_id)
+            .filter_map(|access| {
+                let resource = state.resources.get(&access.resource_id)?;
+                Some((resource.clone(), access.role))
+            })
+            .collect();
+        resources.sort_by_key(|(resource, _)| (resource.created_at, resource.id));
+        Ok(resources)
+    }
+
+    async fn update_resource(&self, resource: &Resource) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        let stored = state.resources.get(&resource.id).ok_or(StoreError::NotFound)?;
+        if stored.version != resource.version || state.resource_taken(resource) {
+            return Err(StoreError::Conflict);
+        }
+        state.resources.insert(
+            resource.id,
+            Resource {
+                version: resource.version + 1,
+                ..resource.clone()
+            },
+        );
+        Ok(())
+    }
+
+    async fn delete_resource(&self, id: Uuid) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        state.remove_resource(id).map(|_| ()).ok_or(StoreError::NotFound)
+    }
+
+    async fn access(&self, resource_id: Uuid, account_id: Uuid) -> Result<Option<Access>, StoreError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .access
+            .get(&(resource_id, account_id))
+            .cloned())
+    }
+
+    async fn accesses(&self, resource_id: Uuid) -> Result<Vec<Access>, StoreError> {
+        let state = self.state.lock().unwrap();
+        let mut accesses: Vec<_> = state
+            .access
+            .values()
+            .filter(|access| access.resource_id == resource_id)
+            .cloned()
+            .collect();
+        accesses.sort_by_key(|access| (access.created_at, access.account_id));
+        Ok(accesses)
+    }
+
+    async fn put_access(&self, access: &Access) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        if !state.resources.contains_key(&access.resource_id) || !state.accounts.contains_key(&access.account_id) {
+            return Err(StoreError::NotFound);
+        }
+        state
+            .access
+            .insert((access.resource_id, access.account_id), access.clone());
+        Ok(())
+    }
+
+    async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .access
+            .remove(&(resource_id, account_id))
+            .map(|_| ())
+            .ok_or(StoreError::NotFound)
     }
 }
