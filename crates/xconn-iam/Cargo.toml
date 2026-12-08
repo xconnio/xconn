@@ -45,3 +45,7 @@ required-features = ["memory"]
 [[test]]
 name = "stores"
 required-features = ["memory"]
+
+[[test]]
+name = "resources"
+required-features = ["memory"]

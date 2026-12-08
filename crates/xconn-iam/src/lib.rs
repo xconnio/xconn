@@ -9,6 +9,7 @@ mod iam;
 pub mod model;
 mod otp;
 mod password;
+mod resources;
 mod sender;
 mod service;
 pub mod store;
@@ -19,7 +20,7 @@ pub use iam::{Clock, Config, Iam, IssuedKeys, PrincipalRef};
 pub use otp::OtpPolicy;
 pub use password::PasswordPolicy;
 pub use sender::{Message, ProcedureSender, Sender};
-pub use service::{DEFAULT_PREFIX, IamService, account_value, principal_value};
+pub use service::{DEFAULT_PREFIX, IamService, access_value, account_value, principal_value, resource_value};
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], IamError> {
     let mut bytes = [0u8; N];

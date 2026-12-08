@@ -35,6 +35,14 @@ account whose email is the caller's authid.
 | `principal.list` | | caller's principals |
 | `principal.rotate` | `old_public_key`, `new_public_key` | principal |
 | `principal.delete` | `public_key` or `device_id` | |
+| `resource.create` | `name`, `authid`, `public_key` | resource |
+| `resource.list` | | caller's resources, with `role` |
+| `resource.update` | `id`, `name`?, `public_key`? | resource (owner) |
+| `resource.delete` | `id` | (owner) |
+| `resource.access.get` | `resource_id` | caller's access |
+| `resource.access.list` | `resource_id` | access, with `email` (owner, admin) |
+| `resource.access.set` | `resource_id`, `email`, `role` | access (owner) |
+| `resource.access.revoke` | `resource_id`, `email` | (owner, or the account itself) |
 
 - An account is `{id, email, name, verified}`. Emails ignore case.
 - A principal is `{id, public_key, device_id, name, created_at, issued_at,
@@ -53,6 +61,12 @@ account whose email is the caller's authid.
   device ID and name.
 - Public keys are unique; device IDs are unique within an account. An expired
   key is removed when its public key is issued again.
+- A resource is something accounts get access to, such as a machine:
+  `{id, name, authid, public_key, realm, owner_id, created_at}`. The resource
+  itself connects with `authid` and `public_key`; `realm` is a new UUID.
+- Access is a role on a resource: `owner` (its creator), `admin` or `member`.
+  Admins see who has access; only the owner changes it. A resource the caller
+  has no access to is reported as not found.
 
 ## Events
 
