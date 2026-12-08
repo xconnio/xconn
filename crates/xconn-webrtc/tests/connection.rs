@@ -269,3 +269,60 @@ async fn wamp_signaling_provider_and_client() {
     .await
     .unwrap();
 }
+
+fn ice_ufrag(description: &xconn_webrtc::webrtc::peer_connection::RTCSessionDescription) -> String {
+    description
+        .sdp
+        .lines()
+        .find_map(|line| line.strip_prefix("a=ice-ufrag:"))
+        .unwrap()
+        .to_owned()
+}
+
+async fn selected_path(connection: &Connection) -> Option<(u16, u16)> {
+    let ice = connection.peer.sctp().await?.transport().ice_transport();
+    let pair = ice.get_selected_candidate_pair().await.ok()??;
+    Some((pair.local().port, pair.remote().port))
+}
+
+#[tokio::test]
+async fn ice_restart_keeps_channels_open() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (a, b, local, remote) = pair().await;
+        // Trickle candidates both ways from now on, as signaling does.
+        for (from, to) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+            tokio::spawn(async move {
+                while let Some(candidate) = from.next_candidate().await {
+                    let _ = to.add_candidate(candidate).await;
+                }
+            });
+        }
+        let before = ice_ufrag(&a.peer.local_description().await.unwrap());
+        let old_path = selected_path(&a).await.unwrap();
+
+        let offer = a.restart_offer().await.unwrap();
+        assert_ne!(ice_ufrag(&offer.description), before, "a restart uses new credentials");
+        let answer = b.answer_trickle(offer).await.unwrap();
+        a.set_remote(answer).await.unwrap();
+
+        local.write_message(b"after restart").await.unwrap();
+        assert_eq!(remote.read_message().await.unwrap(), b"after restart");
+        remote.write_message(b"and back").await.unwrap();
+        assert_eq!(local.read_message().await.unwrap(), b"and back");
+        a.wait_connected(Duration::from_secs(10)).await.unwrap();
+        // Both sides rebound their sockets, so the nominated pair is a new one.
+        loop {
+            let path = selected_path(&a).await.unwrap();
+            if path.0 != old_path.0 && path.1 != old_path.1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        local.write_message(b"over the new path").await.unwrap();
+        assert_eq!(remote.read_message().await.unwrap(), b"over the new path");
+        a.close().await.unwrap();
+        b.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}

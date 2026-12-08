@@ -8,7 +8,7 @@ use webrtc::{
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
         RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
-        RTCSessionDescription,
+        RTCSessionDescription, SettingEngineBuilder,
     },
 };
 
@@ -494,6 +494,12 @@ impl Connection {
         let peer: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_configuration(RTCConfigurationBuilder::default().with_ice_servers(ice_servers).build())
+                // An ICE restart rebinds the sockets, so it gathers on the interfaces present now.
+                .with_setting_engine(
+                    SettingEngineBuilder::new()
+                        .with_discard_local_candidates_during_ice_restart(true)
+                        .build(),
+                )
                 .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
                 .with_runtime(Arc::new(crate::runtime::WebRtcRuntime))
                 .with_data_channel_send_buffer_limit(512 * 1024)
@@ -640,6 +646,53 @@ impl Connection {
                 .await
                 .ok_or_else(|| Error("missing local SDP".into()))?,
         })
+    }
+
+    /// Restart ICE after a network change; signal the offer like `offer_trickle` and apply
+    /// the answer with `set_remote`. Remote candidates wait for that answer.
+    pub async fn restart_offer(&self) -> std::result::Result<Description, Error> {
+        self.remote.lock().await.ready = false;
+        let result = async {
+            self.peer.restart_ice().await?;
+            let offer = self.peer.create_offer(None).await?;
+            self.local_trickle(offer).await
+        }
+        .await;
+        if result.is_err() {
+            self.abort_restart().await;
+        }
+        result
+    }
+
+    /// Accept remote candidates again after a restart that got no answer.
+    pub async fn abort_restart(&self) {
+        let mut remote = self.remote.lock().await;
+        if !remote.ready {
+            remote.ready = true;
+            for candidate in std::mem::take(&mut remote.pending) {
+                let _ = self.peer.add_ice_candidate(candidate).await;
+            }
+        }
+    }
+
+    /// Act as if ICE lost its path, as a network change does.
+    #[cfg(test)]
+    pub(crate) fn simulate_disconnect(&self) {
+        self.connected.send_replace(false);
+    }
+
+    /// Resolves once ICE has been disconnected for `delay` without recovering.
+    pub async fn stalled(&self, delay: Duration) {
+        let mut connected = self.connected.subscribe();
+        loop {
+            let _ = connected.wait_for(|value| !*value).await;
+            if tokio::time::timeout(delay, connected.wait_for(|value| *value))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
     }
 
     pub async fn offer(&self) -> std::result::Result<Description, Error> {

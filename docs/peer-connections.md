@@ -120,6 +120,12 @@ order between calls made without awaiting each other.
   Negotiation never blocks ordinary routed calls. While WebRTC reports its path
   disconnected, about five seconds after traffic stops, new calls use the hub; the
   direct session is kept and used again if ICE recovers, or replaced once it fails.
+- After a network change (for example Ethernet to Wi-Fi), a client whose direct
+  path stays disconnected for two seconds restarts ICE through the hub. Once the
+  answer arrives, ICE has the configured connection timeout to recover before
+  another restart. Both peers rebind their sockets to the interfaces present
+  now, and the same direct session and channels continue. A restart needs the hub
+  session; without it the direct session fails as before.
 - Failed attempts retry with exponential backoff, initially one second, capped at
   30 seconds. `RetryInterval` changes the initial delay. `ConnectTimeout` bounds
   discovery plus connection establishment (20 seconds by default). An established
@@ -143,7 +149,13 @@ There is one advertised edge per realm. The edge registers these procedures:
 ```text
 io.xconn.peer.resolve                 -> ["webrtc", advertising-session-id]
 io.xconn.peer.offer                   -> existing offer/answer protocol
+io.xconn.peer.offer.restart           -> ICE restart of an existing connection
 ```
+
+The offer response carries a `restartToken`; `offer.restart` takes the request ID,
+that token and a new offer, and returns the answer. Registering it is optional: an
+edge that cannot register it still accepts connections, which then do not survive
+network changes.
 
 Candidates use the existing connection-ID-correlated signaling protocol:
 
@@ -157,7 +169,8 @@ closure or signaling-session loss. Registration ownership supplies presence, so
 this slice does not need a directory service or changes to WAMP HELLO.
 
 Applications must restrict registration of these procedures to their edge and
-configure permissions for discovery, offers, and candidate publication/subscription.
+configure permissions for discovery, offers, ICE restarts, and candidate
+publication/subscription.
 Discovery never bypasses WAMP authorization, and the direct WAMP handshake applies
 the edge's independent authentication and realm permissions. The realm identifies
 the edge, not an individual backend behind it.
