@@ -48,7 +48,7 @@ impl Management {
         });
         router.add_realm(REALM, config)?;
         let session = match router
-            .connect_internal(REALM, "management", INTERNAL_ROLE, Box::new(JSONSerializerSpec))
+            .connect_own(REALM, "management", INTERNAL_ROLE, Box::new(JSONSerializerSpec))
             .await
         {
             Ok(session) => session,

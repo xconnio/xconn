@@ -425,6 +425,88 @@ async fn session_meta_api_queries_events_and_kill() {
 }
 
 #[tokio::test]
+async fn session_meta_api_leaves_out_the_routers_own_sessions() {
+    bounded(async {
+        let router = Router::new();
+        router
+            .add_realm(
+                "realm",
+                RealmConfig {
+                    meta_api: true,
+                    roles: ["service", "anonymous"]
+                        .map(|role| (role.into(), vec![xconn::router::Permission::all()]))
+                        .into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let admin = router
+            .connect("realm", Box::new(JSONSerializerSpec), auth())
+            .await
+            .unwrap();
+        let (tx, mut joins) = tokio::sync::mpsc::unbounded_channel();
+        admin
+            .subscribe("wamp.session.on_join", move |event| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(event.args);
+                }
+            })
+            .send()
+            .await
+            .unwrap();
+        let service = router
+            .connect_own("realm", "service", "service", Box::new(JSONSerializerSpec))
+            .await
+            .unwrap();
+        let registered = service
+            .register("service.ping", |_| async { RpcResult::default() })
+            .send()
+            .await
+            .unwrap();
+        assert!(registered.error.is_none(), "{:?}", registered.error);
+        let client = router
+            .connect("realm", Box::new(JSONSerializerSpec), auth())
+            .await
+            .unwrap();
+        let joined = format!("{:?}", joins.recv().await.unwrap());
+        assert!(!joined.contains("service"), "{joined}");
+        // An application's in-process session is a client like any other.
+        let app = router
+            .connect_internal("realm", "app", "service", Box::new(JSONSerializerSpec))
+            .await
+            .unwrap();
+        let joined = format!("{:?}", joins.recv().await.unwrap());
+        assert!(joined.contains("app"), "{joined}");
+
+        let count = admin.call("wamp.session.count").send().await.unwrap();
+        assert_eq!(count.args.unwrap(), vec![Value::Int(3)]);
+        let get = admin
+            .call("wamp.session.get")
+            .arg(service.details().id())
+            .send()
+            .await
+            .unwrap();
+        assert!(get.error.is_some());
+        let kill = admin
+            .call("wamp.session.kill")
+            .arg(service.details().id())
+            .send()
+            .await
+            .unwrap();
+        assert!(kill.error.is_some());
+        admin.call("wamp.session.kill_all").send().await.unwrap();
+        client.wait_disconnect().await;
+        app.wait_disconnect().await;
+        let ping = admin.call("service.ping").send().await.unwrap();
+        assert!(ping.error.is_none(), "{:?}", ping.error);
+        admin.leave().await.unwrap();
+        router.close();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn shared_subscription_handles_and_cancelled_futures() {
     bounded(async {
         let router = Router::new();

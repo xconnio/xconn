@@ -13,7 +13,7 @@ use wampproto::{
 };
 use xconn::{
     Invocation, JSONSerializerSpec, Result as RpcResult, Value,
-    router::{AsyncAuthenticator, Permission as Rule, RealmConfig, RealmResolver, Router},
+    router::{AsyncAuthenticator, Permission as Rule, ROUTER_AUTH_METHOD, RealmConfig, RealmResolver, Router},
     session::Session,
 };
 use xconn_iam::{
@@ -40,7 +40,7 @@ impl IamRouter {
             IamStore::Postgres { url, schema } => Arc::new(store::PgStore::connect(url, schema.as_deref()).await?),
         };
         let session = router
-            .connect_internal(&config.realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+            .connect_own(&config.realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
             .await?;
         let sender: Arc<dyn Sender> = match config.sender {
             IamSender::Log => {
@@ -318,7 +318,7 @@ impl ResourceRealms {
             self.router.set_leave_hook(realm, hook)?;
             let session = self
                 .router
-                .connect_internal(realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+                .connect_own(realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
                 .await?;
             self.serve_access_keys(&session, realm).await?;
             self.serve_forwarded(&session, realm).await?;
@@ -622,7 +622,7 @@ impl RouterEvents {
     fn account_sessions(&self, realms: &[String], email: &str, key: Option<&str>) {
         self.end_sessions(realms, |session| {
             session.authid == email
-                && session.auth_method != "internal"
+                && !matches!(session.auth_method.as_str(), "internal" | ROUTER_AUTH_METHOD)
                 && key.is_none_or(|key| session.auth_extra.get("pubkey") == Some(&Value::Str(key.into())))
         });
     }

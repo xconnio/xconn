@@ -351,8 +351,8 @@ impl Dealer {
                     }
                 }
 
-                // Only the router's own sessions may say whom they call for.
-                if self.sessions[&session].auth_method == "internal"
+                // Only the router's own and in-process sessions may say whom they call for.
+                if matches!(self.sessions[&session].auth_method.as_str(), "internal" | "router")
                     && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
                 {
                     details.insert("forward_for".into(), forward_for.clone());
