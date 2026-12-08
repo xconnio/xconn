@@ -69,7 +69,7 @@ impl IamRouter {
             account: config.role.clone(),
             password: config.password_role.clone(),
         };
-        let service = IamService::start(session, iam.clone(), Some(&prefix), Some(roles)).await?;
+        let service = IamService::start(session.clone(), iam.clone(), Some(&prefix), Some(roles)).await?;
         let sign_in = Arc::new(SignIn {
             iam: iam.clone(),
             attempts: Mutex::default(),
@@ -86,6 +86,7 @@ impl IamRouter {
         if let Some(resources) = config.resources {
             router.set_realm_resolver(ResourceRealms::new(
                 router.clone(),
+                session,
                 sign_in,
                 &resources,
                 prefix,
@@ -222,7 +223,12 @@ struct ResourceSessions(Arc<Mutex<HashMap<String, Session>>>);
 struct ResourceRealms {
     me: Weak<Self>,
     router: Router,
+    /// The IAM realm's session.
+    control: Session,
     sign_in: Arc<SignIn>,
+    ticket: Option<String>,
+    /// Failed tickets per realm.
+    ticket_failures: Mutex<PasswordAttempts>,
     roles: HashMap<String, Vec<Rule>>,
     grace: Duration,
     prefix: String,
@@ -236,6 +242,7 @@ struct ResourceRealms {
 impl ResourceRealms {
     fn new(
         router: Router,
+        control: Session,
         sign_in: Arc<SignIn>,
         config: &IamResources,
         prefix: String,
@@ -250,7 +257,10 @@ impl ResourceRealms {
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             router,
+            control,
             sign_in,
+            ticket: config.ticket.clone(),
+            ticket_failures: Mutex::default(),
             roles,
             grace: Duration::from_secs(config.grace),
             prefix,
@@ -356,6 +366,57 @@ impl ResourceRealms {
         }
     }
 
+    /// Asks the ticket procedure, with `[authid, ticket, realm]`, for `{authid, authrole}`.
+    async fn check_ticket(&self, request: &AuthRequest) -> std::result::Result<AuthResponse, Error> {
+        let (Some(uri), Some(ticket)) = (&self.ticket, &request.ticket) else {
+            return Err(denied());
+        };
+        // An account's email as a guest's authid would make it look like that account.
+        if request.authid.contains('@') || self.ticket_failures.lock().unwrap().exhausted(&request.realm) {
+            return Err(denied());
+        }
+        let checked = self.ask_ticket(uri, ticket, request).await;
+        if checked.is_err() {
+            self.ticket_failures.lock().unwrap().admit(&request.realm);
+        }
+        checked
+    }
+
+    async fn ask_ticket(
+        &self,
+        uri: &str,
+        ticket: &str,
+        request: &AuthRequest,
+    ) -> std::result::Result<AuthResponse, Error> {
+        let args = vec![
+            request.authid.clone().into(),
+            ticket.into(),
+            request.realm.clone().into(),
+        ];
+        let call = self.control.call(uri).args(args).send();
+        let reply = match tokio::time::timeout(Duration::from_secs(10), call).await {
+            Ok(Ok(reply)) if reply.error.is_none() => reply,
+            Ok(Ok(_)) => return Err(denied()),
+            _ => {
+                tracing::warn!("IAM ticket procedure {uri} failed");
+                return Err(denied());
+            }
+        };
+        let Some([Value::Dict(response)]) = reply.args.as_deref() else {
+            return Err(denied());
+        };
+        let (Some(Value::Str(authid)), Some(Value::Str(role))) = (response.get("authid"), response.get("authrole"))
+        else {
+            return Err(denied());
+        };
+        // A ticket can't make its holder the resource, or an account's role on it.
+        let guest = !matches!(role.as_str(), RESOURCE_ROLE | IAM_ROLE | "owner" | "admin" | "member");
+        if *authid != request.authid || !guest || !self.roles.contains_key(role) {
+            return Err(denied());
+        }
+        Ok(AuthResponse::new(authid, role))
+    }
+
     async fn resource(&self, realm: &str) -> std::result::Result<Resource, Error> {
         let resource = self.sign_in.iam.resource_for_realm(realm).await.map_err(|error| {
             tracing::warn!("IAM resource lookup failed: {error}");
@@ -397,11 +458,17 @@ impl AsyncAuthenticator for ResourceRealms {
         if self.passwords {
             methods.push("wampcra".into());
         }
+        if self.ticket.is_some() {
+            methods.push("ticket".into());
+        }
         methods
     }
 
     async fn authenticate(&self, request: &AuthRequest) -> std::result::Result<AuthResponse, Error> {
         let resource = self.resource(&request.realm).await?;
+        if request.method == "ticket" {
+            return self.check_ticket(request).await;
+        }
         let own_key = request.public_key.as_deref();
         if request.method == "cryptosign" && own_key.is_some_and(|key| key.eq_ignore_ascii_case(&resource.public_key)) {
             if !request.authid.is_empty() && request.authid != resource.authid {

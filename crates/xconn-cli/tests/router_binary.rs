@@ -2009,7 +2009,9 @@ iam:
 #[tokio::test]
 async fn resource_realms_open_while_their_machine_is_connected() {
     use std::collections::HashMap;
-    use wampproto::authenticators::{authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator};
+    use wampproto::authenticators::{
+        authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator, ticket::TicketAuthenticator,
+    };
 
     tokio::time::timeout(Duration::from_secs(40), async {
         let files = Files::new();
@@ -2028,6 +2030,7 @@ realms:
         - {uri: io.xconn.iam.account.create, match: exact, allow: [call]}
         - {uri: io.xconn.iam.account.verify, match: exact, allow: [call]}
         - {uri: test.email.send, match: exact, allow: [register]}
+        - {uri: test.ticket.check, match: exact, allow: [register]}
       user:
         - {uri: io.xconn.iam., allow: [call]}
 iam:
@@ -2036,6 +2039,7 @@ iam:
   sender: {procedure: test.email.send}
   resources:
     grace: 1
+    ticket: test.ticket.check
     roles:
       owner: [{uri: app., allow: [call]}]
       admin: [{uri: app., allow: [call]}]
@@ -2043,6 +2047,7 @@ iam:
       resource:
         - {uri: app., allow: [register]}
         - {uri: io.xconn.iam.resource.access.keys, match: exact, allow: [call]}
+      guest: [{uri: app.echo, match: exact, allow: [call]}]
 ",
         )
         .unwrap();
@@ -2083,6 +2088,24 @@ iam:
             .send()
             .await
             .unwrap();
+        mailer
+            .register("test.ticket.check", |invocation| async move {
+                let [Value::Str(authid), Value::Str(ticket), _realm] = invocation.args.as_slice() else {
+                    return RpcResult::error("test.error.args");
+                };
+                let role = match ticket.as_str() {
+                    "guest" | "owner" => ticket.clone(),
+                    _ => return RpcResult::error("test.error.ticket"),
+                };
+                RpcResult::arg(Value::Dict(HashMap::from([
+                    ("authid".into(), Value::Str(authid.clone())),
+                    ("authrole".into(), Value::Str(role)),
+                ])))
+            })
+            .send()
+            .await
+            .unwrap();
+        let ticket = |ticket: &str| Box::new(TicketAuthenticator::new("link-1", ticket, HashMap::new()));
         for (email, byte) in [("alice@example.com", "a1"), ("bob@example.com", "b1")] {
             call(
                 mailer.clone(),
@@ -2113,6 +2136,8 @@ iam:
         let typo = connect(signer("", "a1"), "not-a-resource".into()).await.unwrap_err();
         assert!(typo.to_string().contains("no_such_realm"), "{typo}");
 
+        let early = connect(ticket("guest"), realm.clone()).await.unwrap_err();
+        assert!(early.to_string().contains("resource_offline"), "{early}");
         let machine = connect(signer("machine-1", "c1"), realm.clone()).await.unwrap();
         assert_eq!(machine.details().auth_role(), "resource");
         machine
@@ -2124,6 +2149,20 @@ iam:
             .await
             .unwrap();
         assert!(format!("{keys:?}").contains("alice@example.com"), "{keys:?}");
+
+        let guest = connect(ticket("guest"), realm.clone()).await.unwrap();
+        assert_eq!(guest.details().auth_role(), "guest");
+        assert_eq!(call(guest, "app.echo", vec!["hi".into()]).await, Ok("hi".into()));
+        assert!(connect(ticket("wrong"), realm.clone()).await.is_err());
+        let posing = Box::new(TicketAuthenticator::new("alice@example.com", "guest", HashMap::new()));
+        assert!(
+            connect(posing, realm.clone()).await.is_err(),
+            "a guest can't pose as an account"
+        );
+        assert!(
+            connect(ticket("owner"), realm.clone()).await.is_err(),
+            "a ticket gives no account role"
+        );
 
         let owner = connect(signer("", "a1"), realm.clone()).await.unwrap();
         assert_eq!(owner.details().auth_role(), "owner");

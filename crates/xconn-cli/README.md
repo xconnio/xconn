@@ -339,7 +339,14 @@ iam:
       resource:                  # the resource itself
         - {uri: app., allow: [register, publish]}
         - {uri: io.xconn.iam.resource.access., allow: [call, subscribe]}
+      guest: [{uri: app.view, allow: [call]}]   # any other role, for tickets
+    ticket: com.example.ticket.check   # optional
 ```
+
+With `ticket`, a client may also join with a ticket. The router calls the
+procedure in the IAM realm with `[authid, ticket, realm]`; it returns
+`{authid, authrole}` or an error. The role must be one of the extra roles,
+not `owner`, `admin`, `member` or `resource`.
 
 In its realm, the resource can call `<prefix>.resource.access.keys` for each
 account with access, as `{authid, authrole, authorized_keys,
