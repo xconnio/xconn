@@ -61,9 +61,9 @@ pub enum PrincipalRef<'a> {
 }
 
 pub struct Iam {
-    store: Arc<dyn Store>,
+    pub(crate) store: Arc<dyn Store>,
     sender: Arc<dyn Sender>,
-    events: Arc<dyn Events>,
+    pub(crate) events: Arc<dyn Events>,
     config: Config,
 }
 
@@ -161,10 +161,18 @@ impl Iam {
     pub async fn delete_account(&self, email: &str) -> Result<Account, IamError> {
         let account = self.account(email).await?;
         let principals = self.store.principals(account.id).await?;
+        let resources = self.store.resources_for(account.id).await?;
         match self.store.delete_account(account.id).await {
             Ok(()) => {}
             Err(StoreError::NotFound) => return Err(IamError::new(USER_NOT_FOUND, "User not found")),
             Err(error) => return Err(error.into()),
+        }
+        for (resource, _) in &resources {
+            if resource.owner_id == account.id {
+                self.events.resource_deleted(resource).await;
+            } else {
+                self.events.access_changed(resource, &account, None).await;
+            }
         }
         self.events.account_deleted(&account, &principals).await;
         Ok(account)
@@ -407,7 +415,7 @@ impl Iam {
         Ok(account.filter(Account::is_verified).map(|account| (account, principal)))
     }
 
-    async fn verified_account(&self, email: &str) -> Result<Account, IamError> {
+    pub(crate) async fn verified_account(&self, email: &str) -> Result<Account, IamError> {
         let account = self.account(email).await?;
         if !account.is_verified() {
             return Err(IamError::new(
@@ -607,7 +615,7 @@ impl Iam {
         Err(contended())
     }
 
-    fn now(&self) -> Timestamp {
+    pub(crate) fn now(&self) -> Timestamp {
         (self.config.clock)()
     }
 }
@@ -640,11 +648,11 @@ pub(crate) fn normalize_email(email: &str) -> Result<String, IamError> {
     Ok(email)
 }
 
-fn normalize_name(name: &str) -> Result<String, IamError> {
+pub(crate) fn normalize_name(name: &str) -> Result<String, IamError> {
     normalize_label("name", name)
 }
 
-fn normalize_public_key(public_key: &str) -> Result<String, IamError> {
+pub(crate) fn normalize_public_key(public_key: &str) -> Result<String, IamError> {
     let public_key = public_key.trim().to_ascii_lowercase();
     if public_key.len() != 64 || !public_key.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(IamError::invalid("public_key must be 64 hex characters"));
@@ -652,7 +660,7 @@ fn normalize_public_key(public_key: &str) -> Result<String, IamError> {
     Ok(public_key)
 }
 
-fn normalize_label(field: &str, value: &str) -> Result<String, IamError> {
+pub(crate) fn normalize_label(field: &str, value: &str) -> Result<String, IamError> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > 200 {
         return Err(IamError::invalid(format!("{field} must be 1 to 200 characters")));

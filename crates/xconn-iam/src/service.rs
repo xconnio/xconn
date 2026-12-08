@@ -1,6 +1,6 @@
 use crate::error::{IamError, USER_NOT_AUTHORIZED};
 use crate::iam::{Iam, PrincipalRef, normalize_email};
-use crate::model::{Account, Principal};
+use crate::model::{Access, Account, Principal, Resource, Role};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex as AsyncMutex;
 use xconn::{Error, Invocation, Result as RpcResult, Value, WampError, session::Session};
@@ -24,10 +24,18 @@ enum Procedure {
     ListPrincipals,
     RotatePrincipal,
     DeletePrincipal,
+    CreateResource,
+    ListResources,
+    UpdateResource,
+    DeleteResource,
+    GetAccess,
+    ListAccess,
+    SetAccess,
+    RevokeAccess,
 }
 
 impl Procedure {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 22] = [
         Self::Create,
         Self::Get,
         Self::Update,
@@ -42,6 +50,14 @@ impl Procedure {
         Self::ListPrincipals,
         Self::RotatePrincipal,
         Self::DeletePrincipal,
+        Self::CreateResource,
+        Self::ListResources,
+        Self::UpdateResource,
+        Self::DeleteResource,
+        Self::GetAccess,
+        Self::ListAccess,
+        Self::SetAccess,
+        Self::RevokeAccess,
     ];
 
     fn suffix(self) -> &'static str {
@@ -60,6 +76,14 @@ impl Procedure {
             Self::ListPrincipals => "principal.list",
             Self::RotatePrincipal => "principal.rotate",
             Self::DeletePrincipal => "principal.delete",
+            Self::CreateResource => "resource.create",
+            Self::ListResources => "resource.list",
+            Self::UpdateResource => "resource.update",
+            Self::DeleteResource => "resource.delete",
+            Self::GetAccess => "resource.access.get",
+            Self::ListAccess => "resource.access.list",
+            Self::SetAccess => "resource.access.set",
+            Self::RevokeAccess => "resource.access.revoke",
         }
     }
 
@@ -74,7 +98,13 @@ impl Procedure {
             Self::AddPrincipal => &["code", "public_key", "device_id", "name"],
             Self::RotatePrincipal => &["old_public_key", "new_public_key"],
             Self::DeletePrincipal => &["public_key", "device_id"],
-            Self::Get | Self::Delete | Self::ListPrincipals => &[],
+            Self::CreateResource => &["name", "authid", "public_key"],
+            Self::UpdateResource => &["id", "name", "public_key"],
+            Self::DeleteResource => &["id"],
+            Self::GetAccess | Self::ListAccess => &["resource_id"],
+            Self::SetAccess => &["resource_id", "email", "role"],
+            Self::RevokeAccess => &["resource_id", "email"],
+            Self::Get | Self::Delete | Self::ListPrincipals | Self::ListResources => &[],
         }
     }
 }
@@ -273,6 +303,79 @@ async fn handle(
             iam.remove_principal(&caller(invocation, role)?, which).await?;
             return Ok(None);
         }
+        Procedure::CreateResource => {
+            let resource = iam
+                .create_resource(
+                    &caller(invocation, role)?,
+                    &params.string("name")?,
+                    &params.string("authid")?,
+                    &params.string("public_key")?,
+                )
+                .await?;
+            resource_value(&resource, Some(Role::Owner))
+        }
+        Procedure::ListResources => {
+            let resources = iam.resources(&caller(invocation, role)?).await?;
+            let values = resources
+                .iter()
+                .map(|(resource, role)| resource_value(resource, Some(*role)));
+            Value::List(values.collect())
+        }
+        Procedure::UpdateResource => {
+            let name = params.optional_string("name")?;
+            let public_key = params.optional_string("public_key")?;
+            let resource = iam
+                .update_resource(
+                    &caller(invocation, role)?,
+                    params.uuid("id")?,
+                    name.as_deref(),
+                    public_key.as_deref(),
+                )
+                .await?;
+            resource_value(&resource, Some(Role::Owner))
+        }
+        Procedure::DeleteResource => {
+            iam.delete_resource(&caller(invocation, role)?, params.uuid("id")?)
+                .await?;
+            return Ok(None);
+        }
+        Procedure::GetAccess => {
+            let access = iam
+                .my_access(&caller(invocation, role)?, params.uuid("resource_id")?)
+                .await?;
+            access_value(&access, None)
+        }
+        Procedure::ListAccess => {
+            let accesses = iam
+                .accesses(&caller(invocation, role)?, params.uuid("resource_id")?)
+                .await?;
+            let values = accesses
+                .iter()
+                .map(|(access, account)| access_value(access, Some(account)));
+            Value::List(values.collect())
+        }
+        Procedure::SetAccess => {
+            let name = params.string("role")?;
+            let access_role = Role::parse(&name).ok_or_else(|| IamError::invalid("role must be admin or member"))?;
+            let access = iam
+                .set_access(
+                    &caller(invocation, role)?,
+                    params.uuid("resource_id")?,
+                    &params.string("email")?,
+                    access_role,
+                )
+                .await?;
+            access_value(&access, None)
+        }
+        Procedure::RevokeAccess => {
+            iam.revoke_access(
+                &caller(invocation, role)?,
+                params.uuid("resource_id")?,
+                &params.string("email")?,
+            )
+            .await?;
+            return Ok(None);
+        }
     };
     Ok(Some(value))
 }
@@ -299,6 +402,36 @@ pub fn account_value(account: &Account) -> Value {
         ("name".into(), Value::Str(account.name.clone())),
         ("verified".into(), Value::Bool(account.is_verified())),
     ]))
+}
+
+pub fn resource_value(resource: &Resource, role: Option<Role>) -> Value {
+    let mut fields = HashMap::from([
+        ("id".into(), Value::Str(resource.id.to_string())),
+        ("name".into(), Value::Str(resource.name.clone())),
+        ("authid".into(), Value::Str(resource.authid.clone())),
+        ("public_key".into(), Value::Str(resource.public_key.clone())),
+        ("realm".into(), Value::Str(resource.realm.clone())),
+        ("owner_id".into(), Value::Str(resource.owner_id.to_string())),
+        ("created_at".into(), Value::Int(resource.created_at)),
+    ]);
+    if let Some(role) = role {
+        fields.insert("role".into(), Value::Str(role.as_str().into()));
+    }
+    Value::Dict(fields)
+}
+
+pub fn access_value(access: &Access, account: Option<&Account>) -> Value {
+    let mut fields = HashMap::from([
+        ("resource_id".into(), Value::Str(access.resource_id.to_string())),
+        ("account_id".into(), Value::Str(access.account_id.to_string())),
+        ("role".into(), Value::Str(access.role.as_str().into())),
+        ("created_at".into(), Value::Int(access.created_at)),
+    ]);
+    if let Some(account) = account {
+        fields.insert("email".into(), Value::Str(account.email.clone()));
+        fields.insert("name".into(), Value::Str(account.name.clone()));
+    }
+    Value::Dict(fields)
 }
 
 pub fn principal_value(principal: &Principal) -> Value {
@@ -375,6 +508,10 @@ impl Params<'_> {
     fn string(&self, name: &str) -> Result<String, IamError> {
         self.optional_string(name)?
             .ok_or_else(|| IamError::invalid(format!("{name} is required")))
+    }
+
+    fn uuid(&self, name: &str) -> Result<uuid::Uuid, IamError> {
+        uuid::Uuid::parse_str(&self.string(name)?).map_err(|_| IamError::invalid(format!("{name} must be a UUID")))
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::model::{Account, Principal};
+use crate::model::{Account, Principal, Resource, Role};
 use crate::service::{DEFAULT_PREFIX, account_value, principal_value};
 use async_trait::async_trait;
 use xconn::{Value, session::Session};
@@ -11,6 +11,11 @@ pub trait Events: Send + Sync {
     async fn principal_removed(&self, _account: &Account, _principal: &Principal) {}
     /// `principals` are the keys the account had.
     async fn account_deleted(&self, _account: &Account, _principals: &[Principal]) {}
+    async fn resource_updated(&self, _old: &Resource, _new: &Resource) {}
+    /// Also for each resource an account owned when it is deleted.
+    async fn resource_deleted(&self, _resource: &Resource) {}
+    /// `role` is None when the access was revoked.
+    async fn access_changed(&self, _resource: &Resource, _account: &Account, _role: Option<Role>) {}
 }
 
 pub(crate) struct NoEvents;
