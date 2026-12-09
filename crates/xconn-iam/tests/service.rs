@@ -267,6 +267,7 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             account: "user".into(),
             password: Some("password".into()),
             service: Some("trusted".into()),
+            key_roles: vec!["share".into()],
         };
         let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some(roles))
             .await
@@ -282,6 +283,18 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
         assert_eq!(
             get(connect("password").await.unwrap()).await,
             Err(error::USER_NOT_AUTHORIZED.into())
+        );
+        let get_for = |session: Session| async move {
+            call(&session, "io.xconn.iam.account.get", vec![EMAIL.into()], HashMap::new()).await
+        };
+        assert!(
+            get_for(connect("trusted").await.unwrap()).await.is_ok(),
+            "a service names the account"
+        );
+        assert_eq!(
+            get_for(connect("user").await.unwrap()).await,
+            Err(error::USER_NOT_AUTHORIZED.into()),
+            "an account can't name another"
         );
         let password = connect("password").await.unwrap();
         let login = call(

@@ -60,6 +60,7 @@ pub trait ResourceStore: Send + Sync {
     async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError>;
     async fn resource_by_id(&self, id: Uuid) -> Result<Option<Resource>, StoreError>;
     async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError>;
+    async fn resource_by_authid(&self, authid: &str) -> Result<Option<Resource>, StoreError>;
     /// The resources `account_id` has access to, with its role, oldest first.
     async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError>;
     /// Conflict as for insert.

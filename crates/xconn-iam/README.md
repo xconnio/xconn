@@ -33,19 +33,21 @@ account whose email is the caller's authid.
 | `account.password.reset` | `email`, `password`, `code` | |
 | `account.login` | `email` (the caller) | |
 | `account.login.verify` | `email` (the caller), `code`, `public_key` | principal |
-| `account.get` | | caller's account |
+| `account.get` | `email`? | caller's account |
 | `account.update` | `name`?, `password`? | caller's account |
 | `account.delete` | | |
 | `principal.add` | `code`, `public_key`, `device_id`?, `name`? | principal |
-| `principal.list` | | caller's principals |
+| `principal.list` | `email`? | caller's principals |
 | `principal.rotate` | `old_public_key`, `new_public_key` | principal |
 | `principal.delete` | `public_key` or `device_id` | |
-| `principal.grant` | `email`, `public_key`, `name`? | principal (service role only) |
+| `principal.grant` | `email`, `public_key`, `name`?, `role`? | principal (service) |
+| `principal.lookup` | `public_key` | principal, with `account` (service) |
 | `resource.create` | `name`, `authid`, `public_key` | resource |
-| `resource.list` | | caller's resources, with `role` |
+| `resource.list` | `email`? | caller's resources, with `role` |
 | `resource.update` | `id`, `name`?, `public_key`? | resource (owner) |
 | `resource.delete` | `id` | (owner) |
-| `resource.access.get` | `resource_id` | caller's access |
+| `resource.lookup` | `id` or `authid` | resource (service) |
+| `resource.access.get` | `resource_id`, `email`? | caller's access |
 | `resource.access.list` | `resource_id` | access, with `email` (owner, admin) |
 | `resource.access.set` | `resource_id`, `email`, `role` | access (owner) |
 | `resource.access.revoke` | `resource_id`, `email` | (owner, or the account itself) |
@@ -55,10 +57,17 @@ account whose email is the caller's authid.
 | `resource.invite.cancel` | `id` | (inviter) |
 | `resource.invite.respond` | `id`, `accept` | access, if accepted |
 
+- (service): only the `Roles::service` role may call it. With `email`, a
+  service reads that account instead of its own; other callers can't.
 - An account is `{id, email, name, verified}`. Emails ignore case.
-- A principal is `{id, public_key, device_id, name, created_at, issued_at,
-  expires_at}`, times in Unix milliseconds. A device is a principal with a
-  `device_id`.
+- A principal is `{id, public_key, device_id, name, role, created_at,
+  issued_at, expires_at}`, times in Unix milliseconds. A device is a principal
+  with a `device_id`.
+- A key granted with a `role` (one of `Roles::key_roles`) signs in with that
+  role instead of the account's, for a site that needs only part of the
+  account. It may rotate and remove itself; the realm's permissions for the
+  role say what else it may call. It isn't admitted to resource realms, and
+  stops signing in if its role leaves `key_roles`.
 - Keys from `verify` and `login.verify` expire after `IssuedKeys::ttl` (30
   days). Rotation renews them up to `IssuedKeys::max_lifetime` (90 days) from
   first issue; after that, or once expired, the device signs in with a code.
@@ -95,6 +104,10 @@ account whose email is the caller's authid.
 | `<root>.principal.on_add` | email, principal |
 | `<root>.principal.on_remove` | email, principal |
 | `<root>.account.on_delete` | account, principals |
+| `<root>.resource.on_delete` | `{id, authid}` |
+
+A service that keeps its own records about accounts or resources removes them
+on these events.
 
 ## Storage
 

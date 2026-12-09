@@ -108,6 +108,7 @@ fn principal(account_id: Uuid, key: char, device_id: Option<&str>, created_at: i
         created_at,
         issued_at: created_at,
         expires_at: Some(created_at + 1_000),
+        role: None,
     }
 }
 
@@ -274,6 +275,7 @@ async fn principals_follow_the_store_rules() {
         let laptop = principal(alice.id, 'a', Some("laptop"), 2_000);
         let phone = Principal {
             expires_at: Some(xconn_iam::model::MAX_TIME),
+            role: Some("share".into()),
             ..principal(alice.id, 'b', None, 1_000)
         };
         store.insert_principal(&laptop).await.unwrap();
@@ -465,6 +467,12 @@ async fn resources_follow_the_store_rules() {
             Some(laptop.clone()),
             "{name}"
         );
+        assert_eq!(
+            store.resource_by_authid(&laptop.authid).await.unwrap(),
+            Some(laptop.clone()),
+            "{name}"
+        );
+        assert_eq!(store.resource_by_authid("nobody").await.unwrap(), None, "{name}");
         assert_eq!(
             store.resources_for(alice.id).await.unwrap(),
             vec![(desk.clone(), Role::Owner), (laptop.clone(), Role::Owner)],

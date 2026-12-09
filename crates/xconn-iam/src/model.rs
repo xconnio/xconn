@@ -89,6 +89,9 @@ pub struct Principal {
     pub issued_at: Timestamp,
     /// None: never expires.
     pub expires_at: Option<Timestamp>,
+    /// The role a key granted for one purpose signs in with instead of the account's. Such a key
+    /// acts only within that role's permissions and is never admitted to resource realms.
+    pub role: Option<String>,
 }
 
 impl Principal {

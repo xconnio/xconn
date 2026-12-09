@@ -400,6 +400,10 @@ mod flaky {
         async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError> {
             self.inner.resource_by_realm(realm).await
         }
+
+        async fn resource_by_authid(&self, authid: &str) -> Result<Option<Resource>, StoreError> {
+            self.inner.resource_by_authid(authid).await
+        }
         async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError> {
             self.inner.resources_for(account_id).await
         }
@@ -535,7 +539,7 @@ async fn a_granted_key_is_a_login_key_issued_without_a_code() {
     let events = Arc::new(Recorded::default());
     h.with_events(events.clone());
     h.iam.create_account(EMAIL, "Alice", None).await.unwrap();
-    let unverified = h.iam.grant_principal(EMAIL, &key('b'), None).await.unwrap_err();
+    let unverified = h.iam.grant_principal(EMAIL, &key('b'), None, None).await.unwrap_err();
     assert_eq!(unverified.uri, error::USER_NOT_VERIFIED);
     h.iam
         .verify_account(EMAIL, &h.outbox.code(EMAIL), Some(&key('a')))
@@ -545,13 +549,13 @@ async fn a_granted_key_is_a_login_key_issued_without_a_code() {
 
     let granted = h
         .iam
-        .grant_principal(EMAIL, &key('b'), Some("laptop CLI"))
+        .grant_principal(EMAIL, &key('b'), Some("laptop CLI"), None)
         .await
         .unwrap();
     assert_eq!(granted.expires_at, Some(granted.created_at + 30 * DAY_MS));
     assert_eq!(granted.name.as_deref(), Some("laptop CLI"));
     assert_eq!(h.outbox.len(), sent, "no code is sent");
     assert_eq!(events.0.lock().unwrap().last().unwrap(), "added alice@example.com b");
-    let taken = h.iam.grant_principal(EMAIL, &key('a'), None).await.unwrap_err();
+    let taken = h.iam.grant_principal(EMAIL, &key('a'), None, None).await.unwrap_err();
     assert_eq!(taken.uri, error::PRINCIPAL_EXISTS);
 }

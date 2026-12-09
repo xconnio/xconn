@@ -236,16 +236,19 @@ impl Iam {
     }
 
     /// Issues a login key without a code, for a trusted service that confirmed the account
-    /// itself, such as by a browser approval.
+    /// itself, such as by a browser approval. With `role`, the key signs in with that role
+    /// instead of the account's (see [`Principal::role`]).
     pub async fn grant_principal(
         &self,
         email: &str,
         public_key: &str,
         name: Option<&str>,
+        role: Option<&str>,
     ) -> Result<Principal, IamError> {
         let account = self.verified_account(email).await?;
         let mut principal = self.issued(&account, normalize_public_key(public_key)?);
         principal.name = name.map(|name| normalize_label("name", name)).transpose()?;
+        principal.role = role.map(|role| normalize_label("role", role)).transpose()?;
         self.ensure_key_free(&account, &principal.public_key).await?;
         let principal = self.store_principal(principal).await?;
         self.events.principal_added(&account, &principal).await;
@@ -273,6 +276,7 @@ impl Iam {
             created_at: now,
             issued_at: now,
             expires_at: None,
+            role: None,
         };
         let spent = self.check_code(&account, code, OtpPurpose::Login).await?;
         let principal = self
@@ -432,6 +436,22 @@ impl Iam {
         Ok(account.filter(Account::is_verified).map(|account| (account, principal)))
     }
 
+    /// The principal holding `public_key` and its account, expired or not: for a trusted service.
+    pub async fn lookup_principal(&self, public_key: &str) -> Result<(Account, Principal), IamError> {
+        let public_key = normalize_public_key(public_key)?;
+        let principal = self
+            .store
+            .principal_by_key(&public_key)
+            .await?
+            .ok_or_else(principal_not_found)?;
+        let account = self
+            .store
+            .account_by_id(principal.account_id)
+            .await?
+            .ok_or_else(principal_not_found)?;
+        Ok((account, principal))
+    }
+
     pub(crate) async fn verified_account(&self, email: &str) -> Result<Account, IamError> {
         let account = self.account(email).await?;
         if !account.is_verified() {
@@ -514,6 +534,7 @@ impl Iam {
             created_at: now,
             issued_at: now,
             expires_at: self.config.issued_keys.as_ref().map(|keys| after(now, keys.ttl)),
+            role: None,
         }
     }
 
