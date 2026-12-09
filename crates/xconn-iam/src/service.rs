@@ -1,6 +1,7 @@
 use crate::error::{IamError, USER_NOT_AUTHORIZED};
-use crate::iam::{Iam, PrincipalRef, normalize_email};
+use crate::iam::{Iam, PrincipalRef, normalize_email, normalize_public_key};
 use crate::model::{Access, Account, Invite, Principal, Resource, Role};
+use crate::resources::ResourceRef;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex as AsyncMutex;
 use xconn::{Error, Invocation, Result as RpcResult, Value, WampError, session::Session};
@@ -25,10 +26,12 @@ enum Procedure {
     RotatePrincipal,
     DeletePrincipal,
     GrantPrincipal,
+    LookupPrincipal,
     CreateResource,
     ListResources,
     UpdateResource,
     DeleteResource,
+    LookupResource,
     GetAccess,
     ListAccess,
     SetAccess,
@@ -41,7 +44,7 @@ enum Procedure {
 }
 
 impl Procedure {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 30] = [
         Self::Create,
         Self::Get,
         Self::Update,
@@ -57,10 +60,12 @@ impl Procedure {
         Self::RotatePrincipal,
         Self::DeletePrincipal,
         Self::GrantPrincipal,
+        Self::LookupPrincipal,
         Self::CreateResource,
         Self::ListResources,
         Self::UpdateResource,
         Self::DeleteResource,
+        Self::LookupResource,
         Self::GetAccess,
         Self::ListAccess,
         Self::SetAccess,
@@ -89,10 +94,12 @@ impl Procedure {
             Self::RotatePrincipal => "principal.rotate",
             Self::DeletePrincipal => "principal.delete",
             Self::GrantPrincipal => "principal.grant",
+            Self::LookupPrincipal => "principal.lookup",
             Self::CreateResource => "resource.create",
             Self::ListResources => "resource.list",
             Self::UpdateResource => "resource.update",
             Self::DeleteResource => "resource.delete",
+            Self::LookupResource => "resource.lookup",
             Self::GetAccess => "resource.access.get",
             Self::ListAccess => "resource.access.list",
             Self::SetAccess => "resource.access.set",
@@ -116,22 +123,22 @@ impl Procedure {
             Self::AddPrincipal => &["code", "public_key", "device_id", "name"],
             Self::RotatePrincipal => &["old_public_key", "new_public_key"],
             Self::DeletePrincipal => &["public_key", "device_id"],
-            Self::GrantPrincipal => &["email", "public_key", "name"],
+            Self::GrantPrincipal => &["email", "public_key", "name", "role"],
             Self::CreateResource => &["name", "authid", "public_key"],
             Self::UpdateResource => &["id", "name", "public_key"],
             Self::DeleteResource => &["id"],
-            Self::GetAccess | Self::ListAccess => &["resource_id"],
+            Self::LookupPrincipal => &["public_key"],
+            Self::LookupResource => &["id", "authid"],
+            // `email`: the account a trusted service reads for.
+            Self::Get | Self::ListPrincipals | Self::ListResources => &["email"],
+            Self::GetAccess => &["resource_id", "email"],
+            Self::ListAccess => &["resource_id"],
             Self::SetAccess => &["resource_id", "email", "role"],
             Self::RevokeAccess => &["resource_id", "email"],
             Self::CreateInvite => &["resource_id", "email", "role", "expires_in_hours"],
             Self::CancelInvite => &["id"],
             Self::RespondInvite => &["id", "accept"],
-            Self::Get
-            | Self::Delete
-            | Self::ListPrincipals
-            | Self::ListResources
-            | Self::ReceivedInvites
-            | Self::SentInvites => &[],
+            Self::Delete | Self::ReceivedInvites | Self::SentInvites => &[],
         }
     }
 }
@@ -143,8 +150,12 @@ pub struct Roles {
     pub account: String,
     /// Password sign-ins, which may only exchange a login code for a key; `account` if None.
     pub password: Option<String>,
-    /// Trusted services, which may grant keys (`principal.grant`). None disables it.
+    /// Trusted services, which may grant keys (`principal.grant`), look keys and resources up,
+    /// and read any account by naming it (`email`). None disables it.
     pub service: Option<String>,
+    /// The roles a service may grant a key (`principal.grant` with `role`). A key with one
+    /// may only remove itself here; the realm's permissions for the role say what else it may call.
+    pub key_roles: Vec<String>,
 }
 
 /// Serves an [`Iam`] as WAMP procedures. The hosting realm must disclose callers;
@@ -248,7 +259,7 @@ async fn handle(
                 .await?;
             account_value(&account)
         }
-        Procedure::Get => account_value(&iam.account(&caller(invocation, roles)?).await?),
+        Procedure::Get => account_value(&iam.account(&subject(invocation, roles, &params)?).await?),
         Procedure::Update => {
             let name = params.optional_string("name")?;
             let password = params.optional_string("password")?;
@@ -316,15 +327,22 @@ async fn handle(
             principal_value(&principal)
         }
         Procedure::ListPrincipals => {
-            let principals = iam.principals(&caller(invocation, roles)?).await?;
+            let principals = iam.principals(&subject(invocation, roles, &params)?).await?;
             Value::List(principals.iter().map(principal_value).collect())
         }
         Procedure::RotatePrincipal => {
+            let old_key = params.string("old_public_key")?;
+            let email = match caller(invocation, roles) {
+                Ok(email) => email,
+                Err(error) => own_role_key(iam, invocation, roles, Some(&old_key))
+                    .await
+                    .ok_or(error)?,
+            };
             let principal = iam
                 .rotate_principal(
-                    &caller(invocation, roles)?,
+                    &email,
                     caller_pubkey(invocation),
-                    &params.string("old_public_key")?,
+                    &old_key,
                     &params.string("new_public_key")?,
                 )
                 .await?;
@@ -338,19 +356,45 @@ async fn handle(
                 (None, Some(device_id)) => PrincipalRef::DeviceId(device_id),
                 _ => return Err(IamError::invalid("give either public_key or device_id")),
             };
-            iam.remove_principal(&caller(invocation, roles)?, which).await?;
+            let email = match caller(invocation, roles) {
+                Ok(email) => email,
+                Err(error) => own_role_key(iam, invocation, roles, public_key.as_deref())
+                    .await
+                    .ok_or(error)?,
+            };
+            iam.remove_principal(&email, which).await?;
             return Ok(None);
         }
         Procedure::GrantPrincipal => {
-            let service = roles.and_then(|roles| roles.service.as_deref());
-            if !service.is_some_and(|service| has_role(invocation, service)) {
-                return Err(IamError::new(USER_NOT_AUTHORIZED, "Only a trusted service grants keys"));
-            }
+            trusted(invocation, roles)?;
             let name = params.optional_string("name")?;
+            let role = params.optional_string("role")?;
+            if let Some(role) = &role
+                && !roles.is_some_and(|roles| roles.key_roles.contains(role))
+            {
+                return Err(IamError::new(
+                    USER_NOT_AUTHORIZED,
+                    format!("Keys can't be granted the role '{role}'"),
+                ));
+            }
             let principal = iam
-                .grant_principal(&params.string("email")?, &params.string("public_key")?, name.as_deref())
+                .grant_principal(
+                    &params.string("email")?,
+                    &params.string("public_key")?,
+                    name.as_deref(),
+                    role.as_deref(),
+                )
                 .await?;
             principal_value(&principal)
+        }
+        Procedure::LookupPrincipal => {
+            trusted(invocation, roles)?;
+            let (account, principal) = iam.lookup_principal(&params.string("public_key")?).await?;
+            let Value::Dict(mut fields) = principal_value(&principal) else {
+                unreachable!("a principal is a dict")
+            };
+            fields.insert("account".into(), account_value(&account));
+            Value::Dict(fields)
         }
         Procedure::CreateResource => {
             let resource = iam
@@ -364,7 +408,7 @@ async fn handle(
             resource_value(&resource, Some(Role::Owner))
         }
         Procedure::ListResources => {
-            let resources = iam.resources(&caller(invocation, roles)?).await?;
+            let resources = iam.resources(&subject(invocation, roles, &params)?).await?;
             let values = resources
                 .iter()
                 .map(|(resource, role)| resource_value(resource, Some(*role)));
@@ -388,9 +432,21 @@ async fn handle(
                 .await?;
             return Ok(None);
         }
+        Procedure::LookupResource => {
+            trusted(invocation, roles)?;
+            let authid = params.optional_string("authid")?;
+            let which = match (params.optional_string("id")?, &authid) {
+                (Some(id), None) => {
+                    ResourceRef::Id(uuid::Uuid::parse_str(&id).map_err(|_| IamError::invalid("id must be a UUID"))?)
+                }
+                (None, Some(authid)) => ResourceRef::Authid(authid),
+                _ => return Err(IamError::invalid("give either id or authid")),
+            };
+            resource_value(&iam.lookup_resource(which).await?, None)
+        }
         Procedure::GetAccess => {
             let access = iam
-                .my_access(&caller(invocation, roles)?, params.uuid("resource_id")?)
+                .my_access(&subject(invocation, roles, &params)?, params.uuid("resource_id")?)
                 .await?;
             access_value(&access, None)
         }
@@ -547,6 +603,7 @@ pub fn principal_value(principal: &Principal) -> Value {
         ("name".into(), optional(&principal.name)),
         ("created_at".into(), Value::Int(principal.created_at)),
         ("issued_at".into(), Value::Int(principal.issued_at)),
+        ("role".into(), optional(&principal.role)),
         (
             "expires_at".into(),
             principal.expires_at.map_or(Value::Null, Value::Int),
@@ -572,6 +629,46 @@ fn caller_pubkey(invocation: &Invocation) -> Option<&str> {
     match invocation.details.get("caller_pubkey") {
         Some(Value::Str(key)) => Some(key),
         _ => None,
+    }
+}
+
+/// The caller's account when it signed in with `public_key`, a key with one of `key_roles`.
+async fn own_role_key(
+    iam: &Iam,
+    invocation: &Invocation,
+    roles: Option<&Roles>,
+    public_key: Option<&str>,
+) -> Option<String> {
+    let public_key = normalize_public_key(public_key?).ok()?;
+    if normalize_public_key(caller_pubkey(invocation)?).ok()? != public_key {
+        return None;
+    }
+    let (account, principal) = iam.lookup_principal(&public_key).await.ok()?;
+    let role = principal.role?;
+    let granted = roles?.key_roles.contains(&role) && has_role(invocation, &role);
+    (granted && authid(invocation).ok()? == account.email).then_some(account.email)
+}
+
+/// Only a trusted service may call it.
+fn trusted(invocation: &Invocation, roles: Option<&Roles>) -> Result<(), IamError> {
+    let service = roles.and_then(|roles| roles.service.as_deref());
+    if !service.is_some_and(|service| has_role(invocation, service)) {
+        return Err(IamError::new(
+            USER_NOT_AUTHORIZED,
+            "Only a trusted service may call this",
+        ));
+    }
+    Ok(())
+}
+
+/// The account a read is for: the caller's, or the one a trusted service names.
+fn subject(invocation: &Invocation, roles: Option<&Roles>, params: &Params) -> Result<String, IamError> {
+    match params.optional_string("email")? {
+        Some(email) => {
+            trusted(invocation, roles)?;
+            Ok(email)
+        }
+        None => caller(invocation, roles),
     }
 }
 

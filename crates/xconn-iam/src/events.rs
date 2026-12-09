@@ -1,6 +1,7 @@
 use crate::model::{Account, Principal, Resource, Role};
 use crate::service::{DEFAULT_PREFIX, account_value, principal_value};
 use async_trait::async_trait;
+use std::collections::HashMap;
 use xconn::{Value, session::Session};
 
 /// Called after a change is stored. Implementations shouldn't fail the change, so
@@ -29,6 +30,7 @@ impl Events for NoEvents {}
 /// | `<root>.principal.on_add` | email, principal |
 /// | `<root>.principal.on_remove` | email, principal |
 /// | `<root>.account.on_delete` | account, principals |
+/// | `<root>.resource.on_delete` | `{id, authid}` |
 pub struct EventPublisher {
     session: Session,
     prefix: String,
@@ -67,5 +69,13 @@ impl Events for EventPublisher {
         let principals = Value::List(principals.iter().map(principal_value).collect());
         self.publish("account.on_delete", vec![account_value(account), principals])
             .await;
+    }
+
+    async fn resource_deleted(&self, resource: &Resource) {
+        let resource = Value::Dict(HashMap::from([
+            ("id".into(), Value::Str(resource.id.to_string())),
+            ("authid".into(), Value::Str(resource.authid.clone())),
+        ]));
+        self.publish("resource.on_delete", vec![resource]).await;
     }
 }

@@ -20,6 +20,7 @@ pub use events::{EventPublisher, Events};
 pub use iam::{Clock, Config, Iam, IssuedKeys, PrincipalRef};
 pub use otp::OtpPolicy;
 pub use password::PasswordPolicy;
+pub use resources::ResourceRef;
 pub use sender::{Message, ProcedureSender, Sender};
 pub use service::{
     DEFAULT_PREFIX, IamService, Roles, access_value, account_value, invite_value, principal_value, resource_value,

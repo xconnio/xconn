@@ -158,8 +158,12 @@ pub struct IamConfig {
     pub role: String,
     /// A role for password sign-ins, to only let them get a key with an emailed login code.
     pub password_role: Option<String>,
-    /// The role of trusted services, which may grant accounts keys (`principal.grant`).
+    /// The role of trusted services, which may grant keys and look up any account's keys,
+    /// resources and access.
     pub service_role: Option<String>,
+    /// Roles a trusted service may grant a key, which then signs in with that role.
+    #[serde(default)]
+    pub key_roles: Vec<String>,
     #[serde(default)]
     pub store: IamStore,
     pub sender: IamSender,
@@ -547,6 +551,7 @@ impl Config {
             for role in std::iter::once(&iam.role)
                 .chain(&iam.password_role)
                 .chain(&iam.service_role)
+                .chain(&iam.key_roles)
             {
                 if !realm.roles.iter().any(|candidate| &candidate.name == role) {
                     return Err(format!("iam role {role} is not a role of realm {}", iam.realm).into());
@@ -566,6 +571,15 @@ impl Config {
                     .any(|item| item.realm == iam.realm && &item.role == service);
                 if service == &iam.role || iam.password_role.as_ref() == Some(service) || anonymous {
                     return Err("iam service_role must be a role of trusted services only".into());
+                }
+            }
+            if !iam.key_roles.is_empty() && iam.service_role.is_none() {
+                return Err("iam key_roles needs a service_role to grant them".into());
+            }
+            for role in &iam.key_roles {
+                let other = [Some(&iam.role), iam.password_role.as_ref(), iam.service_role.as_ref()];
+                if other.contains(&Some(role)) {
+                    return Err(format!("iam key role {role} must differ from the account and service roles").into());
                 }
             }
             if self
@@ -1474,6 +1488,21 @@ iam: {{{iam}}}
                 "disclose_caller: true, anonymous_role: user, roles: {user: [], other: []}",
                 "realm: realm1, role: other, service_role: user, sender: log",
                 "trusted services only",
+            ),
+            (
+                "disclose_caller: true, roles: {user: [], backend: [], share: []}",
+                "realm: realm1, role: user, key_roles: [share], sender: log",
+                "needs a service_role",
+            ),
+            (
+                "disclose_caller: true, roles: {user: [], backend: [], share: []}",
+                "realm: realm1, role: user, service_role: backend, key_roles: [absent], sender: log",
+                "is not a role",
+            ),
+            (
+                "disclose_caller: true, roles: {user: [], backend: [], share: []}",
+                "realm: realm1, role: user, service_role: backend, key_roles: [user], sender: log",
+                "must differ",
             ),
             (disclose, "realm: other, role: user, sender: log", "is not configured"),
             (

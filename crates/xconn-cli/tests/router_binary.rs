@@ -2007,6 +2007,224 @@ iam:
 }
 
 #[tokio::test]
+async fn iam_services_look_up_grant_role_keys_and_hear_deletions() {
+    use std::collections::HashMap;
+    use wampproto::authenticators::{
+        authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator, ticket::TicketAuthenticator,
+    };
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let files = Files::new();
+        let path = files.0.join("config.yaml");
+        std::fs::write(
+            &path,
+            "version: '1'
+listen:
+  websocket: {address: '127.0.0.1:0', serializers: [json]}
+realms:
+  realm:
+    disclose_caller: true
+    anonymous_role: anonymous
+    roles:
+      anonymous:
+        - {uri: io.xconn.iam.account.create, match: exact, allow: [call]}
+        - {uri: io.xconn.iam.account.verify, match: exact, allow: [call]}
+        - {uri: test.email.send, match: exact, allow: [register]}
+      user:
+        - {uri: io.xconn.iam., allow: [call]}
+      backend:
+        - {uri: io.xconn.iam., allow: [call, subscribe]}
+      share:
+        - {uri: io.xconn.iam., allow: [call]}
+    users:
+      - {authid: backend, role: backend, ticket: backend-secret}
+iam:
+  realm: realm
+  role: user
+  service_role: backend
+  key_roles: [share]
+  sender: {procedure: test.email.send}
+  resources:
+    roles: {owner: [], admin: [], member: [], resource: []}
+",
+        )
+        .unwrap();
+        let (_child, address) = start(&path).await;
+        let url = format!("ws://{address}");
+        let connect = |authenticator: Box<dyn ClientAuthenticator>, realm: String| {
+            let url = url.clone();
+            async move {
+                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                    .connect(&url, &realm)
+                    .await
+            }
+        };
+        let signer =
+            |byte: &str| Box::new(CryptoSignAuthenticator::try_new("", &byte.repeat(32), HashMap::new()).unwrap());
+        let public_key = |byte: &str| match signer(byte).auth_extra()["pubkey"].clone() {
+            Value::Str(key) => key,
+            _ => panic!("expected a public key"),
+        };
+        async fn call(
+            session: &xconn::session::Session,
+            uri: &str,
+            args: Vec<Value>,
+        ) -> std::result::Result<Value, String> {
+            let reply = session.call(uri).args(args).send().await.unwrap();
+            match reply.error {
+                Some(error) => Err(error.uri),
+                None => Ok(reply.args.unwrap_or_default().into_iter().next().unwrap_or(Value::Null)),
+            }
+        }
+        let field = |value: &Value, name: &str| match value {
+            Value::Dict(fields) => fields[name].clone(),
+            _ => panic!("expected a dict"),
+        };
+
+        let mailer = connect(Box::<AnonymousAuthenticator>::default(), "realm".into())
+            .await
+            .unwrap();
+        let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        mailer
+            .register("test.email.send", move |invocation| {
+                let _ = codes.send(invocation.args.clone());
+                async { RpcResult::default() }
+            })
+            .send()
+            .await
+            .unwrap();
+        let email = "alice@example.com";
+        call(
+            &mailer,
+            "io.xconn.iam.account.create",
+            vec![email.into(), "Alice".into()],
+        )
+        .await
+        .unwrap();
+        let Value::Str(code) = inbox.recv().await.unwrap()[1].clone() else {
+            panic!("expected a code");
+        };
+        call(
+            &mailer,
+            "io.xconn.iam.account.verify",
+            vec![email.into(), code.into(), public_key("41").into()],
+        )
+        .await
+        .unwrap();
+        let alice = connect(signer("41"), "realm".into()).await.unwrap();
+        let machine = call(
+            &alice,
+            "io.xconn.iam.resource.create",
+            vec!["laptop".into(), "machine-1".into(), public_key("51").into()],
+        )
+        .await
+        .unwrap();
+        let realm = match field(&machine, "realm") {
+            Value::Str(realm) => realm,
+            _ => panic!("expected a realm"),
+        };
+
+        let backend = connect(
+            Box::new(TicketAuthenticator::new("backend", "backend-secret", HashMap::new())),
+            "realm".into(),
+        )
+        .await
+        .unwrap();
+        let found = call(
+            &backend,
+            "io.xconn.iam.resource.lookup",
+            vec![Value::Null, "machine-1".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(field(&found, "realm"), Value::Str(realm.clone()));
+        assert_eq!(
+            call(
+                &alice,
+                "io.xconn.iam.resource.lookup",
+                vec![Value::Null, "machine-1".into()]
+            )
+            .await,
+            Err("io.xconn.error.user_not_authorized".into())
+        );
+        let key = call(&backend, "io.xconn.iam.principal.lookup", vec![public_key("41").into()])
+            .await
+            .unwrap();
+        assert_eq!(field(&field(&key, "account"), "email"), Value::Str(email.into()));
+        let resources = call(&backend, "io.xconn.iam.resource.list", vec![email.into()])
+            .await
+            .unwrap();
+        assert!(matches!(resources, Value::List(list) if list.len() == 1));
+
+        let grant = |role: &'static str, byte: &'static str| {
+            call(
+                &backend,
+                "io.xconn.iam.principal.grant",
+                vec![email.into(), public_key(byte).into(), Value::Null, role.into()],
+            )
+        };
+        assert_eq!(
+            grant("user", "61").await,
+            Err("io.xconn.error.user_not_authorized".into())
+        );
+        let granted = grant("share", "62").await.unwrap();
+        assert_eq!(field(&granted, "role"), Value::Str("share".into()));
+        grant("share", "63").await.unwrap();
+
+        let share = connect(signer("62"), "realm".into()).await.unwrap();
+        assert_eq!(share.details().authid(), email);
+        assert_eq!(share.details().auth_role(), "share");
+        assert_eq!(
+            call(&share, "io.xconn.iam.account.get", vec![]).await,
+            Err("io.xconn.error.user_not_authorized".into()),
+            "the account's own procedures need the account role"
+        );
+        assert_eq!(
+            call(&share, "io.xconn.iam.principal.delete", vec![public_key("63").into()]).await,
+            Err("io.xconn.error.user_not_authorized".into()),
+            "only its own key"
+        );
+        let refused = connect(signer("62"), realm.clone()).await.unwrap_err().to_string();
+        assert!(
+            !refused.contains("resource_offline"),
+            "denied before the realm: {refused}"
+        );
+        let offline = connect(signer("41"), realm.clone()).await.unwrap_err().to_string();
+        assert!(offline.contains("resource_offline"), "{offline}");
+        // Replacing or removing a key ends its sessions, this one included, so the reply may not arrive.
+        let rotate = vec![public_key("62").into(), public_key("64").into()];
+        let _ = share.call("io.xconn.iam.principal.rotate").args(rotate).send().await;
+        assert!(connect(signer("62"), "realm".into()).await.is_err());
+        let rotated = connect(signer("64"), "realm".into()).await.unwrap();
+        assert_eq!(rotated.details().auth_role(), "share", "rotation keeps the role");
+        let own_key = public_key("64").to_uppercase();
+        let _ = rotated
+            .call("io.xconn.iam.principal.delete")
+            .args(vec![own_key.into()])
+            .send()
+            .await;
+        assert!(connect(signer("64"), "realm".into()).await.is_err());
+
+        let (deleted, mut deletions) = tokio::sync::mpsc::unbounded_channel();
+        backend
+            .subscribe("io.xconn.iam.resource.on_delete", move |event| {
+                let _ = deleted.send(event.args);
+                async {}
+            })
+            .send()
+            .await
+            .unwrap();
+        call(&alice, "io.xconn.iam.resource.delete", vec![field(&machine, "id")])
+            .await
+            .unwrap();
+        let event = deletions.recv().await.unwrap();
+        assert_eq!(field(&event[0], "authid"), Value::Str("machine-1".into()));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn resource_realms_open_while_their_machine_is_connected() {
     use std::collections::HashMap;
     use wampproto::authenticators::{

@@ -156,6 +156,15 @@ impl Iam {
         Ok(self.store.resource_by_realm(realm).await?)
     }
 
+    /// A resource by its ID or authid, whoever has access: for a trusted service.
+    pub async fn lookup_resource(&self, which: ResourceRef<'_>) -> Result<Resource, IamError> {
+        let resource = match which {
+            ResourceRef::Id(id) => self.store.resource_by_id(id).await?,
+            ResourceRef::Authid(authid) => self.store.resource_by_authid(&normalize_authid(authid)?).await?,
+        };
+        resource.ok_or_else(resource_not_found)
+    }
+
     pub async fn role(&self, resource: &Resource, account: &Account) -> Result<Option<Role>, IamError> {
         Ok(self
             .store
@@ -164,7 +173,7 @@ impl Iam {
             .map(|access| access.role))
     }
 
-    /// Verified accounts only, with their unexpired keys.
+    /// Verified accounts only, with their unexpired keys. Keys with their own role are left out.
     pub async fn access_keys(&self, resource: &Resource) -> Result<Vec<(Account, Role, Vec<Principal>)>, IamError> {
         let now = self.now();
         let mut keys = Vec::new();
@@ -176,7 +185,10 @@ impl Iam {
                 continue;
             }
             let principals = self.store.principals(account.id).await?;
-            let principals = principals.into_iter().filter(|key| !key.is_expired(now)).collect();
+            let principals = principals
+                .into_iter()
+                .filter(|key| key.role.is_none() && !key.is_expired(now))
+                .collect();
             keys.push((account, access.role, principals));
         }
         Ok(keys)
@@ -223,6 +235,13 @@ fn resource_exists() -> IamError {
         RESOURCE_EXISTS,
         "A resource with this name, authid or public key already exists",
     )
+}
+
+/// Which resource [`Iam::lookup_resource`] finds.
+#[derive(Clone, Copy, Debug)]
+pub enum ResourceRef<'a> {
+    Id(Uuid),
+    Authid(&'a str),
 }
 
 pub(crate) fn resource_not_found() -> IamError {

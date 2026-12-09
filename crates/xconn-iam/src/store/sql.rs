@@ -73,6 +73,7 @@ fn principal_from(row: &DbRow) -> Result<Principal, StoreError> {
         created_at: get_ts(row, "created_at")?,
         issued_at: get_ts(row, "issued_at")?,
         expires_at: get_opt_ts(row, "expires_at")?,
+        role: row.try_get("role").map_err(backend)?,
     })
 }
 
@@ -336,8 +337,8 @@ async fn insert_principal<'c>(
     principal: &Principal,
 ) -> Result<(), StoreError> {
     sqlx::query(
-        "INSERT INTO principals (id, account_id, public_key, device_id, name, created_at, issued_at, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO principals (id, account_id, public_key, device_id, name, created_at, issued_at, expires_at, role) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id(principal.id))
     .bind(id(principal.account_id))
@@ -347,6 +348,7 @@ async fn insert_principal<'c>(
     .bind(ts(principal.created_at))
     .bind(ts(principal.issued_at))
     .bind(opt_ts(principal.expires_at))
+    .bind(&principal.role)
     .execute(executor)
     .await
     .map_err(classify)?;
@@ -391,6 +393,17 @@ impl ResourceStore for SqlStore {
     async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError> {
         sqlx::query("SELECT * FROM resources WHERE realm = $1")
             .bind(realm)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(resource_from)
+            .transpose()
+    }
+
+    async fn resource_by_authid(&self, authid: &str) -> Result<Option<Resource>, StoreError> {
+        sqlx::query("SELECT * FROM resources WHERE authid = $1")
+            .bind(authid)
             .fetch_optional(&self.pool)
             .await
             .map_err(backend)?

@@ -243,6 +243,15 @@ impl ResourceStore for MemoryStore {
             .cloned())
     }
 
+    async fn resource_by_authid(&self, authid: &str) -> Result<Option<Resource>, StoreError> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .resources
+            .values()
+            .find(|resource| resource.authid == authid)
+            .cloned())
+    }
+
     async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError> {
         let state = self.state.lock().unwrap();
         let mut resources: Vec<_> = state

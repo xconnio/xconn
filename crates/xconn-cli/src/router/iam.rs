@@ -69,6 +69,7 @@ impl IamRouter {
             account: config.role.clone(),
             password: config.password_role.clone(),
             service: config.service_role.clone(),
+            key_roles: config.key_roles.clone(),
         };
         let service = IamService::start(session.clone(), iam.clone(), Some(&prefix), Some(roles)).await?;
         let sign_in = Arc::new(SignIn {
@@ -82,6 +83,7 @@ impl IamRouter {
                 local,
                 password_role: config.password_role.clone().unwrap_or_else(|| config.role.clone()),
                 role: config.role,
+                key_roles: config.key_roles,
             }),
         )?;
         if let Some(resources) = config.resources {
@@ -132,8 +134,8 @@ struct SignIn {
 }
 
 impl SignIn {
-    /// For a password, also the key its proof is checked with.
-    async fn account(&self, request: &AuthRequest) -> std::result::Result<(Account, Option<CRAKey>), Error> {
+    /// For a password, also the key its proof is checked with; for a key with its own role, that role.
+    async fn account(&self, request: &AuthRequest) -> std::result::Result<(Account, Credential), Error> {
         let failed = |error: xconn_iam::IamError| {
             tracing::warn!("IAM sign-in failed: {error}");
             denied()
@@ -157,11 +159,11 @@ impl SignIn {
                         key_length: password.key_length as usize,
                     }),
                 };
-                Ok((account, Some(key)))
+                Ok((account, Credential::Password(key)))
             }
             "cryptosign" => {
                 let key = request.public_key.as_deref().ok_or_else(denied)?;
-                let (account, _) = self
+                let (account, principal) = self
                     .iam
                     .principal_for_login(key)
                     .await
@@ -171,11 +173,17 @@ impl SignIn {
                 if !request.authid.is_empty() && request.authid.trim().to_lowercase() != account.email {
                     return Err(denied());
                 }
-                Ok((account, None))
+                Ok((account, Credential::Key(principal.role)))
             }
             _ => Err(denied()),
         }
     }
+}
+
+enum Credential {
+    Password(CRAKey),
+    /// The key's own role, if it has one.
+    Key(Option<String>),
 }
 
 fn response(account: Account, role: &str, cra: Option<CRAKey>) -> AuthResponse {
@@ -189,6 +197,7 @@ struct IamAuthenticator {
     local: Authenticators,
     role: String,
     password_role: String,
+    key_roles: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -209,9 +218,13 @@ impl AsyncAuthenticator for IamAuthenticator {
         if self.local.is_static_identity(request) {
             return self.local.authenticate(request);
         }
-        let (account, cra) = self.sign_in.account(request).await?;
-        let role = if cra.is_some() { &self.password_role } else { &self.role };
-        Ok(response(account, role, cra))
+        Ok(match self.sign_in.account(request).await? {
+            (account, Credential::Password(cra)) => response(account, &self.password_role, Some(cra)),
+            // A role dropped from the config since the grant could now name a stronger one.
+            (account, Credential::Key(Some(role))) if self.key_roles.contains(&role) => response(account, &role, None),
+            (_, Credential::Key(Some(_))) => return Err(denied()),
+            (account, Credential::Key(None)) => response(account, &self.role, None),
+        })
     }
 }
 
@@ -609,7 +622,12 @@ impl AsyncAuthenticator for ResourceRealms {
         if request.method == "wampcra" && !self.passwords {
             return Err(denied());
         }
-        let (account, cra) = self.sign_in.account(request).await?;
+        let (account, cra) = match self.sign_in.account(request).await? {
+            (account, Credential::Password(cra)) => (account, Some(cra)),
+            (account, Credential::Key(None)) => (account, None),
+            // Granted for one purpose on the IAM realm, not to reach resources.
+            (_, Credential::Key(Some(_))) => return Err(denied()),
+        };
         let role = self.sign_in.iam.role(&resource, &account).await.map_err(|error| {
             tracing::warn!("IAM role lookup failed: {error}");
             denied()
@@ -735,6 +753,7 @@ impl Events for RouterEvents {
         self.deleted.remember(&resource.realm);
         self.sessions.0.lock().unwrap().remove(&resource.realm);
         let _ = self.router.remove_realm(&resource.realm);
+        self.publisher.resource_deleted(resource).await;
     }
 
     async fn access_changed(&self, resource: &Resource, account: &Account, role: Option<Role>) {
