@@ -35,8 +35,93 @@ async function exerciseConcurrentBackpressure(api) {
     }
 }
 
+function iceUfrag(description) {
+    return /^a=ice-ufrag:(.+)$/m.exec(description?.sdp ?? "")?.[1];
+}
+
+// Restarts are normally triggered by a network change; here they are forced on a live connection.
+async function exerciseICERestart(api, server) {
+    const signaling = await api.connect(server.ws, "realm");
+    const observer = await api.connect(server.ws, "realm");
+    const published = [];
+    const monitor = await observer.subscribe("to-provider", (event) => published.push(event.args)).send();
+    let session;
+    let replacement;
+    try {
+        session = await api.WebRTCConnection.connect(signaling, "realm", {
+            offerProcedure: "offer",
+            remoteCandidatesTopic: "to-client",
+            localCandidatesTopic: "to-provider",
+            connectTimeout: 10000,
+        });
+        const connection = session.connection;
+        const peer = connection["peer"];
+        check(typeof connection["restartToken"] === "string", "provider did not authorize ICE restarts");
+        const packets = await connection.openChannel("packets");
+        const before = { local: iceUfrag(peer.localDescription), remote: iceUfrag(peer.remoteDescription) };
+        const publishedBefore = published.length;
+
+        check(await connection["restart"](), "ICE restart was not answered");
+        check(await connection["waitConnected"](10000), "ICE restart did not reconnect");
+        check(iceUfrag(peer.localDescription) !== before.local, "ICE restart kept the local credentials");
+        check(iceUfrag(peer.remoteDescription) !== before.remote, "ICE restart kept the remote credentials");
+        check(peer.signalingState === "stable", "ICE restart left negotiation open");
+        check(
+            (await session.call("echo").arg("after restart").send()).args[0] === "after restart",
+            "session failed after ICE restart",
+        );
+        await packets.send("same channel");
+        check((await packets.receive()) === "same channel", "data channel failed after ICE restart");
+        const fresh = published.slice(publishedBefore);
+        check(fresh.length > 0, "ICE restart did not trickle new candidates");
+        check(
+            fresh.every(([id]) => id === published[0][0]),
+            "ICE restart candidates were published under another request ID",
+        );
+
+        const token = connection["restartToken"];
+        const ufrag = iceUfrag(peer.localDescription);
+        connection["restartToken"] = "wrong";
+        check(!(await connection["restart"]()), "ICE restart with a wrong token was accepted");
+        check(peer.signalingState === "stable", "refused ICE restart was not rolled back");
+        check(iceUfrag(peer.localDescription) === ufrag, "refused ICE restart changed the credentials");
+        check(
+            (await session.call("echo").arg("after refusal").send()).args[0] === "after refusal",
+            "refused ICE restart broke the session",
+        );
+
+        // A network change closes the signaling session too: the restart goes through its replacement.
+        connection["restartToken"] = token;
+        replacement = await api.connect(server.ws, "realm");
+        const handedOver = published.length;
+        await connection.replaceSignaling(replacement);
+        await signaling.close();
+        await connection["recovery"];
+        check(peer.connectionState === "connected", "ICE restart through replaced signaling did not reconnect");
+        check(iceUfrag(peer.localDescription) !== ufrag, "replaced signaling did not restart ICE");
+        for (let i = 0; i < 40 && published.length === handedOver; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        check(published.length > handedOver, "replaced signaling did not trickle candidates");
+        check(
+            (await session.call("echo").arg("after handover").send()).args[0] === "after handover",
+            "session failed after the signaling handover",
+        );
+        await packets.send("after handover");
+        check((await packets.receive()) === "after handover", "data channel failed after the signaling handover");
+        return { restart: true, refused: true, handover: true };
+    } finally {
+        await session?.connection.close();
+        await replacement?.close();
+        await monitor.unsubscribe();
+        await observer.close();
+        await signaling.close();
+    }
+}
+
 export async function exerciseWebRTC(api, server, variant) {
     await exerciseConcurrentBackpressure(api);
+    const iceRestart = await exerciseICERestart(api, server);
     const signaling = await api.connect(server.ws, "realm");
     const observer = await api.connect(server.ws, "realm");
     const options = {
@@ -194,6 +279,7 @@ export async function exerciseWebRTC(api, server, variant) {
             remoteChannels: true,
             cancellation: true,
             cleanup: true,
+            iceRestart,
         };
     } finally {
         await Promise.allSettled(channels.map((channel) => channel.close()));

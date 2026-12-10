@@ -13,6 +13,9 @@ import type { BaseSession, Subscription } from "./types.js";
 import { abortable, timeoutValue } from "./util.js";
 import type { ChannelFraming, RawSocketFraming } from "./wasm/xconn_browser.js";
 
+// How long ICE may stay disconnected before an established connection restarts it, as in Rust.
+const RESTART_DELAY = 2000;
+
 function byteLength(data: string | Uint8Array): number {
     return typeof data === "string" ? new TextEncoder().encode(data).length : data.length;
 }
@@ -441,10 +444,17 @@ export class WebRTCConnection {
     private publishing = Promise.resolve();
     private readonly remotePending: Array<[string, RTCIceCandidateInit]> = [];
     private readonly localPending: RTCIceCandidateInit[] = [];
+    // Authorizes ICE restarts; absent when the provider cannot restart.
+    private restartToken?: string;
+    private established = false;
+    private restarting = false;
+    private restarted = false;
+    private stall?: ReturnType<typeof setTimeout>;
+    private recovery?: Promise<void>;
 
     private constructor(
         private readonly peer: RTCPeerConnection,
-        private readonly signaling: Session,
+        private signaling: Session,
         private readonly options: WebRTCOptions,
     ) {
         peer.addEventListener("datachannel", (event) => {
@@ -461,11 +471,7 @@ export class WebRTCConnection {
                 void this.close();
             }
         });
-        peer.addEventListener("connectionstatechange", () => {
-            if (peer.connectionState === "failed" || peer.connectionState === "closed") {
-                void this.close();
-            }
-        });
+        peer.addEventListener("connectionstatechange", () => this.stateChanged());
         peer.addEventListener("icecandidate", (event) => {
             if (this.closed) {
                 return;
@@ -493,18 +499,34 @@ export class WebRTCConnection {
     }
 
     private publish(candidate: RTCIceCandidateInit): void {
+        let signaling = this.signaling;
         this.publishing = this.publishing
             .then(async () => {
                 if (this.closed) {
                     return;
                 }
 
+                signaling = this.signaling;
                 const json = rustCall(() => getNative().signaling_encode(candidate));
-                await this.signaling.publish(this.options.localCandidatesTopic).args(this.requestID, json).send();
+                await signaling.publish(this.options.localCandidatesTopic).args(this.requestID, json).send();
             })
             .catch(() => {
-                void this.close();
+                // A closed signaling session (a network change) waits for replaceSignaling instead.
+                if (signaling.isConnected()) {
+                    void this.close();
+                }
             });
+    }
+
+    private listen(signaling: Session): Promise<Subscription> {
+        return signaling
+            .subscribe(this.options.remoteCandidatesTopic, (event) => {
+                const [id, json] = event.args ?? [];
+                if (typeof id === "string" && typeof json === "string") {
+                    this.candidate(id, json);
+                }
+            })
+            .send();
     }
 
     private candidate(id: string, json: string): void {
@@ -529,14 +551,15 @@ export class WebRTCConnection {
                     throw new ProtocolError("Invalid ICE candidate");
                 }
 
-                if (!this.requestID) {
+                // During a restart, candidates wait for the answer they belong to.
+                if (!this.requestID || this.restarting) {
                     if (this.remotePending.length >= 256) {
                         throw new ProtocolError("Too many pending ICE candidates");
                     }
 
                     this.remotePending.push([id, candidate]);
                 } else if (id === this.requestID) {
-                    await this.peer.addIceCandidate(candidate.candidate ? candidate : null);
+                    await this.addRemote(candidate);
                 }
             })
             .catch(() => {
@@ -584,23 +607,15 @@ export class WebRTCConnection {
             const current = connection;
             current.setup = controller;
             current.initial = current.track(current.peer.createDataChannel("data"));
-            const pending = signaling
-                .subscribe(options.remoteCandidatesTopic, (event) => {
-                    const [id, json] = event.args ?? [];
-                    if (typeof id === "string" && typeof json === "string") {
-                        current.candidate(id, json);
-                    }
-                })
-                .send()
-                .then((subscription) => {
-                    if (current.closed) {
-                        void subscription.unsubscribe().catch(() => undefined);
-                    } else {
-                        current.subscription = subscription;
-                    }
+            const pending = current.listen(signaling).then((subscription) => {
+                if (current.closed) {
+                    void subscription.unsubscribe().catch(() => undefined);
+                } else {
+                    current.subscription = subscription;
+                }
 
-                    return subscription;
-                });
+                return subscription;
+            });
             await abortable(pending, controller.signal);
             const offer = await abortable(current.peer.createOffer(), controller.signal);
             await abortable(current.peer.setLocalDescription(offer), controller.signal);
@@ -620,6 +635,10 @@ export class WebRTCConnection {
             }
 
             await abortable(current.peer.setRemoteDescription(response.answer.description), controller.signal);
+            if (typeof response.restartToken === "string" && response.restartToken) {
+                current.restartToken = response.restartToken;
+            }
+
             current.remote = current.remote.then(async () => {
                 current.requestID = response.requestID;
                 for (const candidate of response.answer.candidates ?? []) {
@@ -698,6 +717,30 @@ export class WebRTCConnection {
         );
     }
 
+    /**
+     * Moves signaling to another session of the same realm, e.g. after a network change closed the
+     * previous one, and restarts ICE through it so the connection follows the new network.
+     */
+    async replaceSignaling(signaling: Session): Promise<void> {
+        if (this.closed) {
+            throw new ProtocolError("WebRTC connection closed");
+        }
+
+        const subscription = await this.listen(signaling);
+        if (this.closed) {
+            void subscription.unsubscribe().catch(() => undefined);
+            throw new ProtocolError("WebRTC connection closed");
+        }
+
+        const previous = this.subscription;
+        this.subscription = subscription;
+        this.signaling = signaling;
+        void previous?.unsubscribe().catch(() => undefined);
+        if (this.established && this.restartToken) {
+            this.recover(true);
+        }
+    }
+
     async openRPCStream(): Promise<RPCStream> {
         if (this.closed) throw new ProtocolError("WebRTC connection closed");
         const channel = this.track(
@@ -765,9 +808,170 @@ export class WebRTCConnection {
         }
     }
 
+    private stateChanged(): void {
+        const state = this.peer.connectionState;
+        if (state === "connected") {
+            this.established = true;
+            clearTimeout(this.stall);
+            this.stall = undefined;
+            return;
+        }
+
+        if (state === "closed") {
+            void this.close();
+            return;
+        }
+
+        if (state !== "disconnected" && state !== "failed") {
+            return;
+        }
+
+        // A slow first connection is not a network change: restart only a path that worked.
+        if (!this.established || !this.restartToken) {
+            if (state === "failed") {
+                void this.close();
+            }
+
+            return;
+        }
+
+        if (!this.recovery && !this.stall) {
+            this.stall = setTimeout(
+                () => {
+                    this.stall = undefined;
+                    this.recover();
+                },
+                state === "failed" ? 0 : RESTART_DELAY,
+            );
+        }
+    }
+
+    // Restarts ICE until the path is back, giving up (and closing) after connectTimeout.
+    private recover(force = false): void {
+        if (this.closed || this.recovery || (!force && this.peer.connectionState === "connected")) {
+            return;
+        }
+
+        clearTimeout(this.stall);
+        this.stall = undefined;
+        this.recovery = (async () => {
+            const deadline = Date.now() + timeoutValue(this.options.connectTimeout ?? 20000, "connectTimeout");
+            while (!this.closed && Date.now() < deadline) {
+                if (this.signaling.isConnected() && (await this.restart())) {
+                    if (await this.waitConnected(deadline - Date.now())) {
+                        return;
+                    }
+                } else {
+                    await this.waitConnected(Math.min(RESTART_DELAY, deadline - Date.now()));
+                    if (this.peer.connectionState === "connected") {
+                        return;
+                    }
+                }
+            }
+
+            await this.close();
+        })().finally(() => {
+            this.recovery = undefined;
+        });
+    }
+
+    // One ICE restart: new credentials offered with the token, the answer applied.
+    private async restart(): Promise<boolean> {
+        const deadline = timeoutValue(this.options.handshakeTimeout ?? 5000, "handshakeTimeout");
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new ProtocolError("ICE restart timed out")), deadline);
+        this.restarting = true;
+        this.restarted = true;
+        // New-generation candidates must not reach the provider before the offer they belong to.
+        this.publishingActive = false;
+        let answer: { description: RTCSessionDescriptionInit; candidates?: RTCIceCandidateInit[] } | undefined;
+        try {
+            const offer = await abortable(this.peer.createOffer({ iceRestart: true }), controller.signal);
+            await abortable(this.peer.setLocalDescription(offer), controller.signal);
+            const payload = rustCall(() => getNative().signaling_encode({ description: offer, candidates: [] }));
+            const result = await this.signaling
+                .call(`${this.options.offerProcedure}.restart`)
+                .args(this.requestID, this.restartToken, payload)
+                .signal(controller.signal)
+                .send();
+            const json = result.args?.[0];
+            if (typeof json !== "string") {
+                throw new ProtocolError("Invalid ICE restart response");
+            }
+
+            answer = rustCall(() => getNative().signaling_decode(json));
+            if (answer?.description?.type !== "answer") {
+                throw new ProtocolError("Invalid ICE restart answer");
+            }
+
+            await abortable(this.peer.setRemoteDescription(answer.description), controller.signal);
+        } catch {
+            answer = undefined;
+            this.localPending.length = 0;
+            if (!this.closed && this.peer.signalingState === "have-local-offer") {
+                await this.peer.setLocalDescription({ type: "rollback" }).catch(() => undefined);
+            }
+        } finally {
+            clearTimeout(timer);
+        }
+
+        const candidates = answer?.candidates ?? [];
+        this.remote = this.remote
+            .then(async () => {
+                this.restarting = false;
+                for (const candidate of candidates) {
+                    await this.addRemote(candidate);
+                }
+
+                for (const [id, candidate] of this.remotePending.splice(0)) {
+                    if (id === this.requestID) {
+                        await this.addRemote(candidate);
+                    }
+                }
+            })
+            .catch(() => undefined);
+        await this.remote;
+        for (const candidate of this.localPending.splice(0)) {
+            this.publish(candidate);
+        }
+
+        this.publishingActive = true;
+        return answer !== undefined;
+    }
+
+    private waitConnected(milliseconds: number): Promise<boolean> {
+        return new Promise((resolve) => {
+            const done = () => {
+                clearTimeout(timer);
+                this.peer.removeEventListener("connectionstatechange", changed);
+                resolve(this.peer.connectionState === "connected" && !this.closed);
+            };
+            const changed = () => {
+                if (this.peer.connectionState === "connected") {
+                    done();
+                }
+            };
+            const timer = setTimeout(done, Math.max(0, milliseconds));
+            this.peer.addEventListener("connectionstatechange", changed);
+            changed();
+        });
+    }
+
+    // After a restart, a candidate of the replaced generation can be refused; that is harmless.
+    private async addRemote(candidate: RTCIceCandidateInit): Promise<void> {
+        try {
+            await this.peer.addIceCandidate(candidate.candidate ? candidate : null);
+        } catch (error) {
+            if (!this.restarted) {
+                throw error;
+            }
+        }
+    }
+
     close(): Promise<void> {
         return (this.closing ??= (async () => {
             this.closed = true;
+            clearTimeout(this.stall);
             this.setup?.abort(new ProtocolError("WebRTC connection closed"));
             this.peer.onicecandidate = null;
             this.peer.close();
