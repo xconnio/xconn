@@ -1,6 +1,6 @@
 use super::{
     rawsocket::{BoxStream, server_handshake_header},
-    router::{Router, serializer},
+    router::Router,
 };
 use crate::Error;
 use std::time::Duration;
@@ -55,7 +55,7 @@ pub async fn serve_stream(
         )
         .await
         .map_err(|_| Error::new("stream handshake timeout"))??;
-        router.accept_notified(peer, serializer(id), authenticated).await
+        router.accept_notified(peer, Box::new(id), authenticated).await
     } else {
         if raw.is_closed() {
             return Err(Error::new("raw stream receiver closed"));

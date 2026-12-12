@@ -54,11 +54,11 @@ pub struct Connection {
 
 impl Connection {
     async fn connect(&self) -> Result<Session> {
-        let serializer: Box<dyn Serializer> = match self.serializer.to_ascii_lowercase().as_str() {
-            "json" => Box::new(Codec::Json),
-            "cbor" => Box::new(Codec::Cbor),
-            "msgpack" => Box::new(Codec::MsgPack),
-            _ => return Err(format!("Unknown serializer '{}'. Use json, msgpack, or cbor.", self.serializer).into()),
+        let serializer: Box<dyn Serializer> = match Codec::from_name(&self.serializer.to_ascii_lowercase()) {
+            Some(codec) => Box::new(codec),
+            None => {
+                return Err(format!("Unknown serializer '{}'. Use json, msgpack, or cbor.", self.serializer).into());
+            }
         };
         let authid = self.authid.as_deref().unwrap_or("");
         let extra = HashMap::new();
