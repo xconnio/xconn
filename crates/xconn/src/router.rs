@@ -18,17 +18,36 @@ use wampproto::{
     broker::Broker,
     dealer::Dealer,
     messages::{
+        call::Call,
         cancel::Cancel,
         error::Error as ProtocolError,
         goodbye::Goodbye,
         message::Message,
         publish::Publish,
+        register::Register,
+        subscribe::Subscribe,
         types::{Error as AuthenticationError, Value},
     },
     routing::{MatchPolicy, RoutedMessage},
     serializers::serializer::Serializer,
     types::SessionDetails,
 };
+
+/// The URI and request ID that permissions check, for PUBLISH, SUBSCRIBE, CALL and REGISTER.
+fn authorized_target(msg: &dyn Message) -> Option<(&str, i64)> {
+    let any = msg.as_any();
+
+    if let Some(m) = any.downcast_ref::<Publish>() {
+        Some((&m.topic, m.request_id))
+    } else if let Some(m) = any.downcast_ref::<Subscribe>() {
+        Some((&m.topic, m.request_id))
+    } else if let Some(m) = any.downcast_ref::<Call>() {
+        Some((&m.procedure, m.request_id))
+    } else {
+        any.downcast_ref::<Register>()
+            .map(|m| (m.procedure.as_str(), m.request_id))
+    }
+}
 
 pub type AuthenticationFactory = Arc<dyn Fn() -> Box<dyn ServerAuthenticator> + Send + Sync>;
 pub type Authorizer = Arc<dyn Fn(&SessionDetails, &dyn Message) -> bool + Send + Sync>;
@@ -210,14 +229,7 @@ impl Realm {
         };
 
         if matches!(code, 16 | 32 | 48 | 64) {
-            let fields = wampproto::messages::schema::schema(code)
-                .unwrap()
-                .parse(&Value::List(msg.marshal()))
-                .map_err(|e| Error::new(e.join("; ")))?;
-            let uri = match fields.get(if matches!(code, 48 | 64) { "procedure" } else { "topic" }) {
-                Some(Value::Str(v)) => v,
-                _ => return Err(Error::new("missing URI")),
-            };
+            let (uri, request_id) = authorized_target(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
             let allowed = self
                 .config
@@ -232,10 +244,6 @@ impl Realm {
                         .downcast_ref::<Publish>()
                         .is_some_and(|p| p.options.get("acknowledge") == Some(&Value::Bool(true)));
                 if ack {
-                    let request_id = match fields.get("request_id") {
-                        Some(Value::Int(v)) => *v,
-                        _ => return Err(Error::new("missing request ID")),
-                    };
                     self.deliver(
                         id,
                         &ProtocolError {
@@ -254,7 +262,7 @@ impl Realm {
         }
 
         if self.config.meta_api && code == 48 {
-            let call = msg.as_any().downcast_ref::<wampproto::messages::call::Call>().unwrap();
+            let call = msg.as_any().downcast_ref::<Call>().unwrap();
 
             if self.meta_call(id, call)? {
                 return Ok(true);
@@ -820,11 +828,7 @@ impl Router {
                 };
 
                 if matches!(code, 16 | 32 | 48 | 64) {
-                    let wire = msg.marshal();
-                    let uri = match wire.get(3) {
-                        Some(Value::Str(uri)) => uri.as_str(),
-                        _ => "",
-                    };
+                    let uri = authorized_target(msg.as_ref()).map_or("", |(uri, _)| uri);
                     realm.clients.get(&id).and_then(|client| {
                         let allowed = realm
                             .config
@@ -974,7 +978,7 @@ impl Realm {
         }
     }
 
-    fn meta_call(&mut self, caller: i64, call: &wampproto::messages::call::Call) -> Result<bool, Error> {
+    fn meta_call(&mut self, caller: i64, call: &Call) -> Result<bool, Error> {
         const PROCEDURES: &[&str] = &[
             "wamp.session.count",
             "wamp.session.list",
