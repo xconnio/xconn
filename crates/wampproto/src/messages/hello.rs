@@ -37,7 +37,7 @@ impl Message for Hello {
         MESSAGE_TYPE_HELLO
     }
 
-    fn marshal(&self) -> Vec<Value> {
+    fn wire(&self) -> Vec<Field<'_>> {
         crate::messages::schema::marshal_values(
             1,
             [
@@ -51,10 +51,9 @@ impl Message for Hello {
                 ("roles", Value::Dict(self.roles.clone())),
             ],
         )
-    }
-
-    fn wire(&self) -> Vec<Field<'_>> {
-        self.marshal().into_iter().map(Field::Owned).collect()
+        .into_iter()
+        .map(Field::Owned)
+        .collect()
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

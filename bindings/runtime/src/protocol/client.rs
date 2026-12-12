@@ -281,7 +281,7 @@ pub fn call(input: Value) -> Result<Value> {
                 }
             }
 
-            Ok(list(auth.authenticate(&ch).map_err(err)?.marshal()))
+            Ok(list(auth.authenticate(&ch).map_err(err)?.marshal().map_err(err)?))
         }
         "cra_sign" => Ok(text(
             wampcra::sign_cra_challenge(as_s(a(0)?)?, as_b(a(1)?)?).map_err(err)?,

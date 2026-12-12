@@ -36,6 +36,14 @@ impl Message for Event {
         MESSAGE_TYPE_EVENT
     }
 
+    fn payload(&self) -> Option<&Payload> {
+        Some(&self.payload)
+    }
+
+    fn payload_mut(&mut self) -> Option<&mut Payload> {
+        Some(&mut self.payload)
+    }
+
     fn wire(&self) -> Vec<Field<'_>> {
         let mut wire = vec![
             Field::Int(36),

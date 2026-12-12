@@ -256,7 +256,7 @@ impl From<ByteArray> for Value {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Error {
     pub message: String,
     /// The ABORT reason when this error refuses a session; `wamp.error.authentication_failed` if None.

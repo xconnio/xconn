@@ -53,11 +53,11 @@ fn independently_encoded_messages_decode_and_reencode_in_every_format() {
             let message = serializer
                 .deserialize(wire)
                 .unwrap_or_else(|err| panic!("{serializer:?}: {fixture}: {err}"));
-            assert_eq!(message.marshal(), values, "{serializer:?}: {fixture}");
+            assert_eq!(message.marshal().unwrap(), values, "{serializer:?}: {fixture}");
             let decoded = serializer
                 .deserialize(serializer.serialize(message.as_ref()).unwrap())
                 .unwrap();
-            assert_eq!(decoded.marshal(), values);
+            assert_eq!(decoded.marshal().unwrap(), values);
         }
     }
 }
@@ -72,8 +72,6 @@ fn invalid_messages_are_errors_in_every_format() {
         r#"[48,"bad",{},"proc"]"#,
         r#"[48,1,[],"proc"]"#,
         r#"[48,1,{},42]"#,
-        r#"[48,1,{},"proc",{},{}]"#,
-        r#"[48,1,{},"proc",[],{},0]"#,
     ] {
         let values: Vec<Value> = serde_json::from_str(fixture).unwrap();
         let encodings = [
@@ -88,6 +86,34 @@ fn invalid_messages_are_errors_in_every_format() {
     for serializer in serializers() {
         assert!(serializer.deserialize(vec![]).is_err());
         assert!(serializer.deserialize(vec![0xff]).is_err());
+    }
+}
+
+#[test]
+fn invalid_payloads_are_errors_when_decoded_read_or_sent() {
+    for fixture in [
+        r#"[48,1,{},"proc",[],{},0]"#,
+        r#"[48,1,{},"proc",{},{}]"#,
+        r#"[48,1,{},"proc",[],[]]"#,
+        r#"[48,1,{},"proc",7]"#,
+    ] {
+        let values: Vec<Value> = serde_json::from_str(fixture).unwrap();
+        let encodings = [
+            serde_json::to_vec(&values).unwrap(),
+            rmp_serde::to_vec(&values).unwrap(),
+            cbor(&values),
+        ];
+        for (serializer, wire) in serializers().iter().zip(encodings) {
+            let codec = serializer.codec();
+            // A payload is read lazily, so the error may come from decoding or from the payload.
+            let Ok(message) = serializer.deserialize(wire) else {
+                continue;
+            };
+            let payload = message.payload().unwrap();
+            assert!(payload.prepare(codec).is_err(), "{codec:?}: {fixture}");
+            assert!(payload.args().is_err(), "{codec:?}: {fixture}");
+            assert!(serializer.serialize(message.as_ref()).is_err(), "{codec:?}: {fixture}");
+        }
     }
 }
 
@@ -220,7 +246,7 @@ fn borrowed_wire_fields_encode_like_the_schema_layout() {
     }
 
     for message in messages {
-        let wire = Value::List(message.marshal());
+        let wire = Value::List(message.marshal().unwrap());
         let code = schema::WireValue::integer(&message.message_type()).unwrap();
         let spec = schema::schema(code).unwrap();
         let Value::List(layout) = spec.marshal(&Value::Null, &spec.extract_fields(&wire)) else {

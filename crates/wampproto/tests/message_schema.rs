@@ -73,7 +73,7 @@ fn shared_marshaler_handles_keyword_only_and_abort_payloads() {
     let abort: Vec<Value> =
         serde_json::from_str(r#"[3,{},"wamp.error.not_authorized",["denied"],{"code":403}]"#).unwrap();
     let message = wampproto::serializers::helpers::to_message(abort.clone()).unwrap();
-    assert_eq!(message.marshal(), abort);
+    assert_eq!(message.marshal().unwrap(), abort);
 }
 
 #[test]

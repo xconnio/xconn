@@ -12,6 +12,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 use wampproto::messages::payload::Payload;
+use wampproto::serializers::codec::Codec;
 use wampproto::{
     acceptor::{Acceptor, AcceptorAction},
     authenticators::server::{AnonymousAuthenticator, AuthRequest, AuthResponse, ServerAuthenticator},
@@ -151,6 +152,8 @@ struct Realm {
     broker: Broker,
     dealer: Dealer,
     clients: HashMap<i64, Client>,
+    /// Clients per encoding.
+    codecs: HashMap<Codec, usize>,
 }
 
 impl Realm {
@@ -169,6 +172,7 @@ impl Realm {
             broker,
             dealer,
             clients: HashMap::new(),
+            codecs: HashMap::new(),
         }
     }
 
@@ -182,6 +186,12 @@ impl Realm {
         }
 
         Ok(())
+    }
+
+    /// The encoding a payload received in `codec` is prepared for: another client's, so it is
+    /// decoded once rather than checked and decoded, or else its own, so it is only checked.
+    fn payload_codec(&self, codec: Codec) -> Codec {
+        self.codecs.keys().copied().find(|c| *c != codec).unwrap_or(codec)
     }
 
     fn routed(&self, messages: Vec<RoutedMessage>) {
@@ -210,6 +220,13 @@ impl Realm {
         let Some(client) = self.clients.remove(&id) else {
             return;
         };
+        let codec = client.serializer.codec();
+        if let Some(count) = self.codecs.get_mut(&codec) {
+            *count -= 1;
+            if *count == 0 {
+                self.codecs.remove(&codec);
+            }
+        }
         if let Some(hook) = &self.leave_hook {
             hook(&client.details);
         }
@@ -741,6 +758,7 @@ impl Router {
 
                 #[cfg(feature = "rpc-streams")]
                 realm.rpc_streams.attach(id);
+                *realm.codecs.entry(serializer.codec()).or_default() += 1;
                 realm.clients.insert(
                     id,
                     Client {
@@ -816,14 +834,15 @@ impl Router {
                 Ok(msg) => msg,
                 Err(err) => break Err(err),
             };
-            let policy = {
+            let (policy, payload_codec) = {
                 let realm = realm.lock().unwrap();
+                let payload_codec = realm.payload_codec(serializer.codec());
                 let code = match msg.message_type() {
                     Value::Int(code) => code,
                     _ => 0,
                 };
 
-                if matches!(code, 16 | 32 | 48 | 64) {
+                let policy = if matches!(code, 16 | 32 | 48 | 64) {
                     let uri = authorized_target(msg.as_ref()).map_or("", |(uri, _)| uri);
                     realm.clients.get(&id).and_then(|client| {
                         let allowed = realm
@@ -843,8 +862,14 @@ impl Router {
                     })
                 } else {
                     None
-                }
+                };
+                (policy, payload_codec)
             };
+            // Check a received payload before anything routes it, and outside the realm lock, so a
+            // malformed one disconnects its sender. The result is kept for delivery.
+            if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
+                break Err(err.into());
+            }
             let dynamic_authorized = policy.is_some_and(|(policy, details)| policy(&details, msg.as_ref()));
             let result = {
                 let mut realm = realm.lock().unwrap();

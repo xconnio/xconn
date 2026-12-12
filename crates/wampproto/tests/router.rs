@@ -17,7 +17,7 @@ fn publish(wire: Json) -> Publish {
 }
 
 fn wire(m: &dyn Message) -> Json {
-    serde_json::to_value(m.marshal()).unwrap()
+    serde_json::to_value(m.marshal().unwrap()).unwrap()
 }
 
 fn session(id: i64) -> SessionDetails {

@@ -35,6 +35,14 @@ impl Message for Yield {
         MESSAGE_TYPE_YIELD
     }
 
+    fn payload(&self) -> Option<&Payload> {
+        Some(&self.payload)
+    }
+
+    fn payload_mut(&mut self) -> Option<&mut Payload> {
+        Some(&mut self.payload)
+    }
+
     fn wire(&self) -> Vec<Field<'_>> {
         let mut wire = vec![Field::Int(70), Field::Int(self.request_id), Field::Dict(&self.options)];
         self.payload.push_wire(&mut wire);

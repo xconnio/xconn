@@ -25,7 +25,7 @@ pub(crate) fn fields(message: &dyn Message) -> Result<(i64, Fields), Error> {
     let code = schema::WireValue::integer(&message.message_type()).ok_or_else(|| Error::new("invalid message type"))?;
     let spec = schema::schema(code).ok_or_else(|| Error::new("unknown message type"))?;
     let fields = spec
-        .parse(&Value::List(message.marshal()))
+        .parse(&Value::List(message.marshal()?))
         .map_err(|e| Error::new(e.join("; ")))?;
     Ok((code, fields))
 }
