@@ -533,19 +533,13 @@ impl Schema {
     /// Validate a received message in place; `parse` returns the same errors but copies every field.
     pub fn validate<V: WireValue>(&self, data: &[V]) -> Result<(), Vec<String>> {
         check_shape(data, self.min, self.max, self.code, self.name).map_err(|error| vec![error])?;
-        let errors: Vec<String> = self
-            .fields
-            .iter()
-            .filter_map(|field| {
-                Some(validate_rule(
-                    data.get(field.index)?,
-                    field.rule,
-                    field.index,
-                    self.name,
-                ))
-            })
-            .flatten()
-            .collect();
+        let mut errors = Vec::new();
+
+        for field in self.fields {
+            if let Some(value) = data.get(field.index) {
+                errors.extend(validate_rule(value, field.rule, field.index, self.name));
+            }
+        }
 
         if errors.is_empty() { Ok(()) } else { Err(errors) }
     }
@@ -728,10 +722,33 @@ pub const CODES: &[i64] = &[
 ];
 
 pub fn named(name: &str) -> Option<Schema> {
-    CODES
-        .iter()
-        .filter_map(|&code| schema(code))
-        .find(|schema| schema.name == name)
+    schema(match name {
+        "HELLO" => 1,
+        "WELCOME" => 2,
+        "ABORT" => 3,
+        "CHALLENGE" => 4,
+        "AUTHENTICATE" => 5,
+        "GOODBYE" => 6,
+        "ERROR" => 8,
+        "PUBLISH" => 16,
+        "PUBLISHED" => 17,
+        "SUBSCRIBE" => 32,
+        "SUBSCRIBED" => 33,
+        "UNSUBSCRIBE" => 34,
+        "UNSUBSCRIBED" => 35,
+        "EVENT" => 36,
+        "CALL" => 48,
+        "CANCEL" => 49,
+        "RESULT" => 50,
+        "REGISTER" => 64,
+        "REGISTERED" => 65,
+        "UNREGISTER" => 66,
+        "UNREGISTERED" => 67,
+        "INVOCATION" => 68,
+        "INTERRUPT" => 69,
+        "YIELD" => 70,
+        _ => return None,
+    })
 }
 
 pub fn marshal_values(
@@ -890,4 +907,17 @@ pub fn validate_named_field<V: WireValue>(
     }
 
     (fields, errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_schema_is_found_by_name() {
+        for &code in CODES {
+            let name = schema(code).unwrap().name;
+            assert_eq!(named(name).unwrap().code, code);
+        }
+    }
 }
