@@ -8,6 +8,9 @@ use std::collections::HashMap;
 pub trait Message: Send {
     fn as_any(&self) -> &dyn Any;
 
+    /// Lets an owner downcast and move the message's fields out.
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+
     fn message_type(&self) -> Value;
 
     fn opaque_payload(&self) -> Option<&crate::serializers::payload::OpaquePayload> {

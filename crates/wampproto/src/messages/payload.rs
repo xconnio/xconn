@@ -57,6 +57,11 @@ impl Message for PayloadMessage {
         self.inner.as_any()
     }
 
+    /// The opaque payload is dropped; take it with `opaque_payload` first.
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self.inner.into_any()
+    }
+
     fn message_type(&self) -> Value {
         self.inner.message_type()
     }

@@ -222,14 +222,14 @@ impl Realm {
         }
     }
 
-    fn dispatch(&mut self, id: i64, msg: &dyn Message, dynamic_authorized: bool) -> Result<bool, Error> {
+    fn dispatch(&mut self, id: i64, msg: Box<dyn Message>, dynamic_authorized: bool) -> Result<bool, Error> {
         let code = match msg.message_type() {
             Value::Int(v) => v,
             _ => return Err(Error::new("invalid message type")),
         };
 
         if matches!(code, 16 | 32 | 48 | 64) {
-            let (uri, request_id) = authorized_target(msg).ok_or_else(|| Error::new("missing URI"))?;
+            let (uri, request_id) = authorized_target(msg.as_ref()).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
             let allowed = self
                 .config
@@ -281,12 +281,11 @@ impl Realm {
                 Ok(false)
             }
             16 => {
-                let publication = self.broker.receive_publish(
-                    id,
-                    msg.as_any()
-                        .downcast_ref::<Publish>()
-                        .ok_or_else(|| Error::new("invalid PUBLISH"))?,
-                )?;
+                let publish = msg
+                    .into_any()
+                    .downcast::<Publish>()
+                    .map_err(|_| Error::new("invalid PUBLISH"))?;
+                let publication = self.broker.receive_publish(id, *publish)?;
 
                 for delivery in publication.events {
                     for recipient in delivery.recipients {
@@ -301,7 +300,7 @@ impl Realm {
                 Ok(true)
             }
             32 | 34 => {
-                let routed = self.broker.receive_message(id, msg)?;
+                let routed = self.broker.receive_message(id, msg.as_ref())?;
                 self.deliver(routed.recipient, routed.message.as_ref())?;
                 Ok(true)
             }
@@ -861,7 +860,7 @@ impl Router {
                     break Err(Error::new("session detached"));
                 }
 
-                realm.dispatch(id, msg.as_ref(), dynamic_authorized)
+                realm.dispatch(id, msg, dynamic_authorized)
             };
 
             match result {
@@ -969,7 +968,7 @@ impl Realm {
             kwargs: None,
         };
 
-        if let Ok(publication) = self.broker.receive_publish(id, &message) {
+        if let Ok(publication) = self.broker.receive_publish(id, message) {
             for delivery in publication.events {
                 for recipient in delivery.recipients {
                     let _ = self.deliver(recipient, delivery.event.as_ref());
