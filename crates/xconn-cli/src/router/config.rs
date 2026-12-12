@@ -37,7 +37,6 @@ struct File {
     #[serde(deserialize_with = "named")]
     realms: Vec<(String, RealmFile)>,
     management: Option<ManagementFile>,
-    realm_source: Option<RealmSourceConfig>,
     iam: Option<IamConfig>,
 }
 
@@ -142,7 +141,6 @@ pub struct Config {
     management: bool,
     realms: Vec<Realm>,
     pub transports: Vec<Transport>,
-    pub realm_source: Option<RealmSourceConfig>,
     pub iam: Option<IamConfig>,
     authenticators: Authenticators,
 }
@@ -212,31 +210,6 @@ pub enum IamSender {
     /// Logs codes instead of sending them; for development.
     Log,
     Procedure(String),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RealmSourceConfig {
-    pub control_realm: String,
-    pub role: String,
-    pub list: String,
-    pub add: String,
-    pub remove: String,
-    pub authentication: Option<RpcAuthenticationConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RpcAuthenticationConfig {
-    pub ticket: Option<String>,
-    pub wampcra: Option<String>,
-    pub cryptosign: Option<String>,
-    #[serde(default)]
-    pub control_roles: Vec<String>,
-    #[serde(default, deserialize_with = "named_roles")]
-    pub realm_roles: Vec<Role>,
-    pub realm_machine_role: Option<Role>,
-    pub control_machine_role: Option<Role>,
 }
 
 struct Realm {
@@ -381,14 +354,6 @@ pub fn valid_uri(value: &str) -> bool {
     name(value) && !value.split('.').any(str::is_empty)
 }
 
-pub fn sourced_realm_config() -> RealmConfig {
-    RealmConfig {
-        authentication: Arc::new(|| Box::<Authenticators>::default()),
-        roles: HashMap::new(),
-        ..RealmConfig::default()
-    }
-}
-
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         Self::parse(&std::fs::read_to_string(path)?, path.parent().unwrap_or(Path::new(".")))
@@ -519,7 +484,6 @@ impl Config {
             management,
             realms,
             transports,
-            realm_source: file.realm_source,
             iam,
             authenticators,
         };
@@ -582,13 +546,6 @@ impl Config {
                     return Err(format!("iam key role {role} must differ from the account and service roles").into());
                 }
             }
-            if self
-                .realm_source
-                .as_ref()
-                .is_some_and(|source| source.control_realm == iam.realm)
-            {
-                return Err("iam and realm_source can't share a realm".into());
-            }
             if iam.prefix.as_deref().is_some_and(|prefix| !valid_uri(prefix)) {
                 return Err("iam prefix must be a URI".into());
             }
@@ -612,7 +569,7 @@ impl Config {
                     return Err("iam resources forward must list URIs".into());
                 }
                 for role in &resources.roles {
-                    role.rules(None)?;
+                    role.rules()?;
                 }
             }
         }
@@ -623,93 +580,6 @@ impl Config {
             self.management,
             self.iam.as_ref().map(|iam| iam.realm.as_str()),
         )?;
-
-        if let Some(source) = &self.realm_source {
-            let control = self
-                .realms
-                .iter()
-                .find(|realm| realm.name == source.control_realm)
-                .ok_or("realm_source requires a configured control realm")?;
-            if !control.disclose_caller || (self.management && control.name == management::REALM) {
-                return Err("realm_source requires a control realm with disclose_caller enabled".into());
-            }
-            let role = control
-                .roles
-                .iter()
-                .find(|role| role.name == source.role)
-                .ok_or("realm_source requires a configured control realm role")?;
-            if self.authenticators.entries().iter().any(|(_, credentials)| {
-                credentials
-                    .iter()
-                    .any(|item| item.realm == control.name && item.role == role.name)
-            }) {
-                return Err("realm_source role must not have network credentials".into());
-            }
-            let procedures = [&source.list, &source.add, &source.remove];
-            if procedures.iter().any(|uri| !valid_uri(uri)) || procedures.into_iter().collect::<HashSet<_>>().len() != 3
-            {
-                return Err("realm_source requires distinct list, add and remove procedure URIs".into());
-            }
-            let allows = |uri: &str, action: Action| {
-                role.permissions.iter().any(|rule| {
-                    rule.allows(action) && matching(&rule.matching).is_ok_and(|policy| policy.matches(&rule.uri, uri))
-                })
-            };
-            if !allows(&source.list, Action::Call) {
-                return Err(format!(
-                    "realm_source role {} must be allowed to call {}",
-                    role.name, source.list
-                )
-                .into());
-            }
-            for uri in [&source.add, &source.remove] {
-                if !allows(uri, Action::Register) {
-                    return Err(format!("realm_source role {} must be allowed to register {uri}", role.name).into());
-                }
-            }
-            if let Some(auth) = &source.authentication {
-                if auth.ticket.is_none() && auth.wampcra.is_none() && auth.cryptosign.is_none() {
-                    return Err("realm source authentication requires at least one RPC URI".into());
-                }
-                for uri in auth.ticket.iter().chain(&auth.wampcra).chain(&auth.cryptosign) {
-                    if !valid_uri(uri) || [&source.list, &source.add, &source.remove].contains(&uri) {
-                        return Err("invalid realm source authentication procedure URI".into());
-                    }
-                    if !allows(uri, Action::Call) {
-                        return Err(format!("realm_source role {} must be allowed to call {uri}", role.name).into());
-                    }
-                }
-                for role in &auth.control_roles {
-                    if role == &source.role || !control.roles.iter().any(|item| &item.name == role) {
-                        return Err(
-                            "remote authentication must use configured control roles other than the source role".into(),
-                        );
-                    }
-                }
-                let mut names = HashSet::new();
-                for role in &auth.realm_roles {
-                    if !name(&role.name) || !names.insert(&role.name) {
-                        return Err("invalid or duplicate sourced realm role".into());
-                    }
-                    role.rules(None)?;
-                }
-                for role in auth.realm_machine_role.iter().chain(&auth.control_machine_role) {
-                    role.machine_name_parts()?;
-                    role.rules(Some("machine"))?;
-                }
-                if let Some(template) = &auth.control_machine_role {
-                    let (prefix, suffix) = template.machine_name_parts()?;
-                    if control.roles.iter().any(|role| {
-                        role.name
-                            .strip_prefix(prefix)
-                            .and_then(|name| name.strip_suffix(suffix))
-                            .is_some_and(|authid| !authid.is_empty())
-                    }) {
-                        return Err("control machine role template overlaps a configured role".into());
-                    }
-                }
-            }
-        }
 
         for transport in &self.transports {
             if transport.kind != "webtransport" && (transport.path.is_some() || transport.cert_hash_address.is_some()) {
@@ -825,14 +695,6 @@ impl Config {
 
     pub fn credentials(&self, realm: &str) -> Authenticators {
         self.authenticators.for_realm(realm)
-    }
-
-    pub fn source_credentials(&self) -> Authenticators {
-        self.realm_source
-            .as_ref()
-            .map_or_else(Authenticators::default, |source| {
-                self.authenticators.for_realm(&source.control_realm)
-            })
     }
 
     pub fn router(&self) -> Result<(Router, Option<RealmConfig>)> {
@@ -1093,7 +955,7 @@ impl Realm {
         let mut roles = HashMap::new();
 
         for role in &self.roles {
-            roles.insert(role.name.clone(), role.rules(None)?);
+            roles.insert(role.name.clone(), role.rules()?);
         }
 
         Ok(RealmConfig {
@@ -1107,28 +969,13 @@ impl Realm {
 }
 
 impl Role {
-    fn machine_name_parts(&self) -> Result<(&str, &str)> {
-        self.name
-            .split_once("{authid}")
-            .filter(|(_, suffix)| name(&self.name) && !suffix.contains("{authid}"))
-            .ok_or_else(|| "machine role name must contain exactly one {authid}".into())
-    }
-
-    pub fn machine_name(&self, authid: &str) -> String {
-        self.name.replace("{authid}", authid)
-    }
-
-    pub fn rules(&self, authid: Option<&str>) -> Result<Vec<Rule>> {
+    pub fn rules(&self) -> Result<Vec<Rule>> {
         self.permissions
             .iter()
             .map(|permission| {
-                let matching = matching(&permission.matching)?;
-                if authid.is_some() && permission.uri.contains("{authid}") && matching != MatchPolicy::Exact {
-                    return Err("machine permission URIs with {authid} must use exact matching".into());
-                }
                 Ok(Rule {
-                    uri: authid.map_or_else(|| permission.uri.clone(), |id| permission.uri.replace("{authid}", id)),
-                    matching,
+                    uri: permission.uri.clone(),
+                    matching: matching(&permission.matching)?,
                     call: permission.allows(Action::Call),
                     register: permission.allows(Action::Register),
                     publish: permission.allows(Action::Publish),
