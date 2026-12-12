@@ -28,6 +28,15 @@ pub trait Peer: Debug + Send + Sync {
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error>;
 
+    /// Write messages in order. Transports override this to send them with fewer writes.
+    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
+        for data in messages {
+            self.write(data).await?;
+        }
+
+        Ok(())
+    }
+
     fn try_write(&self, _data: Vec<u8>) -> Result<bool, Error> {
         Ok(false)
     }
@@ -155,6 +164,10 @@ impl Peer for StreamPeer {
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
         self.peer.write(data).await
+    }
+
+    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
+        self.peer.write_batch(messages).await
     }
 
     fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {
