@@ -40,15 +40,10 @@ impl Message for Unregister {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Int(request_id), Value::Int(registration_id)] = &data[..] {
-            Ok(Box::new(Unregister {
-                request_id: *request_id,
-                registration_id: *registration_id,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Unregister {
+            request_id: fields.int()?,
+            registration_id: fields.int()?,
+        }))
     }
 }

@@ -47,63 +47,13 @@ impl Message for Event {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if data.len() == VALIDATION_SPEC.min_length {
-            if let [
-                _,
-                Value::Int(subscription_id),
-                Value::Int(publication_id),
-                Value::Dict(details),
-            ] = &data[..]
-            {
-                Ok(Box::new(Event {
-                    subscription_id: *subscription_id,
-                    publication_id: *publication_id,
-                    details: details.clone(),
-                    args: None,
-                    kwargs: None,
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if data.len() == VALIDATION_SPEC.max_length {
-            if let [
-                _,
-                Value::Int(subscription_id),
-                Value::Int(publication_id),
-                Value::Dict(details),
-                Value::List(args),
-                Value::Dict(kwargs),
-            ] = &data[..]
-            {
-                Ok(Box::new(Event {
-                    subscription_id: *subscription_id,
-                    publication_id: *publication_id,
-                    details: details.clone(),
-                    args: Some(args.clone()),
-                    kwargs: Some(kwargs.clone()),
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if let [
-            _,
-            Value::Int(subscription_id),
-            Value::Int(publication_id),
-            Value::Dict(details),
-            Value::List(args),
-        ] = &data[..]
-        {
-            Ok(Box::new(Event {
-                subscription_id: *subscription_id,
-                publication_id: *publication_id,
-                details: details.clone(),
-                args: Some(args.clone()),
-                kwargs: None,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Event {
+            subscription_id: fields.int()?,
+            publication_id: fields.int()?,
+            details: fields.dict()?,
+            args: fields.args()?,
+            kwargs: fields.kwargs()?,
+        }))
     }
 }

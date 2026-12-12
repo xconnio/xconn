@@ -49,69 +49,14 @@ impl Message for Error {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, XError> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if data.len() == VALIDATION_SPEC.min_length {
-            if let [
-                _,
-                Value::Int(message_type),
-                Value::Int(request_id),
-                Value::Dict(options),
-                Value::Str(uri),
-            ] = &data[..]
-            {
-                Ok(Box::new(Error {
-                    message_type: Value::Int(message_type.to_owned()),
-                    request_id: *request_id,
-                    options: options.clone(),
-                    uri: uri.clone(),
-                    args: None,
-                    kwargs: None,
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if data.len() == VALIDATION_SPEC.max_length {
-            if let [
-                _,
-                Value::Int(message_type),
-                Value::Int(request_id),
-                Value::Dict(options),
-                Value::Str(uri),
-                Value::List(args),
-                Value::Dict(kwargs),
-            ] = &data[..]
-            {
-                Ok(Box::new(Error {
-                    message_type: Value::Int(message_type.to_owned()),
-                    request_id: *request_id,
-                    options: options.clone(),
-                    uri: uri.clone(),
-                    args: Some(args.clone()),
-                    kwargs: Some(kwargs.clone()),
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if let [
-            _,
-            Value::Int(message_type),
-            Value::Int(request_id),
-            Value::Dict(options),
-            Value::Str(uri),
-            Value::List(args),
-        ] = &data[..]
-        {
-            Ok(Box::new(Error {
-                message_type: Value::Int(message_type.to_owned()),
-                request_id: *request_id,
-                options: options.clone(),
-                uri: uri.clone(),
-                args: Some(args.clone()),
-                kwargs: None,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Error {
+            message_type: Value::Int(fields.int()?),
+            request_id: fields.int()?,
+            options: fields.dict()?,
+            uri: fields.str()?,
+            args: fields.args()?,
+            kwargs: fields.kwargs()?,
+        }))
     }
 }

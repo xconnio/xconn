@@ -40,15 +40,10 @@ impl Message for Interrupt {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Int(request_id), Value::Dict(options)] = &data[..] {
-            Ok(Box::new(Interrupt {
-                request_id: *request_id,
-                options: options.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Interrupt {
+            request_id: fields.int()?,
+            options: fields.dict()?,
+        }))
     }
 }

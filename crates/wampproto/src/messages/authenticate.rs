@@ -41,15 +41,10 @@ impl Message for Authenticate {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Str(signature), Value::Dict(extra)] = &data[..] {
-            Ok(Box::new(Authenticate {
-                signature: signature.clone(),
-                extra: extra.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Authenticate {
+            signature: fields.str()?,
+            extra: fields.dict()?,
+        }))
     }
 }

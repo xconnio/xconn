@@ -45,46 +45,12 @@ impl Message for Abort {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if data.len() == VALIDATION_SPEC.min_length {
-            if let [_, Value::Dict(details), Value::Str(reason)] = &data[..] {
-                Ok(Box::new(Abort {
-                    details: details.clone(),
-                    reason: reason.clone(),
-                    args: None,
-                    kwargs: None,
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if data.len() == VALIDATION_SPEC.max_length {
-            if let [
-                _,
-                Value::Dict(details),
-                Value::Str(reason),
-                Value::List(args),
-                Value::Dict(kwargs),
-            ] = &data[..]
-            {
-                Ok(Box::new(Abort {
-                    details: details.clone(),
-                    reason: reason.clone(),
-                    args: Some(args.clone()),
-                    kwargs: Some(kwargs.clone()),
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if let [_, Value::Dict(details), Value::Str(reason), Value::List(args)] = &data[..] {
-            Ok(Box::new(Abort {
-                details: details.clone(),
-                reason: reason.clone(),
-                args: Some(args.clone()),
-                kwargs: None,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Abort {
+            details: fields.dict()?,
+            reason: fields.str()?,
+            args: fields.args()?,
+            kwargs: fields.kwargs()?,
+        }))
     }
 }

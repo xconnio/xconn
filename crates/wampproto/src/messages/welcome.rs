@@ -42,38 +42,27 @@ impl Message for Welcome {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let session_id = fields.int()?;
+        let details = fields.dict()?;
 
-        if let [_, Value::Int(session_id), Value::Dict(details)] = &data[..] {
-            let realm = match details.get("realm") {
-                Some(Value::Str(s)) => s,
-                Some(v) => return Err(Error::new(format!("Invalid type for 'realm': {v:?}"))),
-                // some routers don't return realm in welcome and the one sent in HELLO
-                // is assumed to be the one.
-                None => "",
-            };
+        let text = |key: &str, required: bool| match details.get(key) {
+            Some(Value::Str(s)) => Ok(s.clone()),
+            // Some routers omit realm from WELCOME; the one sent in HELLO applies.
+            None => Ok(String::new()),
+            Some(Value::Null) if !required => Ok(String::new()),
+            Some(v) => Err(Error::new(format!("Invalid type for '{key}': {v:?}"))),
+        };
+        let realm = text("realm", true)?;
+        let authid = text("authid", false)?;
+        let auth_role = text("authrole", false)?;
 
-            let authid = match details.get("authid") {
-                Some(Value::Str(s)) => s,
-                None | Some(Value::Null) => "",
-                Some(v) => return Err(Error::new(format!("Invalid type for 'authid': {v:?}"))),
-            };
-
-            let auth_role = match details.get("authrole") {
-                Some(Value::Str(s)) => s,
-                None | Some(Value::Null) => "",
-                Some(v) => return Err(Error::new(format!("Invalid type for 'authrole': {v:?}"))),
-            };
-
-            Ok(Box::new(Welcome {
-                session_id: *session_id,
-                realm: realm.to_string(),
-                authid: authid.to_string(),
-                auth_role: auth_role.to_string(),
-                details: details.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        Ok(Box::new(Welcome {
+            session_id,
+            realm,
+            authid,
+            auth_role,
+            details,
+        }))
     }
 }

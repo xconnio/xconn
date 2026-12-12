@@ -40,15 +40,10 @@ impl Message for Published {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Int(request_id), Value::Int(publication_id)] = &data[..] {
-            Ok(Box::new(Published {
-                request_id: *request_id,
-                publication_id: *publication_id,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Published {
+            request_id: fields.int()?,
+            publication_id: fields.int()?,
+        }))
     }
 }

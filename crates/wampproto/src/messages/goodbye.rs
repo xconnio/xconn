@@ -41,15 +41,10 @@ impl Message for Goodbye {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Dict(details), Value::Str(reason)] = &data[..] {
-            Ok(Box::new(Goodbye {
-                reason: reason.clone(),
-                details: details.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Goodbye {
+            details: fields.dict()?,
+            reason: fields.str()?,
+        }))
     }
 }
