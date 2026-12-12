@@ -2,7 +2,7 @@
 use std::time::Duration;
 use tokio::sync::mpsc;
 use xconn::{
-    _SerializerSpec, JSONSerializerSpec, SessionDetails, Value,
+    Codec, Serializer, SessionDetails, Value,
     {
         peer::{MemoryPeer, Peer},
         requests::SubscribeBuilder,
@@ -21,7 +21,7 @@ impl Fixture {
             session: Session::new(
                 SessionDetails::new(1, "realm".into(), "user".into(), "user".into()),
                 client,
-                JSONSerializerSpec.serializer(),
+                Box::new(Codec::Json),
             ),
             broker,
         }
@@ -29,7 +29,7 @@ impl Fixture {
 
     async fn request(&self) -> (i64, i64) {
         let data = self.broker.read().await.unwrap();
-        let wire = JSONSerializerSpec.serializer().deserialize(data).unwrap().marshal();
+        let wire = Codec::Json.deserialize(data).unwrap().marshal();
         let (Value::Int(code), Value::Int(id)) = (&wire[0], &wire[1]) else {
             panic!("invalid request")
         };

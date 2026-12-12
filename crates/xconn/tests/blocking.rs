@@ -17,10 +17,10 @@ fn blocking_api_uses_shared_runtime() {
         Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default())
             as Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>
     };
-    let a = Client::new(Box::new(JSONSerializerSpec), auth())
+    let a = Client::new(Box::new(Codec::Json), auth())
         .connect(&format!("rs://{}", server.local_addr()), "realm")
         .unwrap();
-    let b = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
+    let b = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
     let registration = a
         .register("echo", |inv| RpcResult::new(inv.args, inv.kwargs))
         .send()
@@ -44,8 +44,8 @@ fn blocking_progressive_results() {
         Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default())
             as Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>
     };
-    let a = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
-    let b = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
+    let a = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
+    let b = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
     a.register_context("progress", std::collections::HashMap::new(), |context| {
         context
             .send_progress(vec![Value::Int(1)], std::collections::HashMap::new())
@@ -74,7 +74,7 @@ fn blocking_quic_session() {
     let session = connection
         .open_session(
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
         )
         .unwrap();
@@ -100,7 +100,7 @@ fn blocking_webtransport_session() {
     let session = connection
         .open_session(
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
         )
         .unwrap();
@@ -120,8 +120,8 @@ fn blocking_owned_stream_and_iterator_cleanup() {
         Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default())
             as Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>
     };
-    let callee = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
-    let caller = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
+    let callee = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
+    let caller = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
     let (cancelled, seen) = mpsc::channel();
     callee
         .register_context("stream.wait", HashMap::new(), move |context| {

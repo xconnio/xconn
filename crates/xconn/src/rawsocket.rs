@@ -1,6 +1,6 @@
 use super::ping::PingState;
 use crate::peer::Peer;
-use crate::{Error, SerializerSpec, TRANSPORT_RAW_SOCKET, TransportType};
+use crate::{Error, Serializer, TRANSPORT_RAW_SOCKET, TransportType};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::Duration;
@@ -217,7 +217,7 @@ pub(crate) async fn server_handshake_header(
     ))
 }
 
-pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn SerializerSpec>) -> Result<Box<dyn Peer>, Error> {
+pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Result<Box<dyn Peer>, Error> {
     let url = url::Url::parse(uri).map_err(|e| Error::new(e.to_string()))?;
     let stream: BoxStream = match url.scheme() {
         "rs" | "tcp" => {
@@ -238,7 +238,7 @@ pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn SerializerSpec>) -
         ),
         _ => return Err(Error::new("unsupported RawSocket scheme")),
     };
-    client_handshake(stream, serializer.serializer_id()).await
+    client_handshake(stream, serializer.codec()).await
 }
 
 impl std::fmt::Debug for RawSocketPeer {

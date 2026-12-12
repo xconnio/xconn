@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use xconn::{
-    CBORSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     {
         quic,
         router::{RealmConfig, Router},
@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default())?;
     let local = router
-        .connect_internal("realm", "backend", "trusted", Box::new(CBORSerializerSpec))
+        .connect_internal("realm", "backend", "trusted", Box::new(Codec::Cbor))
         .await?;
     local
         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The "edge" realm answers app.path over the hub and, once exposed, over WebRTC.
     router.add_realm("edge", RealmConfig::default())?;
     let upstream = router
-        .connect_internal("edge", "edge", "trusted", Box::new(CBORSerializerSpec))
+        .connect_internal("edge", "edge", "trusted", Box::new(Codec::Cbor))
         .await?;
     upstream
         .register("app.path", |_| async { RpcResult::arg("routed") })
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let edge = Router::new();
     edge.add_realm("edge", RealmConfig::default())?;
     let backend = edge
-        .connect_internal("edge", "backend", "trusted", Box::new(CBORSerializerSpec))
+        .connect_internal("edge", "backend", "trusted", Box::new(Codec::Cbor))
         .await?;
     backend
         .register("app.path", |_| async { RpcResult::arg("direct") })

@@ -80,7 +80,7 @@ async fn a_resolver_opens_unknown_realms_after_authentication() {
         let url = format!("ws://{}", server.local_addr);
         let connect = |ticket: &str| {
             let client = Client::new(
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(TicketAuthenticator::new("machine", ticket, HashMap::new())),
             );
             let url = url.clone();
@@ -90,7 +90,7 @@ async fn a_resolver_opens_unknown_realms_after_authentication() {
         let early = connect("early").await.unwrap_err();
         assert!(early.to_string().contains("test.error.offline"), "{early}");
         let typo = Client::new(
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(TicketAuthenticator::new("machine", "open", HashMap::new())),
         )
         .connect(&url, "dynamc")

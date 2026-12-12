@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
 use xconn::{
-    Error, SerializerSpec,
+    Error, Serializer,
     wampproto::{
         authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec, transports::rawsocket as rs,
     },
@@ -148,17 +148,17 @@ impl WebRTCSession {
         connection: Connection,
         channel: Arc<DataChannel>,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn ClientAuthenticator + Send + Sync>,
     ) -> std::result::Result<Self, Error> {
-        Self::join_with_timeouts(connection, channel, realm, spec, auth, Timeouts::default()).await
+        Self::join_with_timeouts(connection, channel, realm, serializer, auth, Timeouts::default()).await
     }
 
     pub async fn join_with_timeouts(
         connection: Connection,
         channel: Arc<DataChannel>,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn ClientAuthenticator + Send + Sync>,
         timeouts: Timeouts,
     ) -> std::result::Result<Self, Error> {
@@ -173,7 +173,7 @@ impl WebRTCSession {
                 .wait_open(timeouts.open_session)
                 .await
                 .map_err(|e| Error::new(e.to_string()))?;
-            let request = rs::send_handshake(&rs::Handshake::new(spec.serializer_id(), rs::DEFAULT_MAX_MSG_SIZE))?;
+            let request = rs::send_handshake(&rs::Handshake::new(serializer.codec(), rs::DEFAULT_MAX_MSG_SIZE))?;
             channel
                 .send_packet(Bytes::from(request))
                 .await
@@ -181,7 +181,7 @@ impl WebRTCSession {
             let response = channel.read_packet().await.map_err(|e| Error::new(e.to_string()))?;
             let response = rs::receive_handshake(&response)?;
 
-            if response.codec() != spec.serializer_id() {
+            if response.codec() != serializer.codec() {
                 return Err(Error::new("server selected different serializer"));
             }
 
@@ -192,11 +192,11 @@ impl WebRTCSession {
                     send_limit: response.max_message_size(),
                 }),
                 realm,
-                spec.serializer(),
+                serializer.clone(),
                 auth,
             )
             .await?;
-            let session = Session::new(details, peer, spec.serializer());
+            let session = Session::new(details, peer, serializer.clone());
             #[cfg(feature = "rpc-streams")]
             let session = if !*primary {
                 *primary = true;
@@ -228,16 +228,17 @@ impl WebRTCSession {
     pub async fn open_session(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn ClientAuthenticator + Send + Sync>,
     ) -> std::result::Result<Self, Error> {
-        self.open_session_with_timeouts(realm, spec, auth, self.timeouts).await
+        self.open_session_with_timeouts(realm, serializer, auth, self.timeouts)
+            .await
     }
 
     pub async fn open_session_with_timeouts(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn ClientAuthenticator + Send + Sync>,
         timeouts: Timeouts,
     ) -> std::result::Result<Self, Error> {
@@ -247,7 +248,7 @@ impl WebRTCSession {
             .open_channel("data")
             .await
             .map_err(|e| Error::new(e.to_string()))?;
-        Self::join_with_timeouts(self.connection.clone(), channel, realm, spec, auth, timeouts).await
+        Self::join_with_timeouts(self.connection.clone(), channel, realm, serializer, auth, timeouts).await
     }
 
     /// Open an explicitly raw channel, ready for packet or chunked-message IO.

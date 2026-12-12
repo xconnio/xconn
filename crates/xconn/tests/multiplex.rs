@@ -25,11 +25,11 @@ async fn quic_sessions_and_authenticated_raw_stream() {
             .await
             .unwrap();
         let first = connection
-            .open_session("realm", Box::new(JSONSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let second = connection
-            .open_session("realm", Box::new(CBORSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
         second
@@ -76,11 +76,11 @@ async fn webtransport_sessions_and_authenticated_raw_stream() {
         .await
         .unwrap();
         let first = connection
-            .open_session("realm", Box::new(JSONSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let second = connection
-            .open_session("realm", Box::new(CBORSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
         second
@@ -129,14 +129,14 @@ async fn quic_full_notification_queue_keeps_accepting_streams() {
                 .await
                 .unwrap();
             let session = client
-                .open_session("first", Box::new(JSONSerializerSpec), auth())
+                .open_session("first", Box::new(Codec::Json), auth())
                 .await
                 .unwrap();
             clients.push((client, session));
         }
         let (client, first) = clients.last().unwrap();
         let second = client
-            .open_session("second", Box::new(JSONSerializerSpec), auth())
+            .open_session("second", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         assert_ne!(first.details().id(), second.details().id());
@@ -186,7 +186,7 @@ async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
             .await
             .unwrap();
         let callee = native
-            .open_session("realm", Box::new(CBORSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
         callee
@@ -201,7 +201,7 @@ async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
         .await
         .unwrap();
         let caller = browser
-            .open_session("realm", Box::new(JSONSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         assert_eq!(

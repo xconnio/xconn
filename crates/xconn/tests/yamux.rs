@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 use xconn::{
-    CBORSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         router::{RealmConfig, Router},
@@ -21,7 +21,7 @@ async fn closing_a_session_closes_its_yamux_connection() {
         let session = yamux::connect(
             Box::new(client),
             "example",
-            Box::new(CBORSerializerSpec),
+            Box::new(Codec::Cbor),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await
@@ -80,7 +80,7 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
             yamux::connect(
                 Box::new(tls),
                 "example",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await

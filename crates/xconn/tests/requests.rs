@@ -1,7 +1,7 @@
 #![cfg(feature = "async")]
 
 use wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator};
-use xconn::{JSONSerializerSpec, Result as RpcResult, Value};
+use xconn::{Codec, Result as RpcResult, Value};
 
 fn auth() -> Box<dyn ClientAuthenticator + Send + Sync> {
     Box::new(AnonymousAuthenticator::default())
@@ -13,14 +13,8 @@ async fn async_requests_execute_rpc_and_pubsub() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let a = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let b = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let a = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let b = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let registration = a.register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) });
         // Building the registration has not installed it on the router.
         let missing = b.call("echo").send().await.unwrap();
@@ -62,8 +56,8 @@ fn blocking_requests_execute_rpc_and_pubsub() {
     use xconn::sync::router::{RealmConfig, Router};
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
-    let a = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
-    let b = router.connect("realm", Box::new(JSONSerializerSpec), auth()).unwrap();
+    let a = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
+    let b = router.connect("realm", Box::new(Codec::Json), auth()).unwrap();
     let registration = a.register("echo", |inv| RpcResult::new(inv.args, inv.kwargs));
     assert!(b.call("echo").send().unwrap().error.is_some());
     let registration = registration.send().unwrap();

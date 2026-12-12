@@ -229,7 +229,7 @@ impl<C: DirectConnection> Drop for Peer<C> {
 mod tests {
     use super::*;
     use crate::{
-        CBORSerializerSpec, RpcResult,
+        Codec, RpcResult,
         router::{RealmConfig, Router},
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -254,7 +254,7 @@ mod tests {
 
     async fn joined(router: &Router) -> Session {
         router
-            .connect_internal("realm", "client", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("realm", "client", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap()
     }

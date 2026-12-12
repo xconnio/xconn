@@ -2,7 +2,7 @@
 pub use super::multiplex::AuthenticatedStream;
 pub use super::udp::transport_config;
 use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
-use crate::{Error, SerializerSpec};
+use crate::{Error, Serializer};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
     pin::Pin,
@@ -117,15 +117,15 @@ impl Connection {
     pub async fn open_session(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
         #[cfg(feature = "rpc-streams")]
         let mut primary = self.rpc_session.lock().await;
         let stream = self.open_raw().await?;
-        let peer = client_handshake(Box::new(stream), spec.serializer_id()).await?;
-        let (peer, details) = join(peer, realm, spec.serializer(), auth).await?;
-        let session = Session::new(details, peer, spec.serializer());
+        let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
+        let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
+        let session = Session::new(details, peer, serializer.clone());
         #[cfg(feature = "rpc-streams")]
         let session = if *primary {
             session

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 use xconn::{
-    JSONSerializerSpec, Payload, Result as RpcResult, StreamOptions, Value,
+    Codec, Payload, Result as RpcResult, Serializer, StreamOptions, Value,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         router::{RealmConfig, Router},
@@ -22,7 +22,7 @@ async fn sessions() -> (Router, Session, Session) {
     let callee = router
         .connect(
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await
@@ -30,7 +30,7 @@ async fn sessions() -> (Router, Session, Session) {
     let caller = router
         .connect(
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await
@@ -375,7 +375,7 @@ async fn progressive_inputs_and_results_are_independent() {
 
 #[tokio::test]
 async fn concurrent_call_ids_follow_wire_order() {
-    use xconn::{_SerializerSpec, Error, SessionDetails, peer::Peer};
+    use xconn::{Error, SessionDetails, peer::Peer};
     #[derive(Debug)]
     struct DelayedPeer {
         entered: Arc<tokio::sync::Notify>,
@@ -393,7 +393,7 @@ async fn concurrent_call_ids_follow_wire_order() {
         }
 
         async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
-            let codec = JSONSerializerSpec.serializer();
+            let codec = Codec::Json;
             let wire = codec.deserialize(data).unwrap().marshal();
             if wire[0] != Value::Int(48) {
                 return Ok(());
@@ -420,7 +420,7 @@ async fn concurrent_call_ids_follow_wire_order() {
                 release: release.clone(),
                 written,
             }),
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let first = session.call("first").stream();
         tokio::pin!(first);
@@ -444,13 +444,13 @@ async fn concurrent_call_ids_follow_wire_order() {
 
 #[tokio::test]
 async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
-    use xconn::{_SerializerSpec as _, SessionDetails, peer::MemoryPeer};
+    use xconn::{SessionDetails, peer::MemoryPeer};
     tokio::time::timeout(Duration::from_secs(5), async {
         let (peer, remote) = MemoryPeer::pair(8);
         let session = Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let call = session
             .call("echo")
@@ -460,11 +460,7 @@ async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
             })
             .await
             .unwrap();
-        let wire = JSONSerializerSpec
-            .serializer()
-            .deserialize(remote.read().await.unwrap())
-            .unwrap()
-            .marshal();
+        let wire = Codec::Json.deserialize(remote.read().await.unwrap()).unwrap().marshal();
         let Value::Int(id) = wire[1] else {
             panic!("missing request ID")
         };

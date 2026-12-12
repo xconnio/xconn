@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use xconn::wampproto::messages::schema::WireValue;
 use xconn::{
-    Error, Result as RpcResult, SerializerSpec, Value,
+    Error, Result as RpcResult, Serializer, Value,
     wampproto::authenticators::authenticator::ClientAuthenticator,
     {
         router::Router,
@@ -70,7 +70,7 @@ impl Config {
 pub async fn connect_once(
     hub: &Session,
     config: &Config,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<WebRTCSession, Error> {
     let capability = hub.call(RESOLVE).send().await?;
@@ -88,7 +88,7 @@ pub async fn connect_once(
         hub,
         config.client_signaling(),
         &hub.details().realm(),
-        spec,
+        serializer,
         auth,
         config.timeouts(),
     )
@@ -104,7 +104,7 @@ pub fn connect<S, A>(
     authenticator: A,
 ) -> Result<Peer<WebRTCSession>, Error>
 where
-    S: Fn() -> Result<Box<dyn SerializerSpec>, Error> + Send + Sync + 'static,
+    S: Fn() -> Result<Box<dyn Serializer>, Error> + Send + Sync + 'static,
     A: Fn() -> Result<Box<dyn ClientAuthenticator + Send + Sync>, Error> + Send + Sync + 'static,
 {
     let signaling = hub.clone();

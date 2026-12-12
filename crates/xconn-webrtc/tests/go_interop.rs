@@ -23,7 +23,7 @@ async fn rust_client_to_go_webrtc_provider() {
         let info: HashMap<String, String> = wampproto::serializers::codec::Codec::Json
             .decode(line.as_bytes())
             .unwrap();
-        let signaling = Client::new(Box::new(JSONSerializerSpec), auth())
+        let signaling = Client::new(Box::new(Codec::Json), auth())
             .connect(&info["ws"], "realm")
             .await
             .unwrap();
@@ -36,7 +36,7 @@ async fn rust_client_to_go_webrtc_provider() {
                 ice_servers: vec![],
             },
             "realm",
-            Box::new(CBORSerializerSpec),
+            Box::new(Codec::Cbor),
             auth(),
         )
         .await
@@ -45,7 +45,7 @@ async fn rust_client_to_go_webrtc_provider() {
         assert!(response.error.is_none());
         assert_eq!(response.args.unwrap(), vec![Value::Str("hello over WebRTC".into())]);
         let another = session
-            .open_session("realm", Box::new(JSONSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         session.close().await.unwrap();

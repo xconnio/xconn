@@ -1,4 +1,4 @@
-use crate::common::types::{Error, JSONSerializerSpec, SerializerSpec, SessionDetails};
+use crate::common::types::{Codec, Error, Serializer, SessionDetails};
 use crate::sync::peer::Peer;
 use crate::sync::websocket::WebSocketPeer;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -8,19 +8,15 @@ use url::Url;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
 use wampproto::joiner;
-use wampproto::serializers::serializer::Serializer;
 
 pub struct WebSocketJoiner {
-    serializer: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 }
 
 impl Default for WebSocketJoiner {
     fn default() -> Self {
-        Self::new(
-            Box::new(JSONSerializerSpec {}),
-            Box::new(AnonymousAuthenticator::default()),
-        )
+        Self::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
     }
 }
 
@@ -73,7 +69,7 @@ fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error
 }
 
 impl WebSocketJoiner {
-    pub fn new(serializer: Box<dyn SerializerSpec>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
+    pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
         Self {
             serializer,
             authenticator,
@@ -81,10 +77,10 @@ impl WebSocketJoiner {
     }
 
     pub fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
-        let conn = connect_and_upgrade(uri, self.serializer.subprotocol().as_str())?;
-        let peer = WebSocketPeer::try_new(conn, self.serializer.is_binary())?;
+        let conn = connect_and_upgrade(uri, self.serializer.codec().subprotocol())?;
+        let peer = WebSocketPeer::try_new(conn, self.serializer.codec().is_binary())?;
         let auth = self.authenticator.clone();
-        join(peer, realm, self.serializer.serializer(), auth)
+        join(peer, realm, self.serializer.clone(), auth)
     }
 }
 

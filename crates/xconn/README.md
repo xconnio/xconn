@@ -21,14 +21,14 @@ async fn main() -> Result<(), xconn::Error> {
 ## Router
 
 ```rust,no_run
-use xconn::{JSONSerializerSpec, Result as RpcResult};
+use xconn::{Codec, Result as RpcResult};
 use xconn::router::{RealmConfig, Router};
 
 # async fn example() -> Result<(), xconn::Error> {
 let router = Router::new();
 router.add_realm("realm1", RealmConfig::default())?;
 let session = router.connect_internal(
-    "realm1", "backend", "trusted", Box::new(JSONSerializerSpec),
+    "realm1", "backend", "trusted", Box::new(Codec::Json),
 ).await?;
 session.register("example.echo", |invocation| async move {
     RpcResult::new(invocation.args, invocation.kwargs)

@@ -1,6 +1,6 @@
 use super::session::{Session, block_on};
 pub use crate::router::{AuthenticationFactory, Authorizer, Permission, RealmConfig};
-use crate::{Error, SerializerSpec};
+use crate::{Error, Serializer};
 
 #[derive(Clone, Default)]
 pub struct Router {
@@ -27,10 +27,10 @@ impl Router {
     pub fn connect(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        block_on(self.inner.connect(realm, spec, auth)).map(Session::from_async)
+        block_on(self.inner.connect(realm, serializer, auth)).map(Session::from_async)
     }
 
     pub fn as_async(&self) -> &crate::router::Router {
@@ -42,9 +42,9 @@ impl Router {
         realm: &str,
         authid: &str,
         role: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
     ) -> Result<Session, Error> {
-        block_on(self.inner.connect_internal(realm, authid, role, spec)).map(Session::from_async)
+        block_on(self.inner.connect_internal(realm, authid, role, serializer)).map(Session::from_async)
     }
 
     pub fn add_alias(&self, realm: &str, alias: impl Into<String>) -> Result<(), Error> {

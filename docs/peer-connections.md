@@ -182,7 +182,7 @@ connection establishment are implemented by `xconn_webrtc::peer` (feature
 `services`). These APIs need no binding callbacks:
 
 ```rust
-use xconn::{CBORSerializerSpec, wampproto::authenticators::anonymous::AnonymousAuthenticator};
+use xconn::{Codec, wampproto::authenticators::anonymous::AnonymousAuthenticator};
 use xconn_webrtc::peer::{self, Config, Endpoint};
 
 // Edge: local_router carries its authentication and realm policy.
@@ -192,7 +192,7 @@ let endpoint = Endpoint::expose(upstream.clone(), local_router, Config::default(
 let managed = peer::connect(
     hub.clone(),
     Config::default(),
-    || Ok(Box::new(CBORSerializerSpec)),
+    || Ok(Box::new(Codec::Cbor)),
     || Ok(Box::new(AnonymousAuthenticator::default())),
 )?;
 let session = managed.session_for("app.echo")?;

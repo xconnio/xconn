@@ -2,7 +2,7 @@ use super::{
     session::{Session, block_on},
     stream::{AuthenticatedStream, Stream},
 };
-use crate::{Error, SerializerSpec};
+use crate::{Error, Serializer};
 
 pub struct Connection {
     inner: crate::quic::Connection,
@@ -16,10 +16,10 @@ impl Connection {
     pub fn open_session(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        block_on(self.inner.open_session(realm, spec, auth)).map(Session::from_async)
+        block_on(self.inner.open_session(realm, serializer, auth)).map(Session::from_async)
     }
 
     pub fn open_raw(&self) -> Result<Stream, Error> {

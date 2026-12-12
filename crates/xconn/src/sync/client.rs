@@ -1,4 +1,4 @@
-use crate::common::types::{CBORSerializerSpec, Error, JSONSerializerSpec, SerializerSpec};
+use crate::common::types::{Codec, Error, Serializer};
 use crate::sync::session::Session;
 
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
@@ -8,12 +8,12 @@ use wampproto::authenticators::ticket::TicketAuthenticator;
 use wampproto::authenticators::wampcra::WAMPCRAAuthenticator;
 
 pub struct Client {
-    serializer: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 }
 
 impl Client {
-    pub fn new(serializer: Box<dyn SerializerSpec>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
+    pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
         Self {
             serializer,
             authenticator,
@@ -29,7 +29,7 @@ impl Client {
 impl Default for Client {
     fn default() -> Self {
         Self {
-            serializer: Box::new(JSONSerializerSpec {}),
+            serializer: Box::new(Codec::Json),
             authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
         }
     }
@@ -41,7 +41,7 @@ pub fn connect_anonymous(uri: &str, realm: &str) -> Result<Session, Error> {
 }
 
 pub fn connect_ticket(uri: &str, realm: &str, authid: &str, ticket: &str) -> Result<Session, Error> {
-    let serializer = Box::new(CBORSerializerSpec {});
+    let serializer = Box::new(Codec::Cbor);
     let authenticator = Box::new(TicketAuthenticator::new(authid, ticket, Default::default()));
 
     let client = Client::new(serializer, authenticator);
@@ -49,7 +49,7 @@ pub fn connect_ticket(uri: &str, realm: &str, authid: &str, ticket: &str) -> Res
 }
 
 pub fn connect_wampcra(uri: &str, realm: &str, authid: &str, secret: &str) -> Result<Session, Error> {
-    let serializer = Box::new(CBORSerializerSpec {});
+    let serializer = Box::new(Codec::Cbor);
     let authenticator = Box::new(WAMPCRAAuthenticator::new(authid, secret, Default::default()));
 
     let client = Client::new(serializer, authenticator);
@@ -57,7 +57,7 @@ pub fn connect_wampcra(uri: &str, realm: &str, authid: &str, secret: &str) -> Re
 }
 
 pub fn connect_cryptosign(uri: &str, realm: &str, authid: &str, private_key_hex: &str) -> Result<Session, Error> {
-    let serializer = Box::new(CBORSerializerSpec {});
+    let serializer = Box::new(Codec::Cbor);
     let authenticator = CryptoSignAuthenticator::try_new(authid, private_key_hex, Default::default())
         .map_err(|e| Error::new(e.to_string()))?;
 

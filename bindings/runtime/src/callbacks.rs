@@ -9,9 +9,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::mpsc;
-use xconn::wampproto::serializers::codec::Codec;
 use xconn::{
-    CBORSerializerSpec, JSONSerializerSpec, MsgPackSerializerSpec, SerializerSpec,
+    Codec, Serializer,
     wampproto::authenticators::{
         anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator,
         ticket::TicketAuthenticator, wampcra::WAMPCRAAuthenticator,
@@ -367,25 +366,7 @@ impl xconn::wampproto::serializers::serializer::Serializer for ForeignSerializer
     }
 }
 
-impl xconn::_SerializerSpec for ForeignSerializer {
-    fn subprotocol(&self) -> String {
-        self.codec.subprotocol().into()
-    }
-
-    fn serializer_id(&self) -> Codec {
-        self.codec
-    }
-
-    fn serializer(&self) -> Box<dyn xconn::wampproto::serializers::serializer::Serializer> {
-        Box::new(self.clone())
-    }
-
-    fn is_binary(&self) -> bool {
-        self.codec.is_binary()
-    }
-}
-
-pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn SerializerSpec>> {
+pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn Serializer>> {
     match fields.get("serializer") {
         Some(Value::Dict(config)) => {
             let codec = Codec::from_name(&string_field(config, "name")?).ok_or("unknown serializer")?;
@@ -396,11 +377,11 @@ pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn Serialize
                 is_static: config.get("static") == Some(&Value::Bool(true)),
             }))
         }
-        None => Ok(Box::new(JSONSerializerSpec)),
+        None => Ok(Box::new(Codec::Json)),
         Some(Value::Str(v)) => match v.as_str() {
-            "json" => Ok(Box::new(JSONSerializerSpec)),
-            "cbor" => Ok(Box::new(CBORSerializerSpec)),
-            "msgpack" => Ok(Box::new(MsgPackSerializerSpec)),
+            "json" => Ok(Box::new(Codec::Json)),
+            "cbor" => Ok(Box::new(Codec::Cbor)),
+            "msgpack" => Ok(Box::new(Codec::MsgPack)),
             _ => Err("unknown serializer".into()),
         },
         _ => Err("serializer must be a string".into()),

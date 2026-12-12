@@ -17,7 +17,7 @@ use xconn::wampproto::authenticators::{
     anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator,
     ticket::TicketAuthenticator, wampcra::WAMPCRAAuthenticator,
 };
-use xconn::{CBORSerializerSpec, JSONSerializerSpec, MsgPackSerializerSpec, SerializerSpec, Value};
+use xconn::{Codec, Serializer, Value};
 use xconn::{Result as RpcResult, session::Session};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -54,10 +54,10 @@ pub struct Connection {
 
 impl Connection {
     async fn connect(&self) -> Result<Session> {
-        let serializer: Box<dyn SerializerSpec> = match self.serializer.to_ascii_lowercase().as_str() {
-            "json" => Box::new(JSONSerializerSpec),
-            "cbor" => Box::new(CBORSerializerSpec),
-            "msgpack" => Box::new(MsgPackSerializerSpec),
+        let serializer: Box<dyn Serializer> = match self.serializer.to_ascii_lowercase().as_str() {
+            "json" => Box::new(Codec::Json),
+            "cbor" => Box::new(Codec::Cbor),
+            "msgpack" => Box::new(Codec::MsgPack),
             _ => return Err(format!("Unknown serializer '{}'. Use json, msgpack, or cbor.", self.serializer).into()),
         };
         let authid = self.authid.as_deref().unwrap_or("");

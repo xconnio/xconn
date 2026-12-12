@@ -6,8 +6,7 @@ use wampproto::messages::call::Call;
 #[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
 pub use wampproto::messages::types::Value;
-use wampproto::serializers::codec::Codec;
-use wampproto::serializers::serializer::Serializer;
+pub use wampproto::serializers::{codec::Codec, serializer::Serializer};
 
 #[derive(Debug)]
 pub struct Error {
@@ -81,98 +80,6 @@ impl SessionDetails {
 
     pub fn auth_role(&self) -> String {
         self.auth_role.clone()
-    }
-}
-
-pub trait _SerializerSpec: Debug + Sync + Send {
-    fn subprotocol(&self) -> String;
-
-    fn serializer_id(&self) -> Codec;
-
-    fn serializer(&self) -> Box<dyn Serializer>;
-
-    fn is_binary(&self) -> bool;
-}
-
-pub trait SerializerSpec: _SerializerSpec {
-    fn clone_box(&self) -> Box<dyn SerializerSpec>;
-}
-
-impl<T> SerializerSpec for T
-where
-    T: _SerializerSpec + Clone + 'static,
-{
-    fn clone_box(&self) -> Box<dyn SerializerSpec> {
-        Box::new(self.clone())
-    }
-}
-
-impl Clone for Box<dyn SerializerSpec> {
-    fn clone(&self) -> Self {
-        self.clone_box()
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct JSONSerializerSpec;
-
-impl _SerializerSpec for JSONSerializerSpec {
-    fn subprotocol(&self) -> String {
-        "wamp.2.json".to_string()
-    }
-
-    fn serializer_id(&self) -> Codec {
-        Codec::Json
-    }
-
-    fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(Codec::Json)
-    }
-
-    fn is_binary(&self) -> bool {
-        false
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CBORSerializerSpec;
-
-impl _SerializerSpec for CBORSerializerSpec {
-    fn subprotocol(&self) -> String {
-        "wamp.2.cbor".to_string()
-    }
-
-    fn serializer_id(&self) -> Codec {
-        Codec::Cbor
-    }
-
-    fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(Codec::Cbor)
-    }
-
-    fn is_binary(&self) -> bool {
-        true
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct MsgPackSerializerSpec;
-
-impl _SerializerSpec for MsgPackSerializerSpec {
-    fn subprotocol(&self) -> String {
-        "wamp.2.msgpack".to_string()
-    }
-
-    fn serializer_id(&self) -> Codec {
-        Codec::MsgPack
-    }
-
-    fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(Codec::MsgPack)
-    }
-
-    fn is_binary(&self) -> bool {
-        true
     }
 }
 

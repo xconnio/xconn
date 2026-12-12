@@ -118,8 +118,8 @@ async fn start_listeners(file: &std::path::Path) -> (tokio::process::Child, Vec<
     (child, listeners)
 }
 
-fn client(spec: Box<dyn SerializerSpec>) -> Client {
-    Client::new(spec, Box::new(AnonymousAuthenticator::default()))
+fn client(serializer: Box<dyn Serializer>) -> Client {
+    Client::new(serializer, Box::new(AnonymousAuthenticator::default()))
 }
 
 #[tokio::test]
@@ -137,10 +137,7 @@ async fn executable_routes_and_enforces_serializer_policy() {
                 _ => vec!["ws", "rs"],
             } {
                 let uri = format!("{scheme}://{address}");
-                let callee = client(Box::new(JSONSerializerSpec))
-                    .connect(&uri, "realm")
-                    .await
-                    .unwrap();
+                let callee = client(Box::new(Codec::Json)).connect(&uri, "realm").await.unwrap();
                 assert!(
                     callee
                         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
@@ -150,26 +147,13 @@ async fn executable_routes_and_enforces_serializer_policy() {
                         .error
                         .is_none()
                 );
-                let caller = client(Box::new(JSONSerializerSpec))
-                    .connect(&uri, "realm")
-                    .await
-                    .unwrap();
+                let caller = client(Box::new(Codec::Json)).connect(&uri, "realm").await.unwrap();
                 assert_eq!(
                     caller.call("echo").arg("binary").send().await.unwrap().args,
                     Some(vec![Value::Str("binary".into())])
                 );
-                assert!(
-                    client(Box::new(CBORSerializerSpec))
-                        .connect(&uri, "realm")
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    client(Box::new(JSONSerializerSpec))
-                        .connect(&uri, "missing")
-                        .await
-                        .is_err()
-                );
+                assert!(client(Box::new(Codec::Cbor)).connect(&uri, "realm").await.is_err());
+                assert!(client(Box::new(Codec::Json)).connect(&uri, "missing").await.is_err());
                 caller.leave().await.unwrap();
                 callee.leave().await.unwrap();
             }
@@ -290,7 +274,7 @@ async fn xconn_router_initializes_validates_and_starts() {
     let (mut child, listeners) = start_listeners(&path).await;
     let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
     assert_eq!(kinds, ["WebSocket", "RawSocket", "Yamux", "QUIC"]);
-    let _session = client(Box::new(JSONSerializerSpec))
+    let _session = client(Box::new(Codec::Json))
         .connect(&listeners[0].1, "realm1")
         .await
         .unwrap();
@@ -303,7 +287,7 @@ async fn sigterm_sends_goodbye_and_releases_listener() {
     let files = Files::new();
     let path = files.config("websocket", "json");
     let (mut child, address) = start(&path).await;
-    let session = client(Box::new(JSONSerializerSpec))
+    let session = client(Box::new(Codec::Json))
         .connect(&format!("ws://{address}"), "realm")
         .await
         .unwrap();
@@ -393,7 +377,7 @@ async fn role_permissions_are_enforced_by_executable() {
     );
     std::fs::write(&path, text).unwrap();
     let (mut child, address) = start(&path).await;
-    let session = client(Box::new(JSONSerializerSpec))
+    let session = client(Box::new(Codec::Json))
         .connect(&format!("ws://{address}"), "realm")
         .await
         .unwrap();
@@ -419,7 +403,7 @@ async fn unix_listener_routes_and_removes_its_socket() {
         .replace("127.0.0.1:0", socket.to_str().unwrap());
     std::fs::write(&path, text).unwrap();
     let (mut child, _) = start(&path).await;
-    let session = client(Box::new(JSONSerializerSpec))
+    let session = client(Box::new(Codec::Json))
         .connect(&format!("unix://{}", socket.display()), "realm")
         .await
         .unwrap();
@@ -531,12 +515,12 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 let (peer, details) = xconn::joiner::join(
                     peer,
                     "realm",
-                    JSONSerializerSpec.serializer(),
+                    Box::new(Codec::Json),
                     Box::new(AnonymousAuthenticator::default()),
                 )
                 .await
                 .unwrap();
-                let session = xconn::session::Session::new(details, peer, JSONSerializerSpec.serializer());
+                let session = xconn::session::Session::new(details, peer, Box::new(Codec::Json));
                 assert!(
                     session
                         .register("tls.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
@@ -556,7 +540,7 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 // Run with isolated native-root settings instead of mutating the
                 // environment while other tests may be establishing connections.
                 assert!(
-                    client(Box::new(JSONSerializerSpec))
+                    client(Box::new(Codec::Json))
                         .connect(&format!("wss://{address}"), "realm")
                         .await
                         .is_err()
@@ -595,13 +579,13 @@ async fn websocket_client_uses_native_certificate_roots() {
 
     // The trusted certificate is for localhost, not its numeric address.
     assert!(
-        client(Box::new(JSONSerializerSpec))
+        client(Box::new(Codec::Json))
             .connect(&format!("wss://{address}"), "realm")
             .await
             .is_err()
     );
     let port = address.rsplit(':').next().unwrap();
-    let session = client(Box::new(JSONSerializerSpec))
+    let session = client(Box::new(Codec::Json))
         .connect(&format!("wss://localhost:{port}"), "realm")
         .await
         .unwrap();
@@ -663,10 +647,8 @@ async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::ra
     use wampproto::messages::goodbye::Goodbye;
     use xconn::{joiner::join, rawsocket::client_handshake};
 
-    let peer = client_handshake(stream, CBORSerializerSpec.serializer_id())
-        .await
-        .unwrap();
-    let serializer = CBORSerializerSpec.serializer();
+    let peer = client_handshake(stream, Codec::Cbor).await.unwrap();
+    let serializer = Box::new(Codec::Cbor);
     let (peer, _) = join(
         peer,
         "realm",
@@ -743,7 +725,7 @@ async fn quic_listener_routes_rpc_streams() {
         let caller = a
             .open_session(
                 "realm",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -751,7 +733,7 @@ async fn quic_listener_routes_rpc_streams() {
         let callee = b
             .open_session(
                 "realm",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -760,7 +742,7 @@ async fn quic_listener_routes_rpc_streams() {
         assert!(
             a.open_session(
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -862,7 +844,7 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         let caller = a
             .open_session(
                 "realm",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -870,7 +852,7 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         let callee = b
             .open_session(
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -879,7 +861,7 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         assert!(
             a.open_session(
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -960,7 +942,7 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
         let callee = native
             .open_session(
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -976,7 +958,7 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
         let caller = browser
             .open_session(
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -1060,11 +1042,11 @@ async fn executable_exposes_management_only_to_authorized_roles() {
         let url = format!("ws://{address}");
         let ticket_client = |authid, ticket| {
             Client::new(
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(TicketAuthenticator::new(authid, ticket, Default::default())),
             )
         };
-        assert!(client(Box::new(JSONSerializerSpec)).connect(&url, REALM).await.is_err());
+        assert!(client(Box::new(Codec::Json)).connect(&url, REALM).await.is_err());
         assert!(ticket_client("admin", "wrong").connect(&url, REALM).await.is_err());
 
         // The client proposes anonymous first. Only ticket is configured for this realm.
@@ -1082,7 +1064,7 @@ async fn executable_exposes_management_only_to_authorized_roles() {
                 ))
                 .await
                 .unwrap();
-            let serializer = JSONSerializerSpec.serializer();
+            let serializer = Box::new(Codec::Json);
             let reply = socket.next().await.unwrap().unwrap().into_data().to_vec();
             let challenge = serializer.deserialize(reply).unwrap();
             assert_eq!(challenge.as_any().downcast_ref::<Challenge>().unwrap().auth_method, "ticket");
@@ -1107,7 +1089,7 @@ async fn executable_exposes_management_only_to_authorized_roles() {
         assert!(realms.contains(&Value::Str("realm".into())));
         assert!(realms.contains(&Value::Str(REALM.into())));
 
-        let user = client(Box::new(JSONSerializerSpec))
+        let user = client(Box::new(Codec::Json))
             .connect(&url, "realm")
             .await
             .unwrap();
@@ -1147,7 +1129,7 @@ async fn management_procedures_are_absent_when_disabled() {
         let path = files.config("websocket", "json");
         let (mut child, address) = start(&path).await;
         let admin = Client::new(
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(TicketAuthenticator::new("admin", "admin-secret", Default::default())),
         );
         assert!(admin.connect(&format!("ws://{address}"), REALM).await.is_err());
@@ -1173,7 +1155,7 @@ async fn management_provisions_and_removes_realms() {
         let url = format!("ws://{address}");
         let ticket_client = |authid, ticket| {
             Client::new(
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(TicketAuthenticator::new(authid, ticket, Default::default())),
             )
         };
@@ -1313,7 +1295,7 @@ users:
             ))
             .await
             .unwrap();
-        let serializer = JSONSerializerSpec.serializer();
+        let serializer = Box::new(Codec::Json);
         let reply = pending.next().await.unwrap().unwrap().into_data().to_vec();
         assert!(serializer.deserialize(reply).unwrap().as_any().is::<Challenge>());
 
@@ -1425,7 +1407,7 @@ iam:
         let connect = |authenticator: Box<dyn ClientAuthenticator>| {
             let url = url.clone();
             async move {
-                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                Client::new(Box::new(Codec::Json), authenticator)
                     .connect(&url, "realm")
                     .await
             }
@@ -1562,7 +1544,7 @@ iam:
         let connect = |authenticator: Box<dyn ClientAuthenticator>, realm: String| {
             let url = url.clone();
             async move {
-                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                Client::new(Box::new(Codec::Json), authenticator)
                     .connect(&url, &realm)
                     .await
             }
@@ -1787,7 +1769,7 @@ iam:
         let connect = |authenticator: Box<dyn ClientAuthenticator>, realm: String| {
             let url = url.clone();
             async move {
-                Client::new(Box::new(JSONSerializerSpec), authenticator)
+                Client::new(Box::new(Codec::Json), authenticator)
                     .connect(&url, &realm)
                     .await
             }

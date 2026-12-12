@@ -3,7 +3,7 @@
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::{
-    CBORSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     router::{RealmConfig, Router},
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
 };
@@ -18,7 +18,7 @@ async fn concurrent_joins_agree_with_the_router_on_the_rpc_stream_owner() {
         let router = Router::new();
         router.add_realm("example", RealmConfig::default()).unwrap();
         let backend = router
-            .connect_internal("example", "application", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("example", "application", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let registered = backend
@@ -45,14 +45,14 @@ async fn concurrent_joins_agree_with_the_router_on_the_rpc_stream_owner() {
                 client.clone(),
                 first_channel,
                 "example",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default())
             ),
             WebRTCSession::join(
                 client.clone(),
                 second_channel,
                 "example",
-                Box::new(CBORSerializerSpec),
+                Box::new(Codec::Cbor),
                 Box::new(AnonymousAuthenticator::default())
             ),
         );

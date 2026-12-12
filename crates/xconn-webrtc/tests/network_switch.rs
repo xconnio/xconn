@@ -43,20 +43,17 @@ async fn direct_session_survives_moving_to_another_network() {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let provider_session = signaling
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let client_session = signaling
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let provider = Provider::start(provider_session, router.clone(), config("to-provider", "to-client"))
             .await
             .unwrap();
-        let backend = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let backend = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         backend
             .register("echo", |inv| async move { Result::new(inv.args, inv.kwargs) })
             .send()
@@ -66,7 +63,7 @@ async fn direct_session_survives_moving_to_another_network() {
             &client_session,
             config("to-client", "to-provider"),
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             auth(),
         )
         .await

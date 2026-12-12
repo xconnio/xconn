@@ -4,7 +4,7 @@ use super::{
     serve_connection_configured,
 };
 use std::sync::Arc;
-use xconn::{SerializerSpec, wampproto::authenticators::authenticator::ClientAuthenticator};
+use xconn::{Serializer, wampproto::authenticators::authenticator::ClientAuthenticator};
 
 struct TaskGuard(Option<tokio::task::JoinHandle<()>>);
 
@@ -415,24 +415,24 @@ pub async fn connect(
     signaling: &Session,
     config: SignalingConfig,
     realm: &str,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> std::result::Result<WebRTCSession, Error> {
-    connect_with_timeouts(signaling, config, realm, spec, auth, Timeouts::default()).await
+    connect_with_timeouts(signaling, config, realm, serializer, auth, Timeouts::default()).await
 }
 
 pub async fn connect_with_timeouts(
     signaling: &Session,
     config: SignalingConfig,
     realm: &str,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     timeouts: Timeouts,
 ) -> std::result::Result<WebRTCSession, Error> {
     let timeouts = timeouts.validate()?;
     tokio::time::timeout(
         timeouts.connect,
-        connect_inner(signaling, config, realm, spec, auth, timeouts),
+        connect_inner(signaling, config, realm, serializer, auth, timeouts),
     )
     .await
     .map_err(|_| Error::new("WebRTC connect timeout"))?
@@ -580,7 +580,7 @@ async fn connect_inner(
     signaling: &Session,
     config: SignalingConfig,
     realm: &str,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     timeouts: Timeouts,
 ) -> std::result::Result<WebRTCSession, Error> {
@@ -685,7 +685,7 @@ async fn connect_inner(
             response.restart_token,
             timeouts,
         )));
-        WebRTCSession::join_with_timeouts(connection.clone(), local, realm, spec, auth, timeouts).await
+        WebRTCSession::join_with_timeouts(connection.clone(), local, realm, serializer, auth, timeouts).await
     };
     let result = operation.await;
 
@@ -804,7 +804,7 @@ mod restart_tests {
     use super::*;
     use std::time::Duration;
     use xconn::{
-        JSONSerializerSpec, Result as RpcResult, Value, router::RealmConfig,
+        Codec, Result as RpcResult, Value, router::RealmConfig,
         wampproto::authenticators::anonymous::AnonymousAuthenticator,
     };
 
@@ -839,21 +839,18 @@ mod restart_tests {
             let router = Router::new();
             router.add_realm("realm", RealmConfig::default()).unwrap();
             let provider_session = signaling
-                .connect("signal", Box::new(JSONSerializerSpec), auth())
+                .connect("signal", Box::new(Codec::Json), auth())
                 .await
                 .unwrap();
             let client_session = signaling
-                .connect("signal", Box::new(JSONSerializerSpec), auth())
+                .connect("signal", Box::new(Codec::Json), auth())
                 .await
                 .unwrap();
             let provider = Provider::start(provider_session, router.clone(), config("to-provider", "to-client"))
                 .await
                 .unwrap();
             assert!(provider.restart_registration.is_some());
-            let backend = router
-                .connect("realm", Box::new(JSONSerializerSpec), auth())
-                .await
-                .unwrap();
+            let backend = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
             backend
                 .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
                 .send()
@@ -863,7 +860,7 @@ mod restart_tests {
                 &client_session,
                 config("to-client", "to-provider"),
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 auth(),
             )
             .await
@@ -892,11 +889,11 @@ mod restart_tests {
         let signaling = Router::new();
         signaling.add_realm("signal", RealmConfig::default()).unwrap();
         let provider_session = signaling
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let caller = signaling
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let provider = Provider::start(provider_session, Router::new(), config("to-provider", "to-client"))
