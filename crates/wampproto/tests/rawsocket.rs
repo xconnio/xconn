@@ -1,14 +1,15 @@
-use wampproto::transports::rawsocket::{self, Handshake, Message, MessageHeader, SerializerID};
+use wampproto::serializers::codec::Codec;
+use wampproto::transports::rawsocket::{self, Handshake, Message, MessageHeader};
 
 #[test]
 fn handshake_wire_layout_covers_every_size_and_serializer() {
     for exponent in 9..=24 {
-        for serializer in [SerializerID::JSON, SerializerID::MSGPACK, SerializerID::CBOR] {
+        for serializer in [Codec::Json, Codec::MsgPack, Codec::Cbor] {
             let expected = vec![0x7f, ((exponent - 9) << 4) | serializer as u8, 0, 0];
             let handshake = Handshake::new(serializer, 1 << exponent);
             assert_eq!(rawsocket::send_handshake(&handshake).unwrap(), expected);
             let decoded = rawsocket::receive_handshake(&expected).unwrap();
-            assert_eq!(decoded.serializer_id() as u8, serializer as u8);
+            assert_eq!(decoded.codec(), serializer);
             assert_eq!(decoded.max_message_size(), 1 << exponent);
         }
     }
@@ -17,7 +18,7 @@ fn handshake_wire_layout_covers_every_size_and_serializer() {
 #[test]
 fn invalid_handshakes_are_rejected() {
     for size in [0, 1, 256, 511, 513, (1 << 24) + 1] {
-        assert!(rawsocket::send_handshake(&Handshake::new(SerializerID::JSON, size)).is_err());
+        assert!(rawsocket::send_handshake(&Handshake::new(Codec::Json, size)).is_err());
     }
     for bytes in [
         vec![],

@@ -8,7 +8,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     sync::{mpsc, watch},
 };
-use wampproto::{transports::rawsocket::SerializerID, types::SessionDetails};
+use wampproto::{serializers::codec::Codec, types::SessionDetails};
 
 // Only QUIC and WebTransport expose unassociated raw streams.
 #[cfg_attr(not(any(feature = "quic", feature = "webtransport")), allow(dead_code))]
@@ -22,7 +22,7 @@ pub async fn serve_stream(
     stream: BoxStream,
     authenticated: watch::Sender<Option<SessionDetails>>,
     raw: mpsc::Sender<AuthenticatedStream>,
-    serializers: &[SerializerID],
+    serializers: &[Codec],
 ) -> Result<(), Error> {
     let mut stream = BufReader::new(stream);
     let first = tokio::time::timeout(Duration::from_secs(10), stream.fill_buf())

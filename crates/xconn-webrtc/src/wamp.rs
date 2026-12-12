@@ -10,8 +10,7 @@ use std::{sync::Arc, time::Duration};
 use xconn::{
     Error, SerializerSpec,
     wampproto::{
-        authenticators::authenticator::ClientAuthenticator,
-        transports::rawsocket::{self as rs},
+        authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec, transports::rawsocket as rs,
     },
     {
         joiner::join,
@@ -182,7 +181,7 @@ impl WebRTCSession {
             let response = channel.read_packet().await.map_err(|e| Error::new(e.to_string()))?;
             let response = rs::receive_handshake(&response)?;
 
-            if response.serializer_id() as u8 != spec.serializer_id() as u8 {
+            if response.codec() != spec.serializer_id() {
                 return Err(Error::new("server selected different serializer"));
             }
 
@@ -312,7 +311,7 @@ async fn accept_handshaken(
     let hs = rs::receive_handshake(&request)?;
     channel
         .send_packet(Bytes::from(rs::send_handshake(&rs::Handshake::new(
-            hs.serializer_id(),
+            hs.codec(),
             rs::DEFAULT_MAX_MSG_SIZE,
         ))?))
         .await
@@ -322,7 +321,7 @@ async fn accept_handshaken(
         channel,
         send_limit: hs.max_message_size(),
     });
-    let serializer = serializer(hs.serializer_id());
+    let serializer = serializer(hs.codec());
     if let Some(authenticated) = authenticated {
         router.accept_notified(peer, serializer, authenticated).await
     } else {
@@ -437,9 +436,9 @@ async fn serve_connection_configured(
 
                         if is_first {
                             let id = match channel.protocol() {
-                                "wamp.2.json" => Some(rs::SerializerID::JSON),
-                                "wamp.2.cbor" => Some(rs::SerializerID::CBOR),
-                                "wamp.2.msgpack" => Some(rs::SerializerID::MSGPACK),
+                                "wamp.2.json" => Some(Codec::Json),
+                                "wamp.2.cbor" => Some(Codec::Cbor),
+                                "wamp.2.msgpack" => Some(Codec::MsgPack),
                                 _ => None,
                             };
 

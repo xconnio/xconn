@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{Mutex, watch};
-use wampproto::transports::rawsocket::{self as rs, SerializerID};
+use wampproto::serializers::codec::Codec;
+use wampproto::transports::rawsocket as rs;
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {
     /// Returns the concrete stream, so a relay can use a transport-specific fast path.
@@ -154,7 +155,7 @@ impl Peer for RawSocketPeer {
     }
 }
 
-pub async fn client_handshake(mut stream: BoxStream, serializer: SerializerID) -> Result<Box<dyn Peer>, Error> {
+pub async fn client_handshake(mut stream: BoxStream, serializer: Codec) -> Result<Box<dyn Peer>, Error> {
     let raw = rs::send_handshake(&rs::Handshake::new(serializer, rs::DEFAULT_MAX_MSG_SIZE))?;
     stream.write_all(&raw).await.map_err(|e| Error::new(e.to_string()))?;
     let mut raw = [0; 4];
@@ -164,7 +165,7 @@ pub async fn client_handshake(mut stream: BoxStream, serializer: SerializerID) -
         .map_err(|e| Error::new(e.to_string()))?;
     let hs = rs::receive_handshake(&raw)?;
 
-    if hs.serializer_id() as u8 != serializer as u8 {
+    if hs.codec() != serializer {
         return Err(Error::new("server selected a different serializer"));
     }
 
@@ -175,14 +176,14 @@ pub async fn client_handshake(mut stream: BoxStream, serializer: SerializerID) -
     ))
 }
 
-pub async fn server_handshake(stream: BoxStream) -> Result<(Box<dyn Peer>, SerializerID), Error> {
+pub async fn server_handshake(stream: BoxStream) -> Result<(Box<dyn Peer>, Codec), Error> {
     server_handshake_with_serializers(stream, &[]).await
 }
 
 pub(crate) async fn server_handshake_with_serializers(
     mut stream: BoxStream,
-    serializers: &[SerializerID],
-) -> Result<(Box<dyn Peer>, SerializerID), Error> {
+    serializers: &[Codec],
+) -> Result<(Box<dyn Peer>, Codec), Error> {
     let mut raw = [0; 4];
     stream
         .read_exact(&mut raw)
@@ -194,10 +195,10 @@ pub(crate) async fn server_handshake_with_serializers(
 pub(crate) async fn server_handshake_header(
     mut stream: BoxStream,
     raw: [u8; 4],
-    serializers: &[SerializerID],
-) -> Result<(Box<dyn Peer>, SerializerID), Error> {
+    serializers: &[Codec],
+) -> Result<(Box<dyn Peer>, Codec), Error> {
     let hs = rs::receive_handshake(&raw)?;
-    if !serializers.is_empty() && !serializers.iter().any(|id| *id as u8 == hs.serializer_id() as u8) {
+    if !serializers.is_empty() && !serializers.contains(&hs.codec()) {
         stream
             .write_all(&[rs::MAGIC, 0x10, 0, 0])
             .await
@@ -205,14 +206,14 @@ pub(crate) async fn server_handshake_header(
         stream.shutdown().await.map_err(|e| Error::new(e.to_string()))?;
         return Err(Error::new("serializer disabled"));
     }
-    let response = rs::send_handshake(&rs::Handshake::new(hs.serializer_id(), rs::DEFAULT_MAX_MSG_SIZE))?;
+    let response = rs::send_handshake(&rs::Handshake::new(hs.codec(), rs::DEFAULT_MAX_MSG_SIZE))?;
     stream
         .write_all(&response)
         .await
         .map_err(|e| Error::new(e.to_string()))?;
     Ok((
         RawSocketPeer::from_stream(stream, rs::DEFAULT_MAX_MSG_SIZE, hs.max_message_size()),
-        hs.serializer_id(),
+        hs.codec(),
     ))
 }
 

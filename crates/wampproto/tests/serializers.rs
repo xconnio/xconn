@@ -1,14 +1,8 @@
 use wampproto::messages::types::Value;
-use wampproto::serializers::{
-    cbor::CBORSerializer, json::JSONSerializer, msgpack::MsgPackSerializer, serializer::Serializer,
-};
+use wampproto::serializers::{codec::Codec, serializer::Serializer};
 
 fn serializers() -> Vec<Box<dyn Serializer>> {
-    vec![
-        Box::new(JSONSerializer {}),
-        Box::new(MsgPackSerializer {}),
-        Box::new(CBORSerializer {}),
-    ]
+    vec![Box::new(Codec::Json), Box::new(Codec::MsgPack), Box::new(Codec::Cbor)]
 }
 
 #[test]
@@ -98,7 +92,7 @@ fn invalid_messages_are_errors_in_every_format() {
 
 #[test]
 fn known_wire_bytes_match_each_serializer() {
-    let message = JSONSerializer {}.deserialize(b"[17,1,2]".to_vec()).unwrap();
+    let message = Codec::Json.deserialize(b"[17,1,2]".to_vec()).unwrap();
     for (serializer, expected) in
         serializers()
             .iter()
@@ -236,12 +230,9 @@ fn borrowed_wire_fields_encode_like_the_schema_layout() {
         };
         assert_eq!(wire, Value::List(layout.clone()));
 
-        for (serializer, codec) in [
-            (Box::new(MsgPackSerializer {}) as Box<dyn Serializer>, Codec::MsgPack),
-            (Box::new(CBORSerializer {}), Codec::Cbor),
-        ] {
+        for codec in [Codec::MsgPack, Codec::Cbor] {
             assert_eq!(
-                serializer.serialize(message.as_ref()).unwrap(),
+                codec.serialize(message.as_ref()).unwrap(),
                 codec.encode(&layout).unwrap()
             );
         }

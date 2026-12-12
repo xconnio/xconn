@@ -3,7 +3,7 @@ use wampproto::{
     acceptor::Acceptor,
     authenticators::{anonymous::AnonymousAuthenticator, server},
     joiner::Joiner,
-    serializers::{cbor::CBORSerializer, json::JSONSerializer, msgpack::MsgPackSerializer, serializer::Serializer},
+    serializers::{codec::Codec, serializer::Serializer},
 };
 
 fn client_roles() -> Json {
@@ -45,9 +45,9 @@ fn router_roles(meta_api: bool) -> Json {
 #[test]
 fn serialized_hello_and_welcome_advertise_only_supported_features() {
     for codec in [
-        Box::new(JSONSerializer {}) as Box<dyn Serializer>,
-        Box::new(CBORSerializer {}),
-        Box::new(MsgPackSerializer {}),
+        Box::new(Codec::Json) as Box<dyn Serializer>,
+        Box::new(Codec::Cbor),
+        Box::new(Codec::MsgPack),
     ] {
         for meta_api in [false, true] {
             let mut client = Joiner::new("realm", codec.clone(), Box::new(AnonymousAuthenticator::default()));

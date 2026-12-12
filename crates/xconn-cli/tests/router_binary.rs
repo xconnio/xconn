@@ -5,6 +5,7 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
+use wampproto::serializers::codec::Codec;
 use xconn::Result as RpcResult;
 use xconn::{client::Client, *};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -516,12 +517,9 @@ async fn tls_listeners_require_trust_and_route_with_valid_certificate() {
                 }
                 let stream = result.unwrap();
                 let peer = if kind == "rawsocket" {
-                    xconn::rawsocket::client_handshake(
-                        Box::new(stream),
-                        wampproto::transports::rawsocket::SerializerID::JSON,
-                    )
-                    .await
-                    .unwrap()
+                    xconn::rawsocket::client_handshake(Box::new(stream), Codec::Json)
+                        .await
+                        .unwrap()
                 } else {
                     use futures_util::StreamExt;
                     let request = tungstenite::ClientRequestBuilder::new(format!("wss://{address}").parse().unwrap())

@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::mpsc;
+use xconn::wampproto::serializers::codec::Codec;
 use xconn::{
     CBORSerializerSpec, JSONSerializerSpec, MsgPackSerializerSpec, SerializerSpec,
     wampproto::authenticators::{
@@ -315,12 +316,16 @@ impl xconn::peer::Peer for SharedPeer {
 
 #[derive(Debug, Clone)]
 struct ForeignSerializer {
-    name: String,
+    codec: Codec,
     callbacks: Arc<ForeignCallbacks>,
     is_static: bool,
 }
 
 impl xconn::wampproto::serializers::serializer::Serializer for ForeignSerializer {
+    fn codec(&self) -> Codec {
+        self.codec
+    }
+
     fn serialize(
         &self,
         message: &dyn xconn::wampproto::messages::message::Message,
@@ -364,17 +369,11 @@ impl xconn::wampproto::serializers::serializer::Serializer for ForeignSerializer
 
 impl xconn::_SerializerSpec for ForeignSerializer {
     fn subprotocol(&self) -> String {
-        format!("wamp.2.{}", self.name)
+        self.codec.subprotocol().into()
     }
 
-    fn serializer_id(&self) -> xconn::wampproto::transports::rawsocket::SerializerID {
-        use xconn::wampproto::transports::rawsocket::SerializerID;
-
-        match self.name.as_str() {
-            "json" => SerializerID::JSON,
-            "msgpack" => SerializerID::MSGPACK,
-            _ => SerializerID::CBOR,
-        }
+    fn serializer_id(&self) -> Codec {
+        self.codec
     }
 
     fn serializer(&self) -> Box<dyn xconn::wampproto::serializers::serializer::Serializer> {
@@ -382,21 +381,17 @@ impl xconn::_SerializerSpec for ForeignSerializer {
     }
 
     fn is_binary(&self) -> bool {
-        self.name != "json"
+        self.codec.is_binary()
     }
 }
 
 pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn SerializerSpec>> {
     match fields.get("serializer") {
         Some(Value::Dict(config)) => {
-            let name = string_field(config, "name")?;
-
-            if !matches!(name.as_str(), "json" | "msgpack" | "cbor") {
-                return Err("unknown serializer".into());
-            }
+            let codec = Codec::from_name(&string_field(config, "name")?).ok_or("unknown serializer")?;
 
             Ok(Box::new(ForeignSerializer {
-                name,
+                codec,
                 callbacks: get_callbacks(handle_field(config, "callback")?)?,
                 is_static: config.get("static") == Some(&Value::Bool(true)),
             }))

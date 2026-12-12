@@ -7,7 +7,6 @@ use wampproto::messages::{
     types::Value,
 };
 use wampproto::serializers::codec::Codec;
-use wampproto::transports::rawsocket::SerializerID;
 use xconn::wampproto;
 
 pub const ENCODE: u32 = 1;
@@ -15,9 +14,9 @@ pub const DECODE: u32 = 2;
 
 fn codec(id: u32) -> Result<Codec, String> {
     match id {
-        id if id == SerializerID::JSON as u32 => Ok(Codec::Json),
-        id if id == SerializerID::MSGPACK as u32 => Ok(Codec::MsgPack),
-        id if id == SerializerID::CBOR as u32 => Ok(Codec::Cbor),
+        id if id == Codec::Json as u32 => Ok(Codec::Json),
+        id if id == Codec::MsgPack as u32 => Ok(Codec::MsgPack),
+        id if id == Codec::Cbor as u32 => Ok(Codec::Cbor),
         _ => Err("unknown serializer ID".into()),
     }
 }

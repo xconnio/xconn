@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
-use wampproto::{authenticators::authenticator::ClientAuthenticator, transports::rawsocket::SerializerID};
+use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec};
 
 // Yamux requires the connection driver to keep polling, independently of any
 // application stream's reads and writes. No mutex guard is held across an await.
@@ -177,12 +177,8 @@ pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
 }
 
 /// Serve a yamux connection with an optional serializer allowlist.
-pub async fn serve_with_serializers(
-    router: Router,
-    stream: BoxStream,
-    serializers: &[SerializerID],
-) -> Result<(), Error> {
-    let serializers: Arc<[SerializerID]> = serializers.into();
+pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
+    let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, ::yamux::Mode::Server);
     #[cfg(feature = "rpc-streams")]
     let (authenticated, _) = watch::channel(None);
@@ -216,7 +212,7 @@ pub async fn serve_with_serializers(
 }
 
 #[cfg(not(feature = "rpc-streams"))]
-async fn serve_wamp_stream(router: Router, stream: BoxStream, serializers: &[SerializerID]) {
+async fn serve_wamp_stream(router: Router, stream: BoxStream, serializers: &[Codec]) {
     let handshake = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         server_handshake_with_serializers(stream, serializers),

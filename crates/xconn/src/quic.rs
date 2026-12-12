@@ -13,7 +13,7 @@ use tokio::{
     sync::{Mutex, mpsc, watch},
     task::JoinHandle,
 };
-use wampproto::transports::rawsocket::SerializerID;
+use wampproto::serializers::codec::Codec;
 
 pub const ALPN: &[u8] = b"wamp.2.quic";
 
@@ -203,7 +203,7 @@ impl Listener {
         addr: SocketAddr,
         certificates: Vec<Vec<u8>>,
         private_key: Vec<u8>,
-        serializers: Vec<SerializerID>,
+        serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let certificate = certificates
             .first()
@@ -244,7 +244,7 @@ impl Listener {
         addr: SocketAddr,
         config: quinn::ServerConfig,
         certificate: Vec<u8>,
-        serializers: Vec<SerializerID>,
+        serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let endpoint = super::udp::endpoint(addr, Some(config)).map_err(|e| Error::new(e.to_string()))?;
         Self::with_source(router, endpoint, Source::Endpoint, certificate, serializers)
@@ -255,7 +255,7 @@ impl Listener {
         endpoint: quinn::Endpoint,
         mut source: Source,
         certificate: Vec<u8>,
-        serializers: Vec<SerializerID>,
+        serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let incoming = endpoint.clone();
@@ -263,7 +263,7 @@ impl Listener {
         let (notifications, authenticated_connections) = mpsc::channel(64);
         let notifications_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = notifications_enabled.clone();
-        let serializers: Arc<[SerializerID]> = serializers.into();
+        let serializers: Arc<[Codec]> = serializers.into();
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
 

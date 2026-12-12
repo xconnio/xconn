@@ -6,11 +6,8 @@ use wampproto::messages::call::Call;
 #[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
 pub use wampproto::messages::types::Value;
-use wampproto::serializers::cbor::CBORSerializer;
-use wampproto::serializers::json::JSONSerializer;
-use wampproto::serializers::msgpack::MsgPackSerializer;
+use wampproto::serializers::codec::Codec;
 use wampproto::serializers::serializer::Serializer;
-use wampproto::transports::rawsocket::SerializerID;
 
 #[derive(Debug)]
 pub struct Error {
@@ -90,7 +87,7 @@ impl SessionDetails {
 pub trait _SerializerSpec: Debug + Sync + Send {
     fn subprotocol(&self) -> String;
 
-    fn serializer_id(&self) -> SerializerID;
+    fn serializer_id(&self) -> Codec;
 
     fn serializer(&self) -> Box<dyn Serializer>;
 
@@ -124,12 +121,12 @@ impl _SerializerSpec for JSONSerializerSpec {
         "wamp.2.json".to_string()
     }
 
-    fn serializer_id(&self) -> SerializerID {
-        SerializerID::JSON
+    fn serializer_id(&self) -> Codec {
+        Codec::Json
     }
 
     fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(JSONSerializer {})
+        Box::new(Codec::Json)
     }
 
     fn is_binary(&self) -> bool {
@@ -145,12 +142,12 @@ impl _SerializerSpec for CBORSerializerSpec {
         "wamp.2.cbor".to_string()
     }
 
-    fn serializer_id(&self) -> SerializerID {
-        SerializerID::CBOR
+    fn serializer_id(&self) -> Codec {
+        Codec::Cbor
     }
 
     fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(CBORSerializer {})
+        Box::new(Codec::Cbor)
     }
 
     fn is_binary(&self) -> bool {
@@ -166,12 +163,12 @@ impl _SerializerSpec for MsgPackSerializerSpec {
         "wamp.2.msgpack".to_string()
     }
 
-    fn serializer_id(&self) -> SerializerID {
-        SerializerID::MSGPACK
+    fn serializer_id(&self) -> Codec {
+        Codec::MsgPack
     }
 
     fn serializer(&self) -> Box<dyn Serializer> {
-        Box::new(MsgPackSerializer {})
+        Box::new(Codec::MsgPack)
     }
 
     fn is_binary(&self) -> bool {

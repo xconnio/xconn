@@ -4,8 +4,7 @@ use super::{
     peer::{MemoryPeer, Peer},
     session::Session,
 };
-use crate::_SerializerSpec;
-use crate::{CBORSerializerSpec, Error, JSONSerializerSpec, MsgPackSerializerSpec, SerializerSpec};
+use crate::{Error, SerializerSpec};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -29,7 +28,7 @@ use wampproto::{
         types::{Error as AuthenticationError, Value},
     },
     routing::{MatchPolicy, RoutedMessage},
-    serializers::serializer::Serializer,
+    serializers::{codec::Codec, serializer::Serializer},
     types::SessionDetails,
 };
 
@@ -914,14 +913,8 @@ async fn reject_unknown_realm(peer: &dyn Peer, serializer: &dyn Serializer) -> R
     Err(Error::new("no such realm"))
 }
 
-pub fn serializer(id: wampproto::transports::rawsocket::SerializerID) -> Box<dyn Serializer> {
-    use wampproto::transports::rawsocket::SerializerID;
-
-    match id {
-        SerializerID::JSON => JSONSerializerSpec.serializer(),
-        SerializerID::CBOR => CBORSerializerSpec.serializer(),
-        SerializerID::MSGPACK => MsgPackSerializerSpec.serializer(),
-    }
+pub fn serializer(codec: Codec) -> Box<dyn Serializer> {
+    Box::new(codec)
 }
 
 impl Realm {

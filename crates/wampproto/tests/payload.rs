@@ -7,7 +7,7 @@ use wampproto::{
         types::{ByteArray, Value},
     },
     serializers::{
-        json::JSONSerializer,
+        codec::Codec,
         payload::{self, OpaquePayload, Payload},
         serializer::Serializer,
     },
@@ -15,9 +15,7 @@ use wampproto::{
 };
 
 fn message(wire: serde_json::Value) -> Box<dyn Message> {
-    JSONSerializer {}
-        .deserialize(serde_json::to_vec(&wire).unwrap())
-        .unwrap()
+    Codec::Json.deserialize(serde_json::to_vec(&wire).unwrap()).unwrap()
 }
 
 fn known_payloads() -> Vec<(u8, Vec<u8>)> {
@@ -98,8 +96,8 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
                 assert_eq!(payload.data(), data);
             }
             // A standard serializer always sees usable decoded arguments, even for opaque messages.
-            let bytes = JSONSerializer {}.serialize(result.message.as_ref()).unwrap();
-            let result = JSONSerializer {}.deserialize(bytes).unwrap();
+            let bytes = Codec::Json.serialize(result.message.as_ref()).unwrap();
+            let result = Codec::Json.deserialize(bytes).unwrap();
             assert_eq!(result.marshal()[3], Value::List(vec![Value::Int(1), Value::Int(2)]));
         }
     }
@@ -109,7 +107,7 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
 fn raw_binary_cannot_be_silently_coerced_by_json() {
     let payload = OpaquePayload::new(0, b"valid UTF8 bytes".to_vec()).unwrap();
     let call = PayloadMessage::new(message(serde_json::json!([48, 1, {}, "add"])), payload).unwrap();
-    assert!(JSONSerializer {}.serialize(&call).is_err());
+    assert!(Codec::Json.serialize(&call).is_err());
     let mut dealer = Dealer::new();
     for id in [1, 2] {
         dealer

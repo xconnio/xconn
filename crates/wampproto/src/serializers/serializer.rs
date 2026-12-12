@@ -1,13 +1,20 @@
 use crate::messages::message::Message;
 use crate::messages::types::Error;
+use crate::serializers::codec::Codec;
 use std::fmt::Debug;
 
 pub trait Serializer: XClone + Debug + Send + Sync {
+    /// The wire format, which sets the handshake ID, subprotocol and frame type.
+    fn codec(&self) -> Codec;
+
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error>;
 
     fn deserialize(&self, payload: Vec<u8>) -> Result<Box<dyn Message>, Error>;
 
-    fn is_static(&self) -> bool;
+    /// Whether this serializer encodes RPC payloads itself, so peers should get the original bytes.
+    fn is_static(&self) -> bool {
+        false
+    }
 }
 
 pub trait XClone {
