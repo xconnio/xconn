@@ -24,6 +24,13 @@ and `--kwarg`.
 xconn call example.echo --payload '{"args":["42"],"kwargs":{"ready":true}}'
 ```
 
+`--quiet` stops `call`, `register` and `subscribe` from printing payloads, so
+printing doesn't slow a throughput test:
+
+```sh
+time xconn call example.echo --repeat 25000 --quiet
+```
+
 `xconn keygen` prints a cryptosign key pair. Use `xconn keygen --output-file my-key`
 to create `my-key` and `my-key.pub`. Configure the router with the public key,
 then pass `--authid <ID> --private-key-file my-key` to a client command.

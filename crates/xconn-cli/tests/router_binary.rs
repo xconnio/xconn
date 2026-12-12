@@ -1974,3 +1974,35 @@ iam:
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn quiet_calls_print_nothing() {
+    let files = Files::new();
+    let (mut child, address) = start(&files.config("websocket", "json")).await;
+    let url = format!("ws://{address}");
+    let callee = client(Box::new(Codec::Json)).connect(&url, "realm").await.unwrap();
+    callee
+        .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+        .send()
+        .await
+        .unwrap();
+
+    for (quiet, printed) in [(false, true), (true, false)] {
+        let mut args = vec![
+            "call", "echo", "hello", "--repeat", "3", "--realm", "realm", "--url", &url,
+        ];
+        if quiet {
+            args.push("--quiet");
+        }
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(!output.stdout.is_empty(), printed);
+    }
+
+    callee.leave().await.unwrap();
+    child.kill().await.unwrap();
+}
