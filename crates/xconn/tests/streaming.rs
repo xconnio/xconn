@@ -394,7 +394,7 @@ async fn concurrent_call_ids_follow_wire_order() {
 
         async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
             let codec = Codec::Json;
-            let wire = codec.deserialize(data).unwrap().marshal();
+            let wire = codec.deserialize(data).unwrap().marshal().unwrap();
             if wire[0] != Value::Int(48) {
                 return Ok(());
             }
@@ -460,7 +460,11 @@ async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
             })
             .await
             .unwrap();
-        let wire = Codec::Json.deserialize(remote.read().await.unwrap()).unwrap().marshal();
+        let wire = Codec::Json
+            .deserialize(remote.read().await.unwrap())
+            .unwrap()
+            .marshal()
+            .unwrap();
         let Value::Int(id) = wire[1] else {
             panic!("missing request ID")
         };

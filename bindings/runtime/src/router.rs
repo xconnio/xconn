@@ -38,6 +38,9 @@ fn permissions(value: &Value) -> Result<Vec<xconn::router::Permission>> {
 fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::Authorizer> {
     let callbacks = get_callbacks(handle_field(fields, "callback")?)?;
     Ok(Arc::new(move |details, message| {
+        let Ok(wire) = message.marshal() else {
+            return false;
+        };
         let response = callbacks.call(
             "authorize",
             object_value([
@@ -47,7 +50,7 @@ fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::
                 ("authrole", Value::Str(details.auth_role.clone())),
                 ("authmethod", Value::Str(details.auth_method.clone())),
                 ("authextra", Value::Dict(details.auth_extra.clone())),
-                ("message", Value::List(message.marshal())),
+                ("message", Value::List(wire)),
             ]),
         );
         matches!(response, Ok(Value::Bool(true)))

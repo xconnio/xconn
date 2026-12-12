@@ -54,13 +54,14 @@ fn serialized_hello_and_welcome_advertise_only_supported_features() {
             let mut router =
                 Acceptor::new(codec.clone(), Box::new(server::AnonymousAuthenticator)).with_session_meta_api(meta_api);
             let hello = client.send_hello().unwrap();
-            let wire = codec.deserialize(hello.clone()).unwrap().marshal();
+            let wire = codec.deserialize(hello.clone()).unwrap().marshal().unwrap();
             let wire: Json = serde_json::to_value(wire).unwrap();
             assert_eq!(wire[2]["roles"], client_roles());
 
             let (welcome, welcomed) = router.receive(hello).unwrap();
             assert!(welcomed);
-            let wire: Json = serde_json::to_value(codec.deserialize(welcome.clone()).unwrap().marshal()).unwrap();
+            let wire: Json =
+                serde_json::to_value(codec.deserialize(welcome.clone()).unwrap().marshal().unwrap()).unwrap();
             assert_eq!(wire[2]["roles"], router_roles(meta_api));
             assert_eq!(
                 serde_json::to_value(&router.session_details().unwrap().roles).unwrap(),

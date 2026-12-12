@@ -97,7 +97,7 @@ mod tests {
             Value::List(vec![Value::UInt(42), Value::UInt(u64::MAX), Value::Int(-1)]),
         ])
         .unwrap();
-        let wire = message.marshal();
+        let wire = message.marshal().unwrap();
         assert_eq!(wire[0], Value::Int(50));
         assert_eq!(wire[1], Value::Int(7));
         assert_eq!(

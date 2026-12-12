@@ -76,7 +76,7 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
             let call = PayloadMessage::new(message(serde_json::json!([48, 2, {}, "add"])), opaque.clone()).unwrap();
             let invocation = dealer.receive_message(1, Box::new(call)).unwrap().unwrap();
             assert_eq!(invocation.recipient, 2);
-            let fields = invocation.message.marshal();
+            let fields = invocation.message.marshal().unwrap();
             assert_eq!(fields[4], Value::List(vec![Value::Int(1), Value::Int(2)]));
             if static_peer {
                 let payload = invocation.message.opaque_payload().unwrap();
@@ -98,7 +98,10 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
             // A standard serializer always sees usable decoded arguments, even for opaque messages.
             let bytes = Codec::Json.serialize(result.message.as_ref()).unwrap();
             let result = Codec::Json.deserialize(bytes).unwrap();
-            assert_eq!(result.marshal()[3], Value::List(vec![Value::Int(1), Value::Int(2)]));
+            assert_eq!(
+                result.marshal().unwrap()[3],
+                Value::List(vec![Value::Int(1), Value::Int(2)])
+            );
         }
     }
 }

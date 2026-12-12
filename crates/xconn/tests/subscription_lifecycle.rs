@@ -29,7 +29,7 @@ impl Fixture {
 
     async fn request(&self) -> (i64, i64) {
         let data = self.broker.read().await.unwrap();
-        let wire = Codec::Json.deserialize(data).unwrap().marshal();
+        let wire = Codec::Json.deserialize(data).unwrap().marshal().unwrap();
         let (Value::Int(code), Value::Int(id)) = (&wire[0], &wire[1]) else {
             panic!("invalid request")
         };

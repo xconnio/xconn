@@ -754,7 +754,11 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
         };
         replacement.write(codec.serialize(&request).unwrap()).await.unwrap();
         let response = codec.deserialize(replacement.read().await.unwrap()).unwrap();
-        assert!(response.as_any().is::<Registered>(), "{:?}", response.marshal());
+        assert!(
+            response.as_any().is::<Registered>(),
+            "{:?}",
+            response.marshal().unwrap()
+        );
         replacement.close().await.unwrap();
         router.close();
         let mut invalid = details.clone();
@@ -839,7 +843,11 @@ async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport
         );
         let calling = session.clone();
         let call = tokio::spawn(async move { calling.call("echo").option("receive_progress", false).send().await });
-        let wire = Codec::Json.deserialize(remote.read().await.unwrap()).unwrap().marshal();
+        let wire = Codec::Json
+            .deserialize(remote.read().await.unwrap())
+            .unwrap()
+            .marshal()
+            .unwrap();
         let Value::Int(id) = wire[1] else {
             panic!("missing request ID")
         };
@@ -917,6 +925,111 @@ async fn send_when_available_retries_only_missing_procedures() {
             .unwrap_err();
         assert_eq!(timeout.message, "procedure call timed out");
         assert!(invoked.load(Ordering::Relaxed));
+        router.close();
+    })
+    .await;
+}
+
+/// A raw MessagePack peer joined to `realm` with `role`.
+async fn raw_peer(router: &Router, role: &str) -> Box<dyn xconn::peer::Peer> {
+    let (peer, remote) = xconn::peer::MemoryPeer::pair(8);
+    let serving = router.clone();
+    tokio::spawn(async move { serving.accept(peer, Box::new(Codec::MsgPack)).await });
+    let hello = Value::List(vec![
+        Value::Int(1),
+        Value::Str("realm".into()),
+        Value::Dict(HashMap::from([(
+            "roles".into(),
+            Value::Dict(HashMap::from([(role.into(), Value::Dict(HashMap::new()))])),
+        )])),
+    ]);
+    remote.write(Codec::MsgPack.encode(&hello).unwrap()).await.unwrap();
+    let welcome = Codec::MsgPack.deserialize(remote.read().await.unwrap()).unwrap();
+    assert_eq!(welcome.message_type(), Value::Int(2));
+    remote
+}
+
+/// `wire` in MessagePack with its last element, the args, replaced by `[0xc1]`: 0xc1 is never
+/// valid MessagePack. A padded first dict keeps the payload encoded until it is routed.
+fn malformed(mut wire: Vec<Value>, dict: usize) -> Vec<u8> {
+    let pad = Value::Str("x".repeat(wampproto::serializers::frame::ENCODED_MIN));
+    wire[dict] = Value::Dict(HashMap::from([("pad".into(), pad)]));
+    wire.push(Value::List(vec![Value::Str("@".into())]));
+    let mut frame = Codec::MsgPack.encode(&Value::List(wire)).unwrap();
+    let at = frame.len() - 2;
+    assert_eq!(&frame[at..], b"\xa1@");
+    frame.truncate(at);
+    frame.push(0xc1);
+    frame
+}
+
+#[tokio::test]
+async fn a_malformed_payload_disconnects_its_sender_not_the_recipient() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let callee = router.connect("realm", Box::new(Codec::MsgPack), auth()).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        callee
+            .register("echo", move |invocation| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async move { RpcResult::new(invocation.args, invocation.kwargs) }
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let remote = raw_peer(&router, "caller").await;
+        let call = vec![Value::Int(48), Value::Int(1), Value::Null, Value::Str("echo".into())];
+        remote.write(malformed(call, 2)).await.unwrap();
+        while let Ok(data) = remote.read().await {
+            assert_eq!(
+                Codec::MsgPack.deserialize(data).unwrap().message_type(),
+                Value::Int(3),
+                "only an ABORT may precede the disconnect"
+            );
+        }
+
+        let caller = router.connect("realm", Box::new(Codec::Cbor), auth()).await.unwrap();
+        let result = caller.call("echo").arg("ok").send().await.unwrap();
+        assert!(result.error.is_none());
+        assert_eq!(result.args, Some(vec![Value::Str("ok".into())]));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        router.close();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_malformed_yield_fails_the_call() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let remote = raw_peer(&router, "callee").await;
+        let register = Value::List(vec![
+            Value::Int(64),
+            Value::Int(1),
+            Value::Dict(HashMap::new()),
+            Value::Str("echo".into()),
+        ]);
+        remote.write(Codec::MsgPack.encode(&register).unwrap()).await.unwrap();
+        let registered = Codec::MsgPack.deserialize(remote.read().await.unwrap()).unwrap();
+        assert_eq!(registered.message_type(), Value::Int(65));
+
+        let caller = router.connect("realm", Box::new(Codec::MsgPack), auth()).await.unwrap();
+        let call = tokio::spawn(async move { caller.call("echo").send().await });
+        let invocation = Codec::MsgPack.deserialize(remote.read().await.unwrap()).unwrap();
+        let wire = invocation.marshal().unwrap();
+        let reply = vec![Value::Int(70), wire[1].clone(), Value::Null];
+        remote.write(malformed(reply, 2)).await.unwrap();
+
+        let failed = match call.await.unwrap() {
+            Ok(result) => result.error.is_some(),
+            Err(_) => true,
+        };
+        assert!(failed, "the call must fail, not hang");
         router.close();
     })
     .await;

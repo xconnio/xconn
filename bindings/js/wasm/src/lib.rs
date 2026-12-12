@@ -67,7 +67,7 @@ fn describe(message: &dyn Message) -> Result<JsValue, JsValue> {
         return Err(error("invalid message code"));
     };
     let layout = schema::schema(code).ok_or_else(|| error("unknown message"))?;
-    let mut wire = message.marshal();
+    let mut wire = message.marshal().map_err(error)?;
     let mut fields = layout
         .parse(&Value::List(wire.clone()))
         .map_err(|errors| error(errors.join(", ")))?;

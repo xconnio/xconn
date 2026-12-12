@@ -333,7 +333,7 @@ impl xconn::wampproto::serializers::serializer::Serializer for ForeignSerializer
 
         match self
             .callbacks
-            .call("serialize", Value::List(message.marshal()))
+            .call("serialize", Value::List(message.marshal()?))
             .map_err(error)?
         {
             Value::Bytes(bytes) => Ok(bytes.0),

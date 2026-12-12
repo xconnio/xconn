@@ -95,7 +95,7 @@ pub(crate) fn call(method: &str, args: &[Value]) -> Result<Value> {
         )),
         "encode_packet" => {
             let m = message(a(1)?)?;
-            let wire = m.marshal();
+            let wire = m.marshal().map_err(err)?;
             let codec = super::codec(serializer_id(a(0)?)?)?;
 
             if matches!(codec, wampproto::serializers::codec::Codec::Json)

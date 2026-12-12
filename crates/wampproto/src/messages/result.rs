@@ -35,6 +35,14 @@ impl Message for Result_ {
         MESSAGE_TYPE_RESULT
     }
 
+    fn payload(&self) -> Option<&Payload> {
+        Some(&self.payload)
+    }
+
+    fn payload_mut(&mut self) -> Option<&mut Payload> {
+        Some(&mut self.payload)
+    }
+
     fn wire(&self) -> Vec<Field<'_>> {
         let mut wire = vec![Field::Int(50), Field::Int(self.request_id), Field::Dict(&self.details)];
         self.payload.push_wire(&mut wire);

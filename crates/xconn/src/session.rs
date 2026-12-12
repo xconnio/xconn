@@ -504,7 +504,14 @@ impl Session {
                     }
                 }
                 _ => {
-                    let wire = msg.marshal();
+                    // Only the small replies are marshalled; a RESULT's payload is left to its reader.
+                    let wire = match code {
+                        8 | 50 => Vec::new(),
+                        _ => match msg.marshal() {
+                            Ok(wire) => wire,
+                            Err(_) => return false,
+                        },
+                    };
                     let (kind, id) = if code == 8 {
                         let error = msg.as_any().downcast_ref::<ProtocolError>().unwrap();
                         (
@@ -524,13 +531,12 @@ impl Session {
                             67 => 66,
                             _ => return false,
                         };
-                        (
-                            kind,
-                            match wire.get(1) {
-                                Some(Value::Int(v)) => *v,
-                                _ => return false,
-                            },
-                        )
+                        let id = match (code, wire.get(1)) {
+                            (50, _) => msg.as_any().downcast_ref::<Result_>().unwrap().request_id,
+                            (_, Some(Value::Int(v))) => *v,
+                            _ => return false,
+                        };
+                        (kind, id)
                     };
                     let key = (kind, id);
                     let progress = code == 50

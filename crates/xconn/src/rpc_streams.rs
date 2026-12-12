@@ -187,6 +187,10 @@ impl Registry {
         message: &dyn wampproto::messages::message::Message,
     ) -> Result<(), Error> {
         use wampproto::messages::{invocation::Invocation, result::Result_};
+        // A reference hidden behind escapes is not granted, which only stops its own stream.
+        if message.payload().is_some_and(|payload| !payload.may_contain(KEY)) {
+            return Ok(());
+        }
         if let Some(invocation) = message.as_any().downcast_ref::<Invocation>() {
             self.grant(
                 source,

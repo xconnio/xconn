@@ -1,0 +1,122 @@
+//! MessagePack.
+use super::frame::{self, Check, Format, Header, Kind};
+use crate::messages::types::{Error, Value};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, DeserializeSeed},
+};
+use std::{fmt, io::Cursor};
+
+/// rmp_serde's nesting limit for a whole message. A payload element sits one level inside the
+/// message array, so it is read with one level less.
+const DEPTH: usize = 1024;
+
+pub(crate) struct MsgPack;
+
+fn error(e: impl fmt::Display) -> Error {
+    Error::new(e.to_string())
+}
+
+fn value(frame: &[u8], pos: &mut usize) -> Result<Value, Error> {
+    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&frame[*pos..]));
+    decoder.set_max_depth(DEPTH - 1);
+    let value = Value::deserialize(&mut decoder).map_err(error)?;
+    *pos += decoder.position() as usize;
+    Ok(value)
+}
+
+impl Format for MsgPack {
+    fn encode<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<(), Error> {
+        rmp_serde::encode::write(out, value).map_err(error)
+    }
+
+    fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+        let mut decoder = rmp_serde::Deserializer::new(Cursor::new(bytes));
+        let value = T::deserialize(&mut decoder).map_err(error)?;
+
+        if decoder.position() != bytes.len() as u64 {
+            return Err(Error::new("trailing data after MessagePack value"));
+        }
+
+        Ok(value)
+    }
+
+    fn header(frame: &[u8]) -> Result<Option<Header>, Error> {
+        let mut reader = frame;
+        let Ok(len) = rmp::decode::read_array_len(&mut reader) else {
+            return Ok(None);
+        };
+        let mut pos = frame.len() - reader.len();
+        frame::binary_header(frame, len as usize, &mut pos, value)
+    }
+
+    fn elements(bytes: &[u8], count: usize) -> Result<Vec<Value>, Error> {
+        frame::binary_elements(bytes, count, value)
+    }
+
+    fn check(bytes: &[u8], count: usize) -> Result<(), Error> {
+        let mut pos = 0;
+
+        for &kind in Kind::payload(count)? {
+            let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes[pos..]));
+            decoder.set_max_depth(DEPTH - 1);
+            Check(kind).deserialize(&mut decoder).map_err(error)?;
+            pos += decoder.position() as usize;
+        }
+
+        if pos == bytes.len() {
+            Ok(())
+        } else {
+            Err(Error::new("trailing data after message"))
+        }
+    }
+
+    fn begin(out: &mut Vec<u8>, len: usize) -> Result<(), Error> {
+        let len = u32::try_from(len).map_err(|_| Error::new("message too long"))?;
+        rmp::encode::write_array_len(out, len).map(|_| ()).map_err(error)
+    }
+}
+
+/// Keep `Int` and `UInt` apart, where the default encoding writes non-negative integers alike.
+pub(crate) fn encode_preserving_integers(value: &Value) -> Result<Vec<u8>, Error> {
+    fn write(out: &mut Vec<u8>, value: &Value, depth: usize) -> Result<(), Error> {
+        if depth > 64 {
+            return Err(Error::new("value nesting exceeds 64"));
+        }
+
+        match value {
+            Value::Int(v) => rmp::encode::write_i64(out, *v).map_err(error)?,
+            Value::UInt(v) => rmp::encode::write_u64(out, *v).map_err(error)?,
+            Value::List(values) => {
+                rmp::encode::write_array_len(
+                    out,
+                    u32::try_from(values.len()).map_err(|_| Error::new("array too large"))?,
+                )
+                .map_err(error)?;
+
+                for value in values {
+                    write(out, value, depth + 1)?;
+                }
+            }
+            Value::Dict(values) => {
+                rmp::encode::write_map_len(
+                    out,
+                    u32::try_from(values.len()).map_err(|_| Error::new("dictionary too large"))?,
+                )
+                .map_err(error)?;
+
+                for (key, value) in values {
+                    rmp::encode::write_str(out, key).map_err(error)?;
+                    write(out, value, depth + 1)?;
+                }
+            }
+            _ => out.extend(rmp_serde::to_vec(value).map_err(error)?),
+        }
+
+        Ok(())
+    }
+
+    let mut out = Vec::new();
+    write(&mut out, value, 0)?;
+    Ok(out)
+}
