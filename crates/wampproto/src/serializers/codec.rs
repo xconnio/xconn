@@ -1,15 +1,86 @@
-//! Value encoding shared by message serializers and language bindings.
-//! This layer encodes data without parsing or normalizing WAMP messages.
+//! The WAMP serializers: their ids, names and subprotocols, value encoding
+//! shared with language bindings, and the message serializer for each.
 
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::messages::message::Message;
 use crate::messages::types::Error;
+use crate::serializers::helpers::to_message;
+use crate::serializers::serializer::Serializer;
 
-#[derive(Debug, Clone, Copy)]
+/// Discriminants are the serializer IDs of the RawSocket handshake and of `x_payload_serializer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum Codec {
-    Json,
-    MsgPack,
-    Cbor,
+    Json = 1,
+    MsgPack = 2,
+    Cbor = 3,
+}
+
+impl Codec {
+    pub const ALL: [Codec; 3] = [Codec::Json, Codec::MsgPack, Codec::Cbor];
+
+    pub fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_id(id: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|codec| codec.id() == id)
+    }
+
+    /// `json`, `msgpack` or `cbor`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::MsgPack => "msgpack",
+            Self::Cbor => "cbor",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|codec| codec.name() == name)
+    }
+
+    /// The WebSocket subprotocol, such as `wamp.2.json`.
+    pub fn subprotocol(self) -> &'static str {
+        match self {
+            Self::Json => "wamp.2.json",
+            Self::MsgPack => "wamp.2.msgpack",
+            Self::Cbor => "wamp.2.cbor",
+        }
+    }
+
+    pub fn from_subprotocol(subprotocol: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|codec| codec.subprotocol() == subprotocol)
+    }
+
+    pub fn is_binary(self) -> bool {
+        self != Self::Json
+    }
+}
+
+impl Serializer for Codec {
+    fn codec(&self) -> Codec {
+        *self
+    }
+
+    fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
+        let fields = message.wire();
+
+        if *self == Self::Json && fields.iter().any(|field| field.contains_binary()) {
+            return Err(Error::new("JSON does not support binary values"));
+        }
+
+        self.encode(&fields)
+            .map_err(|_| Error::new(format!("failed to serialize message {:?}", message.message_type())))
+    }
+
+    fn deserialize(&self, payload: Vec<u8>) -> Result<Box<dyn Message>, Error> {
+        let fields = self
+            .decode(&payload)
+            .map_err(|e| Error::new(format!("failed to deserialize message {e}")))?;
+        to_message(fields)
+    }
 }
 
 impl Codec {

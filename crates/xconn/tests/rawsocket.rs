@@ -2,7 +2,8 @@
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::rawsocket::{RawSocketPeer, client_handshake};
-use xconn::wampproto::transports::rawsocket::{self as rs, SerializerID};
+use xconn::wampproto::serializers::codec::Codec;
+use xconn::wampproto::transports::rawsocket as rs;
 
 #[tokio::test]
 async fn fragmented_handshake_frames_and_ping_pong() {
@@ -12,7 +13,7 @@ async fn fragmented_handshake_frames_and_ping_pong() {
             let mut request = [0; 4];
             server.read_exact(&mut request).await.unwrap();
             rs::receive_handshake(&request).unwrap();
-            let response = rs::send_handshake(&rs::Handshake::new(SerializerID::JSON, 512)).unwrap();
+            let response = rs::send_handshake(&rs::Handshake::new(Codec::Json, 512)).unwrap();
             for byte in response {
                 server.write_all(&[byte]).await.unwrap();
                 tokio::task::yield_now().await;
@@ -37,7 +38,7 @@ async fn fragmented_handshake_frames_and_ping_pong() {
                 tokio::task::yield_now().await;
             }
         });
-        let peer = client_handshake(Box::new(client), SerializerID::JSON).await.unwrap();
+        let peer = client_handshake(Box::new(client), Codec::Json).await.unwrap();
         assert!(peer.write(vec![0; 513]).await.is_err());
         assert_eq!(peer.read().await.unwrap(), b"msg");
         serving.await.unwrap();

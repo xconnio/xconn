@@ -16,7 +16,7 @@ use wampproto::{
         schema,
         types::{Error, Value},
     },
-    serializers::{helpers::to_message, json::JSONSerializer, serializer::Serializer},
+    serializers::{codec::Codec, helpers::to_message, serializer::Serializer},
     transports::rawsocket,
 };
 use wasm_bindgen::{JsCast, prelude::*};
@@ -91,11 +91,11 @@ fn describe(message: &dyn Message) -> Result<JsValue, JsValue> {
 
 fn serializer(name: &str) -> Result<Box<dyn Serializer>, JsValue> {
     match name {
-        "json" => Ok(Box::new(JSONSerializer {})),
+        "json" => Ok(Box::new(Codec::Json)),
         #[cfg(feature = "binary-codecs")]
-        "cbor" => Ok(Box::new(wampproto::serializers::cbor::CBORSerializer {})),
+        "cbor" => Ok(Box::new(wampproto::serializers::codec::Codec::Cbor)),
         #[cfg(feature = "binary-codecs")]
-        "msgpack" => Ok(Box::new(wampproto::serializers::msgpack::MsgPackSerializer {})),
+        "msgpack" => Ok(Box::new(wampproto::serializers::codec::Codec::MsgPack)),
         _ => Err(error("serializer is not included in this build")),
     }
 }
@@ -386,7 +386,7 @@ impl PacketCrypto {
 #[wasm_bindgen]
 pub struct RawSocketFraming {
     receive_limit: usize,
-    serializer: rawsocket::SerializerID,
+    serializer: Codec,
     send_limit: usize,
 }
 
@@ -399,9 +399,9 @@ impl RawSocketFraming {
             return Err(error("invalid RawSocket receive limit"));
         }
         let serializer = match codec {
-            "json" => rawsocket::SerializerID::JSON,
-            "msgpack" => rawsocket::SerializerID::MSGPACK,
-            "cbor" => rawsocket::SerializerID::CBOR,
+            "json" => Codec::Json,
+            "msgpack" => Codec::MsgPack,
+            "cbor" => Codec::Cbor,
             _ => return Err(error("unsupported RawSocket codec")),
         };
         Ok(Self {
@@ -417,7 +417,7 @@ impl RawSocketFraming {
 
     pub fn accept_handshake(&mut self, data: &[u8]) -> Result<(), JsValue> {
         let handshake = rawsocket::receive_handshake(data).map_err(error)?;
-        if handshake.serializer_id() as u8 != self.serializer as u8 {
+        if handshake.codec() != self.serializer {
             return Err(error("server selected another serializer"));
         }
         self.send_limit = handshake.max_message_size();

@@ -2,10 +2,10 @@ use wampproto::authenticators::{
     anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, ticket::TicketAuthenticator,
 };
 use wampproto::joiner::Joiner;
-use wampproto::serializers::json::JSONSerializer;
+use wampproto::serializers::codec::Codec;
 
 fn joiner(auth: Box<dyn ClientAuthenticator>) -> Joiner {
-    Joiner::new("realm", Box::new(JSONSerializer {}), auth)
+    Joiner::new("realm", Box::new(Codec::Json), auth)
 }
 
 fn welcome(realm: Option<&str>) -> Vec<u8> {

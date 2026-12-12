@@ -14,7 +14,8 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use tokio_rustls::TlsAcceptor;
-use wampproto::transports::rawsocket::{self as rs, SerializerID};
+use wampproto::serializers::codec::Codec;
+use wampproto::transports::rawsocket as rs;
 use xconn::{
     quic,
     quic_webtransport::{self, Identity},
@@ -182,7 +183,7 @@ impl Listener {
 
 enum Established {
     Yamux(BoxStream),
-    Session(Box<dyn xconn::peer::Peer>, SerializerID),
+    Session(Box<dyn xconn::peer::Peer>, Codec),
 }
 
 pub struct StreamListener {
@@ -398,15 +399,15 @@ impl StreamListener {
     }
 }
 
-fn codec(name: &str) -> SerializerID {
+fn codec(name: &str) -> Codec {
     match name {
-        "json" => SerializerID::JSON,
-        "cbor" => SerializerID::CBOR,
-        _ => SerializerID::MSGPACK,
+        "json" => Codec::Json,
+        "cbor" => Codec::Cbor,
+        _ => Codec::MsgPack,
     }
 }
 
-fn codecs(config: &Transport) -> Vec<SerializerID> {
+fn codecs(config: &Transport) -> Vec<Codec> {
     config
         .serializers
         .as_deref()
@@ -436,7 +437,7 @@ async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
     })
 }
 
-async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xconn::peer::Peer>, SerializerID)> {
+async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xconn::peer::Peer>, Codec)> {
     let mut stream = tokio::io::BufReader::new(stream);
     let websocket = if config.kind == "universal" {
         use tokio::io::AsyncBufReadExt;
@@ -451,7 +452,7 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
         let mut header = [0; 4];
         stream.read_exact(&mut header).await?;
         let handshake = rs::receive_handshake(&header)?;
-        let id = handshake.serializer_id();
+        let id = handshake.codec();
 
         if !allowed.iter().any(|v| *v as u8 == id as u8) {
             stream.write_all(&[0x7f, 0x10, 0, 0]).await?;
@@ -481,9 +482,9 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
             .unwrap_or("");
         let found = proposed.split(',').map(str::trim).find_map(|name| {
             let id = match name {
-                "wamp.2.json" => SerializerID::JSON,
-                "wamp.2.cbor" => SerializerID::CBOR,
-                "wamp.2.msgpack" => SerializerID::MSGPACK,
+                "wamp.2.json" => Codec::Json,
+                "wamp.2.cbor" => Codec::Cbor,
+                "wamp.2.msgpack" => Codec::MsgPack,
                 _ => return None,
             };
             allowed.iter().any(|v| *v as u8 == id as u8).then_some((name, id))
@@ -505,8 +506,5 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
     let ws = tokio_tungstenite::accept_hdr_async(stream, callback).await?;
     let id = selected.lock().unwrap().take().ok_or("missing serializer")?;
     let (writer, reader) = ws.split();
-    Ok((
-        WebSocketPeer::new(reader, writer, !matches!(id, SerializerID::JSON)),
-        id,
-    ))
+    Ok((WebSocketPeer::new(reader, writer, !matches!(id, Codec::Json)), id))
 }

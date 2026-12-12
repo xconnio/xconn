@@ -4,14 +4,12 @@ use wampproto::{
     broker::Broker,
     dealer::Dealer,
     messages::{cancel::Cancel, message::Message, publish::Publish, types::Value},
-    serializers::{json::JSONSerializer, serializer::Serializer},
+    serializers::{codec::Codec, serializer::Serializer},
     types::SessionDetails,
 };
 
 fn msg(wire: Json) -> Box<dyn Message> {
-    JSONSerializer {}
-        .deserialize(serde_json::to_vec(&wire).unwrap())
-        .unwrap()
+    Codec::Json.deserialize(serde_json::to_vec(&wire).unwrap()).unwrap()
 }
 
 fn publish(wire: Json) -> Publish {

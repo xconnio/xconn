@@ -711,18 +711,18 @@ mod tests {
         let (ready, mut waiting) = watch::channel(None);
         let host = router.clone();
         let accepted = tokio::spawn(async move {
-            host.accept_notified(server, Box::new(wampproto::serializers::json::JSONSerializer {}), ready)
+            host.accept_notified(server, Box::new(wampproto::serializers::codec::Codec::Json), ready)
                 .await
         });
         let (peer, details) = join(
             client,
             "test",
-            Box::new(wampproto::serializers::json::JSONSerializer {}),
+            Box::new(wampproto::serializers::codec::Codec::Json),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await
         .unwrap();
-        let session = Session::new(details, peer, Box::new(wampproto::serializers::json::JSONSerializer {}));
+        let session = Session::new(details, peer, Box::new(wampproto::serializers::codec::Codec::Json));
         let mut identity = waiting
             .wait_for(|details| details.is_some())
             .await

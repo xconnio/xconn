@@ -13,7 +13,7 @@ use crate::{
         types::{Error, Value},
     },
     routing,
-    serializers::{json::JSONSerializer, serializer::Serializer},
+    serializers::{codec::Codec, serializer::Serializer},
     types::SessionDetails,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -52,7 +52,7 @@ pub struct Acceptor {
 
 impl Default for Acceptor {
     fn default() -> Self {
-        Self::new(Box::new(JSONSerializer {}), Box::new(server::AnonymousAuthenticator))
+        Self::new(Box::new(Codec::Json), Box::new(server::AnonymousAuthenticator))
     }
 }
 

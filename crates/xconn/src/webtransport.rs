@@ -26,7 +26,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Mutex, mpsc, watch},
 };
-use wampproto::transports::rawsocket::SerializerID;
+use wampproto::serializers::codec::Codec;
 pub use wtransport as backend;
 pub type ClientConfig = backend::ClientConfig;
 
@@ -378,7 +378,7 @@ impl Listener {
         certificates: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         path: Option<String>,
-        serializers: Vec<SerializerID>,
+        serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let certificate = certificates
             .first()
@@ -410,13 +410,13 @@ impl Listener {
         mut source: Source,
         certificate: Vec<u8>,
         path: Option<String>,
-        serializers: Vec<SerializerID>,
+        serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (tx, raw) = mpsc::channel(64);
         let connections = Arc::new(StdMutex::new(Vec::<backend::Connection>::new()));
         let peers = connections.clone();
-        let serializers: Arc<[SerializerID]> = serializers.into();
+        let serializers: Arc<[Codec]> = serializers.into();
         let incoming = endpoint.clone();
         let task = tokio::spawn(async move {
             let pending = Arc::new(AtomicUsize::new(0));
@@ -520,7 +520,7 @@ async fn serve_request(
     path: Option<String>,
     router: Router,
     raw: mpsc::Sender<AuthenticatedStream>,
-    serializers: Arc<[SerializerID]>,
+    serializers: Arc<[Codec]>,
     peers: Arc<StdMutex<Vec<backend::Connection>>>,
 ) {
     let requested = request.path().split(['?', '#']).next().unwrap_or_default();

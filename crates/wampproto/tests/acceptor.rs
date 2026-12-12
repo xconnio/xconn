@@ -14,7 +14,7 @@ use wampproto::{
         authenticate::Authenticate,
         types::{Error, Value},
     },
-    serializers::{cbor::CBORSerializer, json::JSONSerializer, msgpack::MsgPackSerializer, serializer::Serializer},
+    serializers::{codec::Codec, serializer::Serializer},
 };
 const SEED: &str = "022b089bed5ab78808365e82dd12c796c835aeb98b4a5a9e099d3e72cb719516";
 const PUBLIC: &str = "2b7ec216daa877c7f4c9439db8a722ea2340eacad506988db2564e258284f895";
@@ -73,9 +73,9 @@ fn acceptor(s: Box<dyn Serializer>, salted: bool) -> Acceptor {
 #[test]
 fn every_client_authenticator_joins_through_every_codec() {
     for serializer in [
-        Box::new(JSONSerializer {}) as Box<dyn Serializer>,
-        Box::new(MsgPackSerializer {}),
-        Box::new(CBORSerializer {}),
+        Box::new(Codec::Json) as Box<dyn Serializer>,
+        Box::new(Codec::MsgPack),
+        Box::new(Codec::Cbor),
     ] {
         for method in ["anonymous", "ticket", "wampcra", "cryptosign"] {
             for salted in [false, true] {
@@ -115,8 +115,8 @@ fn every_client_authenticator_joins_through_every_codec() {
 #[test]
 fn wrong_secrets_abort_and_make_handshake_terminal() {
     for method in ["ticket", "wampcra"] {
-        let mut j = Joiner::new("realm", Box::new(JSONSerializer {}), client(method, "wrong"));
-        let mut a = acceptor(Box::new(JSONSerializer {}), false);
+        let mut j = Joiner::new("realm", Box::new(Codec::Json), client(method, "wrong"));
+        let mut a = acceptor(Box::new(Codec::Json), false);
         let (challenge, _) = a.receive(j.send_hello().unwrap()).unwrap();
         let response = j.receive(challenge).unwrap().unwrap();
         let (abort, welcomed) = a.receive(response.clone()).unwrap();
@@ -130,8 +130,8 @@ fn wrong_secrets_abort_and_make_handshake_terminal() {
 
 #[test]
 fn cryptosign_must_sign_this_acceptors_challenge() {
-    let mut j = Joiner::new("realm", Box::new(JSONSerializer {}), client("cryptosign", ""));
-    let mut a = acceptor(Box::new(JSONSerializer {}), false);
+    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("cryptosign", ""));
+    let mut a = acceptor(Box::new(Codec::Json), false);
     a.receive(j.send_hello().unwrap()).unwrap();
     let seed = hex::decode(SEED).unwrap();
     let signature = sign_cryptosign_challenge(&"00".repeat(32), &seed).unwrap();
@@ -165,7 +165,7 @@ fn unsolicited_authenticate_and_unnegotiated_anonymous_are_rejected() {
             panic!("policy must not run before negotiation")
         }
     }
-    let mut a = Acceptor::new(Box::new(JSONSerializer {}), Box::new(TicketOnly));
+    let mut a = Acceptor::new(Box::new(Codec::Json), Box::new(TicketOnly));
     let hello = wampproto::messages::hello::Hello::new(
         "realm",
         "alice",
@@ -181,7 +181,7 @@ fn unsolicited_authenticate_and_unnegotiated_anonymous_are_rejected() {
 fn deferred_policy_keeps_state_in_rust_and_rejects_stale_completions() {
     use wampproto::acceptor::AcceptorAction;
     let mut a = Acceptor::default();
-    let mut j = Joiner::new("realm", Box::new(JSONSerializer {}), client("anonymous", ""));
+    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("anonymous", ""));
     let hello = j.send_hello_message(None);
     let AcceptorAction::Authenticate(request) = a.begin_message(hello.as_ref()).unwrap() else {
         panic!("expected host policy request")
@@ -205,10 +205,10 @@ fn deferred_policy_keeps_state_in_rust_and_rejects_stale_completions() {
 fn the_proven_cryptosign_key_is_kept_lowercase() {
     let mut extra = HashMap::new();
     extra.insert("pubkey".into(), Value::Str(PUBLIC.to_uppercase()));
-    let mut j = Joiner::new("realm", Box::new(JSONSerializer {}), client("cryptosign", ""));
-    let mut a = acceptor(Box::new(JSONSerializer {}), false);
+    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("cryptosign", ""));
+    let mut a = acceptor(Box::new(Codec::Json), false);
     let hello = j.send_hello().unwrap();
-    let message = JSONSerializer {}.deserialize(hello).unwrap();
+    let message = Codec::Json.deserialize(hello).unwrap();
     let sent = message
         .as_any()
         .downcast_ref::<wampproto::messages::hello::Hello>()
@@ -222,7 +222,7 @@ fn the_proven_cryptosign_key_is_kept_lowercase() {
         auth_extra,
         roles: sent.roles.clone(),
     };
-    let (challenge, _) = a.receive(JSONSerializer {}.serialize(&hello).unwrap()).unwrap();
+    let (challenge, _) = a.receive(Codec::Json.serialize(&hello).unwrap()).unwrap();
     let (_, welcomed) = a.receive(j.receive(challenge).unwrap().unwrap()).unwrap();
     assert!(welcomed);
     let details = a.session_details().unwrap();

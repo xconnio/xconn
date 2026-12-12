@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use wampproto::transports::rawsocket::SerializerID;
+use wampproto::serializers::codec::Codec;
 
 pub type WebSocketProtocols = Arc<dyn Fn() -> Result<Vec<String>, Error> + Send + Sync>;
 
@@ -161,9 +161,9 @@ where
                 };
                 let found = select_websocket_protocol(protocols, &supported).map(|protocol| {
                     let id = match protocol {
-                        "wamp.2.json" => SerializerID::JSON,
-                        "wamp.2.cbor" => SerializerID::CBOR,
-                        _ => SerializerID::MSGPACK,
+                        "wamp.2.json" => Codec::Json,
+                        "wamp.2.cbor" => Codec::Cbor,
+                        _ => Codec::MsgPack,
                     };
                     (protocol, id)
                 });
@@ -189,7 +189,7 @@ where
                 .unwrap()
                 .take()
                 .ok_or_else(|| Error::new("missing serializer"))?;
-            let binary = !matches!(id, SerializerID::JSON);
+            let binary = !matches!(id, Codec::Json);
             let (writer, reader) = ws.split();
             Ok::<_, Error>((WebSocketPeer::new(reader, writer, binary), serializer(id)))
         } else {

@@ -184,7 +184,7 @@ fn legacy_session_close_forwards_to_its_transport() {
     let session = Session::new(
         SessionDetails::new(1, "realm".into(), String::new(), String::new()),
         WebSocketPeer::try_new(stream, false).unwrap(),
-        Box::new(wampproto::serializers::json::JSONSerializer {}),
+        Box::new(wampproto::serializers::codec::Codec::Json),
     );
     session.close().unwrap();
     assert_eq!(remote.read(&mut [0; 1]).unwrap(), 0);

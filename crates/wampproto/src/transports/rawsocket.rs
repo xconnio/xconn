@@ -1,27 +1,10 @@
 use crate::messages::types::Error;
+use crate::serializers::codec::Codec;
 
 pub const MAGIC: u8 = 0x7F;
 pub const PROTOCOL_MAX_MSG_SIZE: usize = 1 << 24;
 pub const DEFAULT_MAX_MSG_SIZE: usize = 1 << 20;
 pub const MAX_MESSAGE_LENGTH: usize = (1 << 24) - 1;
-
-#[derive(Debug, Clone, Copy)]
-pub enum SerializerID {
-    JSON = 1,
-    MSGPACK = 2,
-    CBOR = 3,
-}
-
-impl SerializerID {
-    pub fn from_u8(value: u8) -> Option<SerializerID> {
-        match value {
-            1 => Some(SerializerID::JSON),
-            2 => Some(SerializerID::MSGPACK),
-            3 => Some(SerializerID::CBOR),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
@@ -43,20 +26,20 @@ impl Message {
 
 #[derive(Debug)]
 pub struct Handshake {
-    serializer_id: SerializerID,
+    codec: Codec,
     max_message_size: usize,
 }
 
 impl Handshake {
-    pub fn new(serializer: SerializerID, max_message_size: usize) -> Self {
+    pub fn new(codec: Codec, max_message_size: usize) -> Self {
         Handshake {
-            serializer_id: serializer,
+            codec,
             max_message_size,
         }
     }
 
-    pub fn serializer_id(&self) -> SerializerID {
-        self.serializer_id
+    pub fn codec(&self) -> Codec {
+        self.codec
     }
 
     pub fn max_message_size(&self) -> usize {
@@ -75,7 +58,7 @@ pub fn send_handshake(hs: &Handshake) -> Result<Vec<u8>, Error> {
 
     let log2 = hs.max_message_size().ilog2() as u8;
 
-    let b1 = ((log2 - 9) << 4) | ((hs.serializer_id() as u8) & 0x0F);
+    let b1 = ((log2 - 9) << 4) | (hs.codec().id() & 0x0F);
     Ok(vec![MAGIC, b1, 0x00, 0x00])
 }
 
@@ -98,11 +81,11 @@ pub fn receive_handshake(data: &[u8]) -> Result<Handshake, Error> {
         )));
     }
 
-    if let Some(serializer) = SerializerID::from_u8(data[1] & 0x0F) {
+    if let Some(codec) = Codec::from_id(data[1] & 0x0F) {
         let size_shift = (data[1] >> 4) + 9;
         let max_message_size = 1 << size_shift;
 
-        Ok(Handshake::new(serializer, max_message_size))
+        Ok(Handshake::new(codec, max_message_size))
     } else {
         Err(Error::new("got invalid serializer byte"))
     }

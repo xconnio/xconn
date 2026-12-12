@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, atomic::AtomicUsize},
 };
 use tokio::{sync::mpsc, task::JoinHandle};
-use wampproto::transports::rawsocket::SerializerID;
+use wampproto::serializers::codec::Codec;
 
 /// A certificate chain and its private key.
 pub struct Identity {
@@ -45,8 +45,8 @@ impl Listener {
     pub async fn bind(
         router: Router,
         addr: SocketAddr,
-        quic: (Identity, Vec<SerializerID>),
-        webtransport: (Identity, Vec<SerializerID>),
+        quic: (Identity, Vec<Codec>),
+        webtransport: (Identity, Vec<Codec>),
         path: Option<String>,
     ) -> Result<Self, Error> {
         let (quic, quic_serializers) = quic;
