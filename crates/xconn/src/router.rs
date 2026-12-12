@@ -28,7 +28,6 @@ use wampproto::{
         types::{Error as AuthenticationError, Value},
     },
     routing::{MatchPolicy, RoutedMessage},
-    serializers::codec::Codec,
     types::SessionDetails,
 };
 
@@ -910,10 +909,6 @@ async fn reject_unknown_realm(peer: &dyn Peer, serializer: &dyn Serializer) -> R
     };
     peer.write(serializer.serialize(&abort)?).await?;
     Err(Error::new("no such realm"))
-}
-
-pub fn serializer(codec: Codec) -> Box<dyn Serializer> {
-    Box::new(codec)
 }
 
 impl Realm {

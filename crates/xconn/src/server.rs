@@ -1,10 +1,6 @@
 //! Network listeners for the shared router runtime.
-use super::{
-    rawsocket::server_handshake,
-    router::{Router, serializer},
-    websocket::WebSocketPeer,
-};
-use crate::Error;
+use super::{rawsocket::server_handshake, router::Router, websocket::WebSocketPeer};
+use crate::{Error, Serializer};
 use futures_util::StreamExt;
 use std::{
     net::SocketAddr,
@@ -17,16 +13,14 @@ use wampproto::serializers::codec::Codec;
 pub type WebSocketProtocols = Arc<dyn Fn() -> Result<Vec<String>, Error> + Send + Sync>;
 
 pub fn websocket_protocols() -> Vec<String> {
-    ["wamp.2.json", "wamp.2.cbor", "wamp.2.msgpack"]
-        .map(String::from)
-        .to_vec()
+    Codec::ALL.map(|codec| codec.subprotocol().to_string()).to_vec()
 }
 
 pub fn select_websocket_protocol<'a>(offered: &'a str, supported: &[String]) -> Option<&'a str> {
-    offered.split(',').map(str::trim).find(|protocol| {
-        matches!(*protocol, "wamp.2.json" | "wamp.2.cbor" | "wamp.2.msgpack")
-            && supported.iter().any(|value| value == protocol)
-    })
+    offered
+        .split(',')
+        .map(str::trim)
+        .find(|protocol| Codec::from_subprotocol(protocol).is_some() && supported.iter().any(|value| value == protocol))
 }
 
 #[derive(Clone)]
@@ -159,14 +153,8 @@ where
                     Some(provider) => provider().unwrap_or_default(),
                     None => websocket_protocols(),
                 };
-                let found = select_websocket_protocol(protocols, &supported).map(|protocol| {
-                    let id = match protocol {
-                        "wamp.2.json" => Codec::Json,
-                        "wamp.2.cbor" => Codec::Cbor,
-                        _ => Codec::MsgPack,
-                    };
-                    (protocol, id)
-                });
+                let found = select_websocket_protocol(protocols, &supported)
+                    .and_then(|protocol| Some((protocol, Codec::from_subprotocol(protocol)?)));
 
                 if let Some((protocol, id)) = found {
                     response
@@ -189,12 +177,14 @@ where
                 .unwrap()
                 .take()
                 .ok_or_else(|| Error::new("missing serializer"))?;
-            let binary = !matches!(id, Codec::Json);
             let (writer, reader) = ws.split();
-            Ok::<_, Error>((WebSocketPeer::new(reader, writer, binary), serializer(id)))
+            Ok::<_, Error>((
+                WebSocketPeer::new(reader, writer, id.is_binary()),
+                Box::new(id) as Box<dyn Serializer>,
+            ))
         } else {
             let (peer, id) = server_handshake(Box::new(stream)).await?;
-            Ok((peer, serializer(id)))
+            Ok((peer, Box::new(id) as Box<dyn Serializer>))
         }
     };
 

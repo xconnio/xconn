@@ -13,12 +13,10 @@ pub const ENCODE: u32 = 1;
 pub const DECODE: u32 = 2;
 
 fn codec(id: u32) -> Result<Codec, String> {
-    match id {
-        id if id == Codec::Json as u32 => Ok(Codec::Json),
-        id if id == Codec::MsgPack as u32 => Ok(Codec::MsgPack),
-        id if id == Codec::Cbor as u32 => Ok(Codec::Cbor),
-        _ => Err("unknown serializer ID".into()),
-    }
+    u8::try_from(id)
+        .ok()
+        .and_then(Codec::from_id)
+        .ok_or_else(|| "unknown serializer ID".into())
 }
 
 fn validate(value: &Value) -> Result<(), String> {

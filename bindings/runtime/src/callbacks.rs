@@ -378,11 +378,9 @@ pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn Serialize
             }))
         }
         None => Ok(Box::new(Codec::Json)),
-        Some(Value::Str(v)) => match v.as_str() {
-            "json" => Ok(Box::new(Codec::Json)),
-            "cbor" => Ok(Box::new(Codec::Cbor)),
-            "msgpack" => Ok(Box::new(Codec::MsgPack)),
-            _ => Err("unknown serializer".into()),
+        Some(Value::Str(v)) => match Codec::from_name(v) {
+            Some(codec) => Ok(Box::new(codec)),
+            None => Err("unknown serializer".into()),
         },
         _ => Err("serializer must be a string".into()),
     }

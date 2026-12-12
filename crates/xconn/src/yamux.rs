@@ -1,4 +1,6 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
+#[cfg(not(feature = "rpc-streams"))]
+use super::rawsocket::server_handshake_with_serializers;
 use super::{
     joiner::join,
     peer::Peer,
@@ -6,8 +8,6 @@ use super::{
     router::Router,
     session::Session,
 };
-#[cfg(not(feature = "rpc-streams"))]
-use super::{rawsocket::server_handshake_with_serializers, router::serializer};
 use crate::{Error, Serializer, TransportType};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
@@ -220,7 +220,7 @@ async fn serve_wamp_stream(router: Router, stream: BoxStream, serializers: &[Cod
     .await;
 
     if let Ok(Ok((peer, id))) = handshake {
-        let _ = router.accept(peer, serializer(id)).await;
+        let _ = router.accept(peer, Box::new(id)).await;
     }
 }
 

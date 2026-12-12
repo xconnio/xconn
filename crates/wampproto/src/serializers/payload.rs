@@ -10,12 +10,7 @@ pub struct Payload {
 }
 
 fn codec(id: u8) -> Result<Codec, Error> {
-    match id {
-        1 => Ok(Codec::Json),
-        2 => Ok(Codec::MsgPack),
-        3 => Ok(Codec::Cbor),
-        _ => Err(Error::new("unknown payload serializer")),
-    }
+    Codec::from_id(id).ok_or_else(|| Error::new("unknown payload serializer"))
 }
 
 pub fn contains_binary(value: &Value) -> bool {

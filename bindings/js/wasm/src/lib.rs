@@ -90,12 +90,8 @@ fn describe(message: &dyn Message) -> Result<JsValue, JsValue> {
 }
 
 fn serializer(name: &str) -> Result<Box<dyn Serializer>, JsValue> {
-    match name {
-        "json" => Ok(Box::new(Codec::Json)),
-        #[cfg(feature = "binary-codecs")]
-        "cbor" => Ok(Box::new(wampproto::serializers::codec::Codec::Cbor)),
-        #[cfg(feature = "binary-codecs")]
-        "msgpack" => Ok(Box::new(wampproto::serializers::codec::Codec::MsgPack)),
+    match Codec::from_name(name) {
+        Some(codec) if !codec.is_binary() || cfg!(feature = "binary-codecs") => Ok(Box::new(codec)),
         _ => Err(error("serializer is not included in this build")),
     }
 }
@@ -398,12 +394,7 @@ impl RawSocketFraming {
         if !(512..=rawsocket::PROTOCOL_MAX_MSG_SIZE).contains(&receive_limit) || !receive_limit.is_power_of_two() {
             return Err(error("invalid RawSocket receive limit"));
         }
-        let serializer = match codec {
-            "json" => Codec::Json,
-            "msgpack" => Codec::MsgPack,
-            "cbor" => Codec::Cbor,
-            _ => return Err(error("unsupported RawSocket codec")),
-        };
+        let serializer = Codec::from_name(codec).ok_or_else(|| error("unsupported RawSocket codec"))?;
         Ok(Self {
             receive_limit,
             serializer,

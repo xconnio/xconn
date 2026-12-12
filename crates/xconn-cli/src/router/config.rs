@@ -10,6 +10,7 @@ use wampproto::{
     authenticators::server::{AuthRequest, AuthResponse, CRAKey, Salt, ServerAuthenticator},
     messages::types::Error,
     routing::MatchPolicy,
+    serializers::codec::Codec,
 };
 use xconn::{
     Value,
@@ -21,7 +22,6 @@ use xconn::{
 
 pub(super) const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 const TRANSPORTS: [&str; 5] = ["websocket", "rawsocket", "yamux", "quic", "webtransport"];
-const SERIALIZERS: [&str; 3] = ["json", "cbor", "msgpack"];
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -586,10 +586,7 @@ impl Config {
                 return Err("path and cert_hash_address are only supported for WebTransport".into());
             }
             if let Some(serializers) = &transport.serializers
-                && (serializers.is_empty()
-                    || serializers
-                        .iter()
-                        .any(|name| !matches!(name.as_str(), "json" | "cbor" | "msgpack")))
+                && (serializers.is_empty() || serializers.iter().any(|name| Codec::from_name(name).is_none()))
             {
                 return Err("serializers must contain json, cbor or msgpack".into());
             }
@@ -758,7 +755,7 @@ impl Transport {
         let serializers = match kind {
             "websocket" | "rawsocket" => Some(
                 file.serializers
-                    .unwrap_or_else(|| SERIALIZERS.iter().map(|name| (*name).into()).collect()),
+                    .unwrap_or_else(|| Codec::ALL.iter().map(|codec| codec.name().into()).collect()),
             ),
             _ => file.serializers,
         };
@@ -826,7 +823,7 @@ fn yamux_on_shared_port(mut transports: Vec<Transport>) -> Result<Vec<Transport>
         let mut codecs = transport
             .serializers
             .clone()
-            .unwrap_or_else(|| SERIALIZERS.iter().map(|name| (*name).into()).collect());
+            .unwrap_or_else(|| Codec::ALL.iter().map(|codec| codec.name().into()).collect());
         codecs.sort();
         codecs
     };

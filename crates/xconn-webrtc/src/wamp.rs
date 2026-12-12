@@ -12,12 +12,7 @@ use xconn::{
     wampproto::{
         authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec, transports::rawsocket as rs,
     },
-    {
-        joiner::join,
-        peer::Peer,
-        router::{Router, serializer},
-        session::Session,
-    },
+    {joiner::join, peer::Peer, router::Router, session::Session},
 };
 
 // The manager owns the complete direct connection, not only its WAMP channel.
@@ -322,7 +317,7 @@ async fn accept_handshaken(
         channel,
         send_limit: hs.max_message_size(),
     });
-    let serializer = serializer(hs.codec());
+    let serializer: Box<dyn Serializer> = Box::new(hs.codec());
     if let Some(authenticated) = authenticated {
         router.accept_notified(peer, serializer, authenticated).await
     } else {
@@ -435,27 +430,18 @@ async fn serve_connection_configured(
                             return accept_handshaken(router, channel.clone(), packet, Some(authenticated.clone())).await;
                         }
 
-                        if is_first {
-                            let id = match channel.protocol() {
-                                "wamp.2.json" => Some(Codec::Json),
-                                "wamp.2.cbor" => Some(Codec::Cbor),
-                                "wamp.2.msgpack" => Some(Codec::MsgPack),
-                                _ => None,
-                            };
-
-                            if let Some(id) = id {
-                                channel.unread_packet(packet).await;
-                                return router
-                                    .accept_notified(
-                                        Box::new(WampPeer {
-                                            channel: channel.clone(),
-                                            send_limit: crate::DEFAULT_MAX_MESSAGE,
-                                        }),
-                                        serializer(id),
-                                        authenticated.clone(),
+                        if is_first && let Some(codec) = Codec::from_subprotocol(channel.protocol()) {
+                            channel.unread_packet(packet).await;
+                            return router
+                                .accept_notified(
+                                    Box::new(WampPeer {
+                                        channel: channel.clone(),
+                                        send_limit: crate::DEFAULT_MAX_MESSAGE,
+                                    }),
+                                    Box::new(codec),
+                                    authenticated.clone(),
                                 )
-                                    .await;
-                            }
+                                .await;
                         }
 
                         wait_raw_authentication(&authenticated, &authentication_failed, timeouts.handshake).await?;

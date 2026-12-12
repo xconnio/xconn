@@ -238,3 +238,22 @@ fn borrowed_wire_fields_encode_like_the_schema_layout() {
         }
     }
 }
+
+#[test]
+fn codec_ids_names_and_subprotocols_round_trip() {
+    for codec in Codec::ALL {
+        assert_eq!(Codec::from_id(codec.id()), Some(codec));
+        assert_eq!(Codec::from_name(codec.name()), Some(codec));
+        assert_eq!(Codec::from_subprotocol(codec.subprotocol()), Some(codec));
+        assert_eq!(codec.subprotocol(), format!("wamp.2.{}", codec.name()));
+    }
+    assert_eq!(
+        Codec::ALL.map(Codec::id),
+        [1, 3, 2],
+        "IDs are fixed by the RawSocket handshake"
+    );
+    assert!(!Codec::Json.is_binary() && Codec::Cbor.is_binary() && Codec::MsgPack.is_binary());
+    assert_eq!(Codec::from_id(0), None);
+    assert_eq!(Codec::from_name("bitcode"), None);
+    assert_eq!(Codec::from_subprotocol("wamp.2.ubjson"), None);
+}

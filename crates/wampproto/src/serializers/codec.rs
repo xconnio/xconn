@@ -18,7 +18,7 @@ pub enum Codec {
 }
 
 impl Codec {
-    pub const ALL: [Codec; 3] = [Codec::Json, Codec::MsgPack, Codec::Cbor];
+    pub const ALL: [Codec; 3] = [Codec::Json, Codec::Cbor, Codec::MsgPack];
 
     pub fn id(self) -> u8 {
         self as u8
