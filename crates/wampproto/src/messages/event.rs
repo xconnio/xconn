@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
@@ -33,17 +33,15 @@ impl Message for Event {
         MESSAGE_TYPE_EVENT
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            36,
-            [
-                ("subscription_id", Value::Int(self.subscription_id)),
-                ("publication_id", Value::Int(self.publication_id)),
-                ("details", Value::Dict(self.details.clone())),
-                ("args", self.args.clone().map(Value::List).unwrap_or(Value::Null)),
-                ("kwargs", self.kwargs.clone().map(Value::Dict).unwrap_or(Value::Null)),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        let mut wire = vec![
+            Field::Int(36),
+            Field::Int(self.subscription_id),
+            Field::Int(self.publication_id),
+            Field::Dict(&self.details),
+        ];
+        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        wire
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

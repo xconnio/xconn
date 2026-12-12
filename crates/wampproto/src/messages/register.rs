@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
@@ -30,15 +30,13 @@ impl Message for Register {
         MESSAGE_TYPE_REGISTER
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            64,
-            [
-                ("request_id", Value::Int(self.request_id)),
-                ("options", Value::Dict(self.options.clone())),
-                ("procedure", Value::Str(self.procedure.clone())),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![
+            Field::Int(64),
+            Field::Int(self.request_id),
+            Field::Dict(&self.options),
+            Field::Str(&self.procedure),
+        ]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

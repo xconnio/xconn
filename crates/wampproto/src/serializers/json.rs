@@ -11,9 +11,9 @@ pub struct JSONSerializer {}
 
 impl Serializer for JSONSerializer {
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
-        let fields = message.marshal();
+        let fields = message.wire();
 
-        if fields.iter().any(crate::serializers::payload::contains_binary) {
+        if fields.iter().any(|field| field.contains_binary()) {
             return Err(Error::new("JSON does not support binary values"));
         }
 

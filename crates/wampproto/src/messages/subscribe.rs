@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
@@ -30,15 +30,13 @@ impl Message for Subscribe {
         MESSAGE_TYPE_SUBSCRIBE
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            32,
-            [
-                ("request_id", Value::Int(self.request_id)),
-                ("options", Value::Dict(self.options.clone())),
-                ("topic", Value::Str(self.topic.clone())),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![
+            Field::Int(32),
+            Field::Int(self.request_id),
+            Field::Dict(&self.options),
+            Field::Str(&self.topic),
+        ]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

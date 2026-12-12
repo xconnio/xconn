@@ -2,7 +2,7 @@ use crate::messages;
 use std::any::Any;
 use std::collections::HashMap;
 
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 
@@ -33,12 +33,8 @@ impl Message for Welcome {
         MESSAGE_TYPE_WELCOME
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        vec![
-            MESSAGE_TYPE_WELCOME,
-            Value::Int(self.session_id),
-            Value::Dict(self.details.clone()),
-        ]
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![Field::Int(2), Field::Int(self.session_id), Field::Dict(&self.details)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

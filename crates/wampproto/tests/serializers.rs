@@ -185,3 +185,65 @@ fn cbor(values: &[Value]) -> Vec<u8> {
     ciborium::into_writer(values, &mut out).unwrap();
     out
 }
+
+#[test]
+fn borrowed_wire_fields_encode_like_the_schema_layout() {
+    use std::collections::HashMap;
+    use wampproto::messages::{call::Call, error::Error, message::Message, result::Result_, schema, types::ByteArray};
+    use wampproto::serializers::codec::Codec;
+
+    // Single-key dicts keep HashMap order out of the byte comparison.
+    let dict = || HashMap::from([("k".to_string(), Value::List(vec![Value::Int(-1), Value::Null]))]);
+    let payloads = [
+        (None, None),
+        (Some(vec![]), None),
+        (Some(vec![Value::Bytes(ByteArray(vec![1, 2]))]), None),
+        (None, Some(dict())),
+        (Some(vec![Value::Int(7)]), Some(dict())),
+    ];
+    let mut messages: Vec<Box<dyn Message>> = Vec::new();
+
+    for (args, kwargs) in payloads {
+        messages.push(Box::new(Call {
+            request_id: 9,
+            options: dict(),
+            procedure: "p".into(),
+            args: args.clone(),
+            kwargs: kwargs.clone(),
+        }));
+        messages.push(Box::new(Error {
+            message_type: Value::Int(48),
+            request_id: 9,
+            options: dict(),
+            uri: "u".into(),
+            args: args.clone(),
+            kwargs: kwargs.clone(),
+        }));
+        messages.push(Box::new(Result_ {
+            request_id: 9,
+            details: dict(),
+            args,
+            kwargs,
+        }));
+    }
+
+    for message in messages {
+        let wire = Value::List(message.marshal());
+        let code = schema::WireValue::integer(&message.message_type()).unwrap();
+        let spec = schema::schema(code).unwrap();
+        let Value::List(layout) = spec.marshal(&Value::Null, &spec.extract_fields(&wire)) else {
+            unreachable!()
+        };
+        assert_eq!(wire, Value::List(layout.clone()));
+
+        for (serializer, codec) in [
+            (Box::new(MsgPackSerializer {}) as Box<dyn Serializer>, Codec::MsgPack),
+            (Box::new(CBORSerializer {}), Codec::Cbor),
+        ] {
+            assert_eq!(
+                serializer.serialize(message.as_ref()).unwrap(),
+                codec.encode(&layout).unwrap()
+            );
+        }
+    }
+}

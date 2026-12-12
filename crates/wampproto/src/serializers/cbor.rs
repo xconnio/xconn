@@ -12,7 +12,7 @@ pub struct CBORSerializer {}
 impl Serializer for CBORSerializer {
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
         Codec::Cbor
-            .encode(&message.marshal())
+            .encode(&message.wire())
             .map_err(|_| Error::new(format!("failed to serialize message {:?}", message.message_type())))
     }
 

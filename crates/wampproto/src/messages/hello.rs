@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
@@ -47,6 +47,10 @@ impl Message for Hello {
                 ("roles", Value::Dict(self.roles.clone())),
             ],
         )
+    }
+
+    fn wire(&self) -> Vec<Field<'_>> {
+        self.marshal().into_iter().map(Field::Owned).collect()
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

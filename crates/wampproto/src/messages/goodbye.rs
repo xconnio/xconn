@@ -2,7 +2,7 @@ use crate::messages;
 use std::any::Any;
 use std::collections::HashMap;
 
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 
@@ -30,14 +30,8 @@ impl Message for Goodbye {
         MESSAGE_TYPE_GOODBYE
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            6,
-            [
-                ("details", Value::Dict(self.details.clone())),
-                ("reason", Value::Str(self.reason.clone())),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![Field::Int(6), Field::Dict(&self.details), Field::Str(&self.reason)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
