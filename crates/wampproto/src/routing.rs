@@ -37,26 +37,6 @@ pub(crate) fn make(code: i64, fields: Fields) -> Result<Box<dyn Message>, Error>
     to_message(wire)
 }
 
-pub(crate) fn id(f: &Fields, name: &str) -> i64 {
-    schema::WireValue::integer(&f[name]).expect("validated ID")
-}
-
-pub(crate) fn string<'a>(f: &'a Fields, name: &str) -> &'a str {
-    if let Value::Str(v) = &f[name] {
-        v
-    } else {
-        unreachable!("validated string")
-    }
-}
-
-pub(crate) fn options(f: &Fields, name: &str) -> HashMap<String, Value> {
-    if let Value::Dict(v) = &f[name] {
-        v.clone()
-    } else {
-        HashMap::new()
-    }
-}
-
 pub(crate) fn flag(d: &HashMap<String, Value>, key: &str) -> bool {
     matches!(d.get(key), Some(Value::Bool(true)))
 }
@@ -69,24 +49,17 @@ pub(crate) fn option<'a>(d: &'a HashMap<String, Value>, key: &str, default: &'a 
     }
 }
 
-pub(crate) fn payload(f: &Fields, out: &mut Fields) {
-    for key in ["args", "kwargs"] {
-        out.insert(key.into(), f.get(key).cloned().unwrap_or(Value::Null));
-    }
-}
-
 pub(crate) fn error(recipient: i64, code: i64, request: i64, uri: &str) -> Result<RoutedMessage, Error> {
     Ok(RoutedMessage::new(
         recipient,
-        make(
-            8,
-            BTreeMap::from([
-                ("message_type".into(), Value::Int(code)),
-                ("request_id".into(), Value::Int(request)),
-                ("details".into(), Value::Dict(HashMap::new())),
-                ("uri".into(), Value::Str(uri.into())),
-            ]),
-        )?,
+        Box::new(crate::messages::error::Error {
+            message_type: Value::Int(code),
+            request_id: request,
+            options: HashMap::new(),
+            uri: uri.into(),
+            args: None,
+            kwargs: None,
+        }),
     ))
 }
 
@@ -239,14 +212,12 @@ pub fn wildcard_match(pattern: &str, uri: &str) -> bool {
     i == p.len()
 }
 
+/// Peers with a static serializer get the source's original payload bytes.
 pub(crate) fn forward(
-    code: i64,
-    fields: Fields,
+    message: Box<dyn Message>,
     source: &dyn Message,
     static_serializer: bool,
 ) -> Result<Box<dyn Message>, Error> {
-    let message = make(code, fields)?;
-
     if static_serializer && let Some(payload) = source.opaque_payload() {
         return Ok(Box::new(crate::messages::payload::PayloadMessage::new(
             message,

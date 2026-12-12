@@ -2,9 +2,20 @@
 use crate::{
     idgen::SessionScopeIDGenerator,
     messages::{
+        call::Call,
         cancel::Cancel,
+        error::Error as ProtocolError,
+        interrupt::Interrupt,
+        invocation::Invocation,
         message::Message,
+        register::Register,
+        registered::Registered,
+        result::Result_,
+        schema::WireValue,
         types::{Error, Value},
+        unregister::Unregister,
+        unregistered::Unregistered,
+        yield_::Yield,
     },
     routing::{self, MatchPolicy, RoutedMessage},
     types::SessionDetails,
@@ -160,19 +171,13 @@ impl Dealer {
     fn interrupt(&self, id: i64, callee: i64, mode: &str) -> Result<RoutedMessage, Error> {
         Ok(RoutedMessage::new(
             callee,
-            routing::make(
-                69,
-                BTreeMap::from([
-                    ("request_id".into(), Value::Int(id)),
-                    (
-                        "options".into(),
-                        Value::Dict(HashMap::from([
-                            ("mode".into(), Value::Str(mode.into())),
-                            ("reason".into(), Value::Str("wamp.error.canceled".into())),
-                        ])),
-                    ),
+            Box::new(Interrupt {
+                request_id: id,
+                options: HashMap::from([
+                    ("mode".into(), Value::Str(mode.into())),
+                    ("reason".into(), Value::Str("wamp.error.canceled".into())),
                 ]),
-            )?,
+            }),
         ))
     }
 
@@ -193,241 +198,280 @@ impl Dealer {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        let (code, f) = routing::fields(message)?;
+        let any = message.as_any();
 
-        if !matches!(code, 48 | 64 | 66 | 70 | 8) {
-            return Err(Error::new("dealer: unexpected message"));
+        if let Some(call) = any.downcast_ref::<Call>() {
+            self.receive_call(session, call, message)
+        } else if let Some(register) = any.downcast_ref::<Register>() {
+            self.receive_register(session, register).map(Some)
+        } else if let Some(unregister) = any.downcast_ref::<Unregister>() {
+            self.receive_unregister(session, unregister).map(Some)
+        } else if let Some(reply) = any.downcast_ref::<Yield>() {
+            let progress = routing::flag(&reply.options, "progress");
+            self.receive_reply(
+                session,
+                reply.request_id,
+                progress,
+                None,
+                (&reply.args, &reply.kwargs),
+                message,
+            )
+        } else if let Some(error) = any.downcast_ref::<ProtocolError>() {
+            if error.message_type.integer() != Some(68) {
+                return Err(Error::new("dealer: expected invocation error"));
+            }
+
+            self.receive_reply(
+                session,
+                error.request_id,
+                false,
+                Some(error),
+                (&error.args, &error.kwargs),
+                message,
+            )
+        } else {
+            Err(Error::new("dealer: unexpected message"))
+        }
+    }
+
+    fn receive_register(&mut self, session: i64, register: &Register) -> Result<RoutedMessage, Error> {
+        let (request, procedure, opts) = (register.request_id, &register.procedure, &register.options);
+        let Ok(policy) = InvocationPolicy::parse(routing::option(opts, "invoke", "single")) else {
+            return routing::error(session, 64, request, "wamp.error.invalid_argument");
+        };
+        let Ok(matching) = MatchPolicy::parse(routing::option(opts, "match", "exact")) else {
+            return routing::error(session, 64, request, "wamp.error.invalid_argument");
+        };
+        let existing = self
+            .registrations
+            .values()
+            .find(|r| &r.procedure == procedure && r.match_policy == matching)
+            .map(|r| r.id);
+        let id = existing.unwrap_or_else(|| self.ids.next_id());
+
+        if let Some(r) = self.registrations.get_mut(&id) {
+            if r.invocation_policy == InvocationPolicy::Single
+                || r.invocation_policy != policy
+                || r.callees.contains(&session)
+            {
+                return routing::error(session, 64, request, "wamp.error.procedure_already_exists");
+            };
+            r.callees.push(session);
+        } else {
+            self.registrations.insert(
+                id,
+                Registration {
+                    id,
+                    procedure: procedure.clone(),
+                    match_policy: matching,
+                    invocation_policy: policy,
+                    callees: vec![session],
+                    next: 0,
+                },
+            );
         }
 
-        let request = routing::id(&f, "request_id");
+        Ok(RoutedMessage::new(
+            session,
+            Box::new(Registered {
+                request_id: request,
+                registration_id: id,
+            }),
+        ))
+    }
 
-        match code {
-            64 => {
-                let procedure = routing::string(&f, "procedure");
-                let opts = routing::options(&f, "options");
-                let Ok(policy) = InvocationPolicy::parse(routing::option(&opts, "invoke", "single")) else {
-                    return routing::error(session, 64, request, "wamp.error.invalid_argument").map(Some);
-                };
-                let Ok(matching) = MatchPolicy::parse(routing::option(&opts, "match", "exact")) else {
-                    return routing::error(session, 64, request, "wamp.error.invalid_argument").map(Some);
-                };
-                let existing = self
-                    .registrations
-                    .values()
-                    .find(|r| r.procedure == procedure && r.match_policy == matching)
-                    .map(|r| r.id);
-                let id = existing.unwrap_or_else(|| self.ids.next_id());
+    fn receive_unregister(&mut self, session: i64, unregister: &Unregister) -> Result<RoutedMessage, Error> {
+        let (request, id) = (unregister.request_id, unregister.registration_id);
+        let Some(r) = self.registrations.get_mut(&id) else {
+            return routing::error(session, 66, request, "wamp.error.no_such_registration");
+        };
 
-                if let Some(r) = self.registrations.get_mut(&id) {
-                    if r.invocation_policy == InvocationPolicy::Single
-                        || r.invocation_policy != policy
-                        || r.callees.contains(&session)
-                    {
-                        return routing::error(session, 64, request, "wamp.error.procedure_already_exists").map(Some);
-                    };
-                    r.callees.push(session);
-                } else {
-                    self.registrations.insert(
-                        id,
-                        Registration {
-                            id,
-                            procedure: procedure.into(),
-                            match_policy: matching,
-                            invocation_policy: policy,
-                            callees: vec![session],
-                            next: 0,
-                        },
-                    );
-                }
-
-                Ok(Some(RoutedMessage::new(
-                    session,
-                    routing::make(
-                        65,
-                        BTreeMap::from([
-                            ("request_id".into(), Value::Int(request)),
-                            ("registration_id".into(), Value::Int(id)),
-                        ]),
-                    )?,
-                )))
-            }
-            66 => {
-                let id = routing::id(&f, "registration_id");
-                let Some(r) = self.registrations.get_mut(&id) else {
-                    return routing::error(session, 66, request, "wamp.error.no_such_registration").map(Some);
-                };
-
-                if !r.callees.contains(&session) {
-                    return routing::error(session, 66, request, "wamp.error.no_such_registration").map(Some);
-                }
-
-                r.callees.retain(|id| *id != session);
-                r.next = 0;
-
-                if r.callees.is_empty() {
-                    self.registrations.remove(&id);
-                }
-
-                Ok(Some(RoutedMessage::new(
-                    session,
-                    routing::make(67, BTreeMap::from([("request_id".into(), Value::Int(request))]))?,
-                )))
-            }
-            48 => {
-                let procedure = routing::string(&f, "procedure");
-                let opts = routing::options(&f, "options");
-                let progress = routing::flag(&opts, "progress");
-                let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
-                    let p = self.pending.get_mut(&id).unwrap();
-
-                    if !p.progress || p.procedure != procedure || p.cancel_mode.is_some() {
-                        return routing::error(session, 48, request, "wamp.error.invalid_argument").map(Some);
-                    }
-
-                    p.progress = progress;
-                    (id, p.clone())
-                } else {
-                    let caller = self.caller_requests.entry(session).or_default();
-                    if caller.progressive && request <= caller.highest {
-                        return Ok(None);
-                    }
-                    caller.highest = caller.highest.max(request);
-                    caller.progressive |= progress;
-
-                    let Some(id) = self.matching(procedure) else {
-                        return routing::error(session, 48, request, "wamp.error.no_such_procedure").map(Some);
-                    };
-                    let r = self.registrations.get_mut(&id).unwrap();
-                    let index = match r.invocation_policy {
-                        InvocationPolicy::Single | InvocationPolicy::First => 0,
-                        InvocationPolicy::Last => r.callees.len() - 1,
-                        InvocationPolicy::RoundRobin => {
-                            let n = r.next % r.callees.len();
-                            r.next = (n + 1) % r.callees.len();
-                            n
-                        }
-                        InvocationPolicy::Random => random_index(r.callees.len())?,
-                    };
-                    let invocation = self.ids.next_id();
-                    let p = PendingInvocation {
-                        request_id: request,
-                        caller_id: session,
-                        callee_id: r.callees[index],
-                        registration_id: id,
-                        progress,
-                        receive_progress: routing::flag(&opts, "receive_progress"),
-                        cancel_mode: None,
-                        procedure: procedure.into(),
-                    };
-                    self.calls.insert((session, request), invocation);
-                    self.pending.insert(invocation, p.clone());
-                    (invocation, p)
-                };
-                let mut details = HashMap::new();
-
-                if p.receive_progress {
-                    details.insert("receive_progress".into(), Value::Bool(true));
-                }
-
-                if progress {
-                    details.insert("progress".into(), Value::Bool(true));
-                }
-
-                let reg = self.registrations.get(&p.registration_id);
-
-                if self.disclose || reg.is_some_and(|r| r.match_policy != MatchPolicy::Exact) {
-                    details.insert("procedure".into(), Value::Str(procedure.into()));
-                }
-
-                if self.disclose || routing::flag(&opts, "disclose_me") {
-                    let caller = &self.sessions[&session];
-                    details.insert("caller".into(), Value::UInt(session as u64));
-                    details.insert("caller_authid".into(), Value::Str(caller.authid.clone()));
-                    details.insert("caller_authrole".into(), Value::Str(caller.auth_role.clone()));
-                    if let ("cryptosign", Some(Value::Str(key))) =
-                        (caller.auth_method.as_str(), caller.auth_extra.get("pubkey"))
-                    {
-                        details.insert("caller_pubkey".into(), Value::Str(key.clone()));
-                    }
-                }
-
-                // Only the router's own and in-process sessions may say whom they call for.
-                if matches!(self.sessions[&session].auth_method.as_str(), "internal" | "router")
-                    && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
-                {
-                    details.insert("forward_for".into(), forward_for.clone());
-                }
-
-                let mut out = BTreeMap::from([
-                    ("request_id".into(), Value::Int(invocation)),
-                    ("registration_id".into(), Value::Int(p.registration_id)),
-                    ("details".into(), Value::Dict(details)),
-                ]);
-                routing::payload(&f, &mut out);
-                Ok(Some(RoutedMessage::new(
-                    p.callee_id,
-                    routing::forward(68, out, message, self.sessions[&p.callee_id].static_serializer)?,
-                )))
-            }
-            70 | 8 => {
-                if code == 8 && routing::id(&f, "message_type") != 68 {
-                    return Err(Error::new("dealer: expected invocation error"));
-                }
-                // Replies can race with caller departure or cancellation. The
-                // invocation is already finished; discard its late response.
-                let Some(p) = self.pending.get(&request).cloned() else {
-                    return Ok(None);
-                };
-
-                if p.callee_id != session {
-                    return Err(Error::new("dealer: invocation belongs to another callee"));
-                }
-
-                let progress = code == 70 && routing::flag(&routing::options(&f, "options"), "progress");
-
-                if matches!(p.cancel_mode, Some(CancelMode::Skip | CancelMode::KillNoWait)) {
-                    if !progress {
-                        self.finish(request);
-                    }
-
-                    return Ok(None);
-                }
-
-                if p.cancel_mode == Some(CancelMode::Kill) {
-                    self.finish(request);
-                    return routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled").map(Some);
-                }
-
-                if progress && !p.receive_progress {
-                    return Err(Error::new("dealer: progressive result was not requested"));
-                }
-
-                let mut out = BTreeMap::from([("request_id".into(), Value::Int(p.request_id))]);
-                routing::payload(&f, &mut out);
-                let result = if code == 8 {
-                    out.insert("message_type".into(), Value::Int(48));
-                    out.insert("details".into(), f["details"].clone());
-                    out.insert("uri".into(), f["uri"].clone());
-                    routing::make(8, out)?
-                } else {
-                    let mut details = HashMap::new();
-
-                    if progress {
-                        details.insert("progress".into(), Value::Bool(true));
-                    }
-
-                    out.insert("details".into(), Value::Dict(details));
-                    routing::forward(50, out, message, self.sessions[&p.caller_id].static_serializer)?
-                };
-
-                if !progress {
-                    self.finish(request);
-                }
-
-                Ok(Some(RoutedMessage::new(p.caller_id, result)))
-            }
-            _ => unreachable!(),
+        if !r.callees.contains(&session) {
+            return routing::error(session, 66, request, "wamp.error.no_such_registration");
         }
+
+        r.callees.retain(|id| *id != session);
+        r.next = 0;
+
+        if r.callees.is_empty() {
+            self.registrations.remove(&id);
+        }
+
+        Ok(RoutedMessage::new(
+            session,
+            Box::new(Unregistered { request_id: request }),
+        ))
+    }
+
+    fn receive_call(
+        &mut self,
+        session: i64,
+        call: &Call,
+        message: &dyn Message,
+    ) -> Result<Option<RoutedMessage>, Error> {
+        let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
+        let progress = routing::flag(opts, "progress");
+        let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
+            let p = self.pending.get_mut(&id).unwrap();
+
+            if !p.progress || p.procedure != procedure || p.cancel_mode.is_some() {
+                return routing::error(session, 48, request, "wamp.error.invalid_argument").map(Some);
+            }
+
+            p.progress = progress;
+            (id, p.clone())
+        } else {
+            let caller = self.caller_requests.entry(session).or_default();
+            if caller.progressive && request <= caller.highest {
+                return Ok(None);
+            }
+            caller.highest = caller.highest.max(request);
+            caller.progressive |= progress;
+
+            let Some(id) = self.matching(procedure) else {
+                return routing::error(session, 48, request, "wamp.error.no_such_procedure").map(Some);
+            };
+            let r = self.registrations.get_mut(&id).unwrap();
+            let index = match r.invocation_policy {
+                InvocationPolicy::Single | InvocationPolicy::First => 0,
+                InvocationPolicy::Last => r.callees.len() - 1,
+                InvocationPolicy::RoundRobin => {
+                    let n = r.next % r.callees.len();
+                    r.next = (n + 1) % r.callees.len();
+                    n
+                }
+                InvocationPolicy::Random => random_index(r.callees.len())?,
+            };
+            let invocation = self.ids.next_id();
+            let p = PendingInvocation {
+                request_id: request,
+                caller_id: session,
+                callee_id: r.callees[index],
+                registration_id: id,
+                progress,
+                receive_progress: routing::flag(opts, "receive_progress"),
+                cancel_mode: None,
+                procedure: procedure.into(),
+            };
+            self.calls.insert((session, request), invocation);
+            self.pending.insert(invocation, p.clone());
+            (invocation, p)
+        };
+        let mut details = HashMap::new();
+
+        if p.receive_progress {
+            details.insert("receive_progress".into(), Value::Bool(true));
+        }
+
+        if progress {
+            details.insert("progress".into(), Value::Bool(true));
+        }
+
+        let reg = self.registrations.get(&p.registration_id);
+
+        if self.disclose || reg.is_some_and(|r| r.match_policy != MatchPolicy::Exact) {
+            details.insert("procedure".into(), Value::Str(procedure.into()));
+        }
+
+        if self.disclose || routing::flag(opts, "disclose_me") {
+            let caller = &self.sessions[&session];
+            details.insert("caller".into(), Value::UInt(session as u64));
+            details.insert("caller_authid".into(), Value::Str(caller.authid.clone()));
+            details.insert("caller_authrole".into(), Value::Str(caller.auth_role.clone()));
+            if let ("cryptosign", Some(Value::Str(key))) =
+                (caller.auth_method.as_str(), caller.auth_extra.get("pubkey"))
+            {
+                details.insert("caller_pubkey".into(), Value::Str(key.clone()));
+            }
+        }
+
+        // Only the router's own and in-process sessions may say whom they call for.
+        if matches!(self.sessions[&session].auth_method.as_str(), "internal" | "router")
+            && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
+        {
+            details.insert("forward_for".into(), forward_for.clone());
+        }
+
+        let invocation = Box::new(Invocation {
+            request_id: invocation,
+            registration_id: p.registration_id,
+            details,
+            args: call.args.clone(),
+            kwargs: call.kwargs.clone(),
+        });
+        Ok(Some(RoutedMessage::new(
+            p.callee_id,
+            routing::forward(invocation, message, self.sessions[&p.callee_id].static_serializer)?,
+        )))
+    }
+
+    /// A callee's YIELD, or its ERROR when `error` is set.
+    fn receive_reply(
+        &mut self,
+        session: i64,
+        request: i64,
+        progress: bool,
+        error: Option<&ProtocolError>,
+        (args, kwargs): (&Option<Vec<Value>>, &Option<HashMap<String, Value>>),
+        message: &dyn Message,
+    ) -> Result<Option<RoutedMessage>, Error> {
+        // Replies can race with caller departure or cancellation. The
+        // invocation is already finished; discard its late response.
+        let Some(p) = self.pending.get(&request).cloned() else {
+            return Ok(None);
+        };
+
+        if p.callee_id != session {
+            return Err(Error::new("dealer: invocation belongs to another callee"));
+        }
+
+        if matches!(p.cancel_mode, Some(CancelMode::Skip | CancelMode::KillNoWait)) {
+            if !progress {
+                self.finish(request);
+            }
+
+            return Ok(None);
+        }
+
+        if p.cancel_mode == Some(CancelMode::Kill) {
+            self.finish(request);
+            return routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled").map(Some);
+        }
+
+        if progress && !p.receive_progress {
+            return Err(Error::new("dealer: progressive result was not requested"));
+        }
+
+        let result: Box<dyn Message> = if let Some(error) = error {
+            Box::new(ProtocolError {
+                message_type: Value::Int(48),
+                request_id: p.request_id,
+                options: error.options.clone(),
+                uri: error.uri.clone(),
+                args: args.clone(),
+                kwargs: kwargs.clone(),
+            })
+        } else {
+            let mut details = HashMap::new();
+
+            if progress {
+                details.insert("progress".into(), Value::Bool(true));
+            }
+
+            let result = Box::new(Result_ {
+                request_id: p.request_id,
+                details,
+                args: args.clone(),
+                kwargs: kwargs.clone(),
+            });
+            routing::forward(result, message, self.sessions[&p.caller_id].static_serializer)?
+        };
+
+        if !progress {
+            self.finish(request);
+        }
+
+        Ok(Some(RoutedMessage::new(p.caller_id, result)))
     }
 
     pub fn receive_cancel(&mut self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
@@ -435,7 +479,6 @@ impl Dealer {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        routing::fields(cancel)?;
         let (mode, name) = match routing::option(&cancel.options, "mode", "killnowait") {
             "skip" => (CancelMode::Skip, "skip"),
             "kill" => (CancelMode::Kill, "kill"),
