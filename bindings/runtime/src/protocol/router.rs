@@ -2,8 +2,7 @@
 use super::client::*;
 use std::collections::HashMap;
 use wampproto::{
-    messages::{message::Message, payload::PayloadMessage, types::Value},
-    serializers::payload::OpaquePayload,
+    messages::{message::Message, payload::Payload, schema::WireValue, types::Value},
     types::SessionDetails,
 };
 use xconn::wampproto;
@@ -62,10 +61,10 @@ fn message(v: &Value) -> Result<Box<dyn Message>> {
         return Err("invalid message packet".into());
     }
 
-    let m = typed_message(as_l(&p[0])?)?;
+    let mut wire = as_l(&p[0])?;
 
     if matches!(p[1], Value::Null) {
-        return Ok(m);
+        return typed_message(wire);
     }
 
     let id = u8::try_from(as_u(&p[1])?).map_err(|_| "invalid payload serializer")?;
@@ -74,9 +73,24 @@ fn message(v: &Value) -> Result<Box<dyn Message>> {
     } else {
         as_b(&p[2])?.to_vec()
     };
-    Ok(Box::new(
-        PayloadMessage::new(m, OpaquePayload::new(id, data).map_err(err)?).map_err(err)?,
-    ))
+    let payload = Payload::from_serializer(id, data).map_err(err)?;
+    // Options of CALL and YIELD, details of RESULT and INVOCATION.
+    let metadata = match wire.first().and_then(WireValue::integer) {
+        Some(48 | 70 | 50) => 2,
+        Some(68) => 3,
+        _ => return Err("opaque payload is only supported for RPC messages".into()),
+    };
+
+    match wire.get_mut(metadata) {
+        Some(Value::Dict(fields)) => {
+            fields.insert("x_payload_serializer".into(), Value::Int(i64::from(id)));
+        }
+        _ => return Err("invalid message packet".into()),
+    }
+
+    let mut m = typed_message(wire)?;
+    *m.payload_mut().ok_or("invalid message packet")? = payload;
+    Ok(m)
 }
 
 pub(crate) fn call(method: &str, args: &[Value]) -> Result<Value> {

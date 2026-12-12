@@ -1,7 +1,7 @@
-//! Payload envelopes shared by language bindings and opaque RPC routing.
+//! Payload envelopes shared by language bindings and static serializers.
 use super::codec::Codec;
 use crate::messages::types::{ByteArray, Error, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Payload {
@@ -66,46 +66,16 @@ pub fn decode(id: u8, data: &[u8]) -> Result<Payload, Error> {
         return Err(Error::new("too many payload fields"));
     }
 
-    let args = match fields.first() {
-        Some(Value::List(v)) => Some(v.clone()),
+    let mut fields = fields.into_iter();
+    let args = match fields.next() {
+        Some(Value::List(v)) => Some(v),
         None => None,
         _ => return Err(Error::new("payload args must be an array")),
     };
-    let kwargs = match fields.get(1) {
-        Some(Value::Dict(v)) => Some(v.clone()),
+    let kwargs = match fields.next() {
+        Some(Value::Dict(v)) => Some(v),
         None => None,
         _ => return Err(Error::new("payload kwargs must be a dictionary")),
     };
     Ok(Payload { args, kwargs })
-}
-
-/// Original serialized payload plus one validated decode, shared across routing copies.
-#[derive(Clone, Debug)]
-pub struct OpaquePayload {
-    serializer: u8,
-    data: Arc<[u8]>,
-    decoded: Arc<Payload>,
-}
-
-impl OpaquePayload {
-    pub fn new(serializer: u8, data: Vec<u8>) -> Result<Self, Error> {
-        let decoded = Arc::new(decode(serializer, &data)?);
-        Ok(Self {
-            serializer,
-            data: data.into(),
-            decoded,
-        })
-    }
-
-    pub fn serializer(&self) -> u8 {
-        self.serializer
-    }
-
-    pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-
-    pub fn decoded(&self) -> &Payload {
-        &self.decoded
-    }
 }
