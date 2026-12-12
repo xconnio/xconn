@@ -11,6 +11,11 @@ use std::{
     path::PathBuf,
 };
 
+// The router frees routed messages on other threads than it allocated them on, which glibc's
+// allocator handles slowly.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "xconn", version, about = "XConn command-line tools")]
 struct Args {
