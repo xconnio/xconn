@@ -1,6 +1,6 @@
 //! RPC messages can retain an original payload for a host's static serializer.
 use super::{
-    message::Message,
+    message::{Field, Message},
     schema,
     types::{Error, Value},
 };
@@ -61,8 +61,8 @@ impl Message for PayloadMessage {
         self.inner.message_type()
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        self.inner.marshal()
+    fn wire(&self) -> Vec<Field<'_>> {
+        self.inner.wire()
     }
 
     fn opaque_payload(&self) -> Option<&OpaquePayload> {

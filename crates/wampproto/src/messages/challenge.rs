@@ -2,7 +2,7 @@ use crate::messages;
 use std::any::Any;
 use std::collections::HashMap;
 
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 
@@ -30,14 +30,8 @@ impl Message for Challenge {
         MESSAGE_TYPE_CHALLENGE
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            4,
-            [
-                ("authmethod", Value::Str(self.auth_method.clone())),
-                ("extra", Value::Dict(self.extra.clone())),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![Field::Int(4), Field::Str(&self.auth_method), Field::Dict(&self.extra)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

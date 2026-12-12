@@ -2,7 +2,7 @@ use crate::messages;
 use std::any::Any;
 use std::collections::HashMap;
 
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 
@@ -30,14 +30,8 @@ impl Message for Cancel {
         MESSAGE_TYPE_CANCEL
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            49,
-            [
-                ("request_id", Value::Int(self.request_id)),
-                ("options", Value::Dict(self.options.clone())),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        vec![Field::Int(49), Field::Int(self.request_id), Field::Dict(&self.options)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

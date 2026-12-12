@@ -12,7 +12,7 @@ pub struct MsgPackSerializer {}
 impl Serializer for MsgPackSerializer {
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
         Codec::MsgPack
-            .encode(&message.marshal())
+            .encode(&message.wire())
             .map_err(|_| Error::new(format!("failed to serialize message {:?}", message.message_type())))
     }
 

@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::Message;
+use messages::message::{Field, Message};
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
@@ -33,17 +33,15 @@ impl Message for Publish {
         MESSAGE_TYPE_PUBLISH
     }
 
-    fn marshal(&self) -> Vec<Value> {
-        crate::messages::schema::marshal_values(
-            16,
-            [
-                ("request_id", Value::Int(self.request_id)),
-                ("options", Value::Dict(self.options.clone())),
-                ("topic", Value::Str(self.topic.clone())),
-                ("args", self.args.clone().map(Value::List).unwrap_or(Value::Null)),
-                ("kwargs", self.kwargs.clone().map(Value::Dict).unwrap_or(Value::Null)),
-            ],
-        )
+    fn wire(&self) -> Vec<Field<'_>> {
+        let mut wire = vec![
+            Field::Int(16),
+            Field::Int(self.request_id),
+            Field::Dict(&self.options),
+            Field::Str(&self.topic),
+        ];
+        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        wire
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
