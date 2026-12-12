@@ -4,7 +4,7 @@ use super::{
     peer::{MemoryPeer, Peer},
     session::Session,
 };
-use crate::{Error, SerializerSpec};
+use crate::{Error, Serializer};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -28,7 +28,7 @@ use wampproto::{
         types::{Error as AuthenticationError, Value},
     },
     routing::{MatchPolicy, RoutedMessage},
-    serializers::{codec::Codec, serializer::Serializer},
+    serializers::codec::Codec,
     types::SessionDetails,
 };
 
@@ -529,19 +529,18 @@ impl Router {
     pub async fn connect(
         &self,
         realm: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
         let (client, server) = MemoryPeer::pair(256);
         let router = self.clone();
-        let serializer = spec.serializer();
+        let accepting = serializer.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
         tokio::spawn(async move {
-            let _ = router.accept_notified(server, serializer, ready).await;
+            let _ = router.accept_notified(server, accepting, ready).await;
         });
-        let serializer = spec.serializer();
         let (peer, details) =
-            tokio::time::timeout(Duration::from_secs(10), join(client, realm, spec.serializer(), auth))
+            tokio::time::timeout(Duration::from_secs(10), join(client, realm, serializer.clone(), auth))
                 .await
                 .map_err(|_| Error::new("handshake timeout"))??;
         waiting
@@ -1301,12 +1300,12 @@ impl Router {
         realm_name: &str,
         authid: &str,
         role: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
     ) -> Result<Session, Error> {
         let (peer, details) = self
-            .connect_internal_peer(realm_name, authid, role, spec.clone(), 256)
+            .connect_internal_peer(realm_name, authid, role, serializer.clone(), 256)
             .await?;
-        Ok(Session::new(details, peer, spec.serializer()))
+        Ok(Session::new(details, peer, serializer.clone()))
     }
 
     /// Open a trusted local peer without starting the client's receive loop.
@@ -1315,10 +1314,10 @@ impl Router {
         realm_name: &str,
         authid: &str,
         role: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         capacity: usize,
     ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
-        self.connect_peer_as(realm_name, authid, role, "internal", spec, capacity)
+        self.connect_peer_as(realm_name, authid, role, "internal", serializer, capacity)
             .await
     }
 
@@ -1329,12 +1328,12 @@ impl Router {
         realm_name: &str,
         authid: &str,
         role: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
     ) -> Result<Session, Error> {
         let (peer, details) = self
-            .connect_peer_as(realm_name, authid, role, ROUTER_AUTH_METHOD, spec.clone(), 256)
+            .connect_peer_as(realm_name, authid, role, ROUTER_AUTH_METHOD, serializer.clone(), 256)
             .await?;
-        Ok(Session::new(details, peer, spec.serializer()))
+        Ok(Session::new(details, peer, serializer.clone()))
     }
 
     async fn connect_peer_as(
@@ -1343,7 +1342,7 @@ impl Router {
         authid: &str,
         role: &str,
         auth_method: &str,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         capacity: usize,
     ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
         let details = SessionDetails::new(
@@ -1359,14 +1358,15 @@ impl Router {
             HashMap::new(),
             wampproto::authenticators::wampcra::utcnow(),
         );
-        self.connect_internal_peer_with_details(details, spec, capacity).await
+        self.connect_internal_peer_with_details(details, serializer, capacity)
+            .await
     }
 
     /// Attach an already authenticated transport while preserving its session identity.
     pub async fn connect_internal_peer_with_details(
         &self,
         details: SessionDetails,
-        spec: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         capacity: usize,
     ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
         if !(wampproto::idgen::ID_MIN..=wampproto::idgen::ID_MAX).contains(&details.id) {
@@ -1382,7 +1382,6 @@ impl Router {
             .ok_or_else(|| Error::new("no such realm"))?;
         let (client, server) = MemoryPeer::pair(capacity);
         let router = self.clone();
-        let serializer = spec.serializer();
         let metadata = details.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
         tokio::spawn(async move {

@@ -3,7 +3,7 @@
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::{
-    CBORSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     {
         router::{RealmConfig, Router},
         services::bridge::{Bridge, BridgeRoute},
@@ -18,19 +18,19 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
         let local = Router::new();
         local.add_realm("local", RealmConfig::default()).unwrap();
         let source = remote
-            .connect_internal("remote", "edge", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("remote", "edge", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let caller = remote
-            .connect_internal("remote", "caller", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("remote", "caller", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let target = local
-            .connect_internal("local", "edge", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("local", "edge", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let backend = local
-            .connect_internal("local", "application", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("local", "application", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let output_session = backend.clone();
@@ -103,7 +103,7 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
 
     async fn join(router: &Router, realm: &str) -> Session {
         router
-            .connect_internal(realm, "client", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal(realm, "client", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap()
     }

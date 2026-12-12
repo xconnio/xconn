@@ -2,7 +2,7 @@
 use std::time::Duration;
 use xconn::router::{RealmConfig, Router};
 use xconn::wampproto::authenticators::anonymous::AnonymousAuthenticator;
-use xconn::{JSONSerializerSpec, Payload, Result as RpcResult};
+use xconn::{Codec, Payload, Result as RpcResult};
 
 #[tokio::test]
 async fn received_result_can_be_returned_from_a_handler() {
@@ -10,14 +10,8 @@ async fn received_result_can_be_returned_from_a_handler() {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let auth = || Box::new(AnonymousAuthenticator::default());
-        let callee = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let caller = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         callee
             .register("inner", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()

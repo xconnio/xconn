@@ -121,7 +121,7 @@ async fn multiple_wamp_sessions_share_connection() {
             Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default())
                 as Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>
         };
-        let session = WebRTCSession::join(a.clone(), local, "realm", Box::new(JSONSerializerSpec), auth())
+        let session = WebRTCSession::join(a.clone(), local, "realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let second_router = router.clone();
@@ -131,7 +131,7 @@ async fn multiple_wamp_sessions_share_connection() {
             accept_channel(second_router, channel).await
         });
         let another = session
-            .open_session("realm", Box::new(CBORSerializerSpec), auth())
+            .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
         another
@@ -171,11 +171,11 @@ async fn wamp_signaling_provider_and_client() {
                 as Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>
         };
         let provider_session = signaling_router
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let client_session = signaling_router
-            .connect("signal", Box::new(JSONSerializerSpec), auth())
+            .connect("signal", Box::new(Codec::Json), auth())
             .await
             .unwrap();
         let provider = Provider::start(
@@ -190,10 +190,7 @@ async fn wamp_signaling_provider_and_client() {
         )
         .await
         .unwrap();
-        let local = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let local = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         local
             .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()
@@ -208,7 +205,7 @@ async fn wamp_signaling_provider_and_client() {
                 ice_servers: vec![],
             },
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             auth(),
         )
         .await

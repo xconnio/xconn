@@ -28,7 +28,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
     match method {
         "connect_base" => {
             let router = get_router(handle_field(&f, "handle")?)?;
-            let spec = codec(&f)?;
+            let serializer = codec(&f)?;
             let capacity =
                 usize::try_from(handle_field(&f, "out_queue_size")?).map_err(|_| "queue size exceeds usize")?;
             let capacity = if capacity == 0 { 16 } else { capacity };
@@ -44,11 +44,11 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     false,
                 );
                 router
-                    .connect_internal_peer_with_details(details, spec.clone(), capacity)
+                    .connect_internal_peer_with_details(details, serializer.clone(), capacity)
                     .await
             } else {
                 router
-                    .connect_internal_peer(&realm, &authid, &authrole, spec.clone(), capacity)
+                    .connect_internal_peer(&realm, &authid, &authrole, serializer.clone(), capacity)
                     .await
             }
             .map_err(|e| e.to_string())?;
@@ -57,7 +57,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 Resource::Base(Arc::new(ForeignBase {
                     peer: Arc::from(peer),
                     details,
-                    serializer: spec.serializer(),
+                    serializer,
                     transferred: std::sync::atomic::AtomicBool::new(false),
                 })),
                 fields,
@@ -82,7 +82,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             let peer = ForeignPeer {
                 callbacks: get_callbacks(handle_field(&f, "callback")?)?,
             };
-            let session = Session::new(details, Box::new(peer), codec(&f)?.serializer());
+            let session = Session::new(details, Box::new(peer), codec(&f)?);
             Ok(Output::resource(
                 Resource::Session(Arc::new(ForeignSession::new(session))),
                 fields,
@@ -136,16 +136,16 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             plain(Value::Null)
         }
         "connect" | "connect_local" => {
-            let spec = codec(&f)?;
+            let serializer = codec(&f)?;
             let auth = authenticator(&f)?;
             let realm = string_field(&f, "realm")?;
             let s = if method == "connect" {
-                Client::new(spec, auth)
+                Client::new(serializer, auth)
                     .connect_with_timeout(&string_field(&f, "uri")?, &realm, connection_timeout(&f)?)
                     .await
             } else {
                 get_router(handle_field(&f, "handle")?)?
-                    .connect(&realm, spec, auth)
+                    .connect(&realm, serializer, auth)
                     .await
             }
             .map_err(|e| e.to_string())?;
@@ -448,7 +448,7 @@ mod compensation_tests {
     use super::*;
     use crate::{cancel, ready, runtime, submit};
     use xconn::{
-        JSONSerializerSpec,
+        Codec,
         router::{RealmConfig, Router},
         wampproto::authenticators::anonymous::AnonymousAuthenticator,
     };
@@ -461,7 +461,7 @@ mod compensation_tests {
             let callee = router
                 .connect(
                     "realm",
-                    Box::new(JSONSerializerSpec),
+                    Box::new(Codec::Json),
                     Box::new(AnonymousAuthenticator::default()),
                 )
                 .await
@@ -469,7 +469,7 @@ mod compensation_tests {
             let caller = router
                 .connect(
                     "realm",
-                    Box::new(JSONSerializerSpec),
+                    Box::new(Codec::Json),
                     Box::new(AnonymousAuthenticator::default()),
                 )
                 .await

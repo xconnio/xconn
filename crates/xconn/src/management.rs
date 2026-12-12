@@ -4,7 +4,7 @@ use super::{
     router::{Permission, RealmConfig, Router},
     session::Session,
 };
-use crate::{Error, JSONSerializerSpec, RpcResult, Value};
+use crate::{Codec, Error, RpcResult, Value};
 use std::{collections::HashMap, sync::Arc};
 pub const REALM: &str = "io.xconn.mgmt";
 /// Role used by the in-process management session to register its procedures.
@@ -48,7 +48,7 @@ impl Management {
         });
         router.add_realm(REALM, config)?;
         let session = match router
-            .connect_own(REALM, "management", INTERNAL_ROLE, Box::new(JSONSerializerSpec))
+            .connect_own(REALM, "management", INTERNAL_ROLE, Box::new(Codec::Json))
             .await
         {
             Ok(session) => session,

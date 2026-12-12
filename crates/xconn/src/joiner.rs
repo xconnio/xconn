@@ -1,4 +1,4 @@
-use crate::common::types::{Error, JSONSerializerSpec, SerializerSpec, SessionDetails};
+use crate::common::types::{Codec, Error, Serializer, SessionDetails};
 use crate::peer::Peer;
 use crate::rawsocket::connect_rawsocket;
 use crate::websocket::WebSocketPeer;
@@ -9,24 +9,20 @@ use tungstenite::protocol::WebSocketConfig;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
 use wampproto::joiner;
-use wampproto::serializers::serializer::Serializer;
 
 pub struct WebSocketJoiner {
-    serializer: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 }
 
 impl Default for WebSocketJoiner {
     fn default() -> Self {
-        Self::new(
-            Box::new(JSONSerializerSpec {}),
-            Box::new(AnonymousAuthenticator::default()),
-        )
+        Self::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
     }
 }
 
 impl WebSocketJoiner {
-    pub fn new(serializer: Box<dyn SerializerSpec>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
+    pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
         Self {
             serializer,
             authenticator,
@@ -41,7 +37,7 @@ impl WebSocketJoiner {
                 .await
                 .map_err(|error| Error::new(error.to_string()))?;
             let request = ClientRequestBuilder::new("ws://localhost/ws".parse().unwrap())
-                .with_sub_protocol(self.serializer.subprotocol());
+                .with_sub_protocol(self.serializer.codec().subprotocol());
             let (websocket, response) = tokio_tungstenite::client_async(request, stream)
                 .await
                 .map_err(|error| Error::new(error.to_string()))?;
@@ -49,16 +45,16 @@ impl WebSocketJoiner {
                 .headers()
                 .get("Sec-WebSocket-Protocol")
                 .and_then(|value| value.to_str().ok())
-                != Some(self.serializer.subprotocol().as_str())
+                != Some(self.serializer.codec().subprotocol())
             {
                 return Err(Error::new("server did not negotiate requested WAMP subprotocol"));
             }
 
             let (writer, reader) = websocket.split();
             return join(
-                WebSocketPeer::new(reader, writer, self.serializer.is_binary()),
+                WebSocketPeer::new(reader, writer, self.serializer.codec().is_binary()),
                 realm,
-                self.serializer.serializer(),
+                self.serializer.clone(),
                 self.authenticator.clone(),
             )
             .await;
@@ -95,7 +91,7 @@ impl WebSocketJoiner {
         connector: Option<tokio_tungstenite::Connector>,
     ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
         let uri = uri.parse().map_err(|e| Error::new(format!("invalid URI: {e}")))?;
-        let request = ClientRequestBuilder::new(uri).with_sub_protocol(self.serializer.subprotocol());
+        let request = ClientRequestBuilder::new(uri).with_sub_protocol(self.serializer.codec().subprotocol());
         let config = Some(WebSocketConfig::default());
 
         // disable_nagle: WAMP messages are small; Nagle would hold back every pipelined request.
@@ -106,15 +102,15 @@ impl WebSocketJoiner {
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok())
-            != Some(self.serializer.subprotocol().as_str())
+            != Some(self.serializer.codec().subprotocol())
         {
             return Err(Error::new("server did not negotiate requested WAMP subprotocol"));
         }
 
         let (writer, reader) = ws.split();
-        let peer = WebSocketPeer::new(reader, writer, self.serializer.is_binary());
+        let peer = WebSocketPeer::new(reader, writer, self.serializer.codec().is_binary());
         let auth = self.authenticator.clone();
-        join(peer, realm, self.serializer.serializer(), auth).await
+        join(peer, realm, self.serializer.clone(), auth).await
     }
 }
 
@@ -153,21 +149,18 @@ pub async fn join(
 }
 
 pub struct RawSocketJoiner {
-    serializer: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 }
 
 impl Default for RawSocketJoiner {
     fn default() -> Self {
-        Self::new(
-            Box::new(JSONSerializerSpec {}),
-            Box::new(AnonymousAuthenticator::default()),
-        )
+        Self::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
     }
 }
 
 impl RawSocketJoiner {
-    pub fn new(serializer: Box<dyn SerializerSpec>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
+    pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
         Self {
             serializer,
             authenticator,
@@ -179,6 +172,6 @@ impl RawSocketJoiner {
             .map_err(|e| Error::new(format!("failed to connect: {e}")))
             .await?;
 
-        join(peer, realm, self.serializer.serializer(), self.authenticator.clone()).await
+        join(peer, realm, self.serializer.clone(), self.authenticator.clone()).await
     }
 }

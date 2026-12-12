@@ -278,7 +278,7 @@ impl Drop for ResultsGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{_SerializerSpec as _, JSONSerializerSpec, SessionDetails, peer::MemoryPeer};
+    use crate::{Codec, SessionDetails, peer::MemoryPeer};
 
     #[tokio::test]
     async fn cancellation_is_visible_only_after_the_error_is_stored() {
@@ -286,7 +286,7 @@ mod tests {
         let session = Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let call = session.call("wait").stream().await.unwrap();
 

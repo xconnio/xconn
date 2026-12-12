@@ -1169,7 +1169,7 @@ impl Drop for SubscriptionOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{_SerializerSpec as _, JSONSerializerSpec, peer::MemoryPeer};
+    use crate::{Codec, peer::MemoryPeer};
 
     #[tokio::test]
     async fn pending_call_reply_queue_reports_overflow() {
@@ -1177,7 +1177,7 @@ mod tests {
         let session = Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let mut call = session.start_call(&CallRequest::new("burst")).await.unwrap();
         let capacity = call.receiver.max_capacity();

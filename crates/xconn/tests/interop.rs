@@ -31,12 +31,12 @@ async fn go_rust_bidirectional_rpc() {
             .decode(line.as_bytes())
             .unwrap();
         for uri in [&info["ws"], &info["rs"]] {
-            for spec in [
-                Box::new(JSONSerializerSpec) as Box<dyn SerializerSpec>,
-                Box::new(CBORSerializerSpec),
-                Box::new(MsgPackSerializerSpec),
+            for serializer in [
+                Box::new(Codec::Json) as Box<dyn Serializer>,
+                Box::new(Codec::Cbor),
+                Box::new(Codec::MsgPack),
             ] {
-                let client = Client::new(spec, auth()).connect(uri, "realm").await.unwrap();
+                let client = Client::new(serializer, auth()).connect(uri, "realm").await.unwrap();
                 let response = client.call("echo").arg("hello from Rust").send().await.unwrap();
                 assert!(response.error.is_none());
                 assert_eq!(response.args.unwrap(), vec![Value::Str("hello from Rust".into())]);
@@ -46,10 +46,7 @@ async fn go_rust_bidirectional_rpc() {
         go.kill().await.unwrap();
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let local = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let local = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         local
             .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()
@@ -123,12 +120,12 @@ async fn go_rust_quic_and_webtransport() {
         let connection = xconn::quic::Connection::connect(info["quic"].parse().unwrap(), "localhost", config)
             .await
             .unwrap();
-        for spec in [
-            Box::new(JSONSerializerSpec) as Box<dyn SerializerSpec>,
-            Box::new(CBORSerializerSpec),
-            Box::new(MsgPackSerializerSpec),
+        for serializer in [
+            Box::new(Codec::Json) as Box<dyn Serializer>,
+            Box::new(Codec::Cbor),
+            Box::new(Codec::MsgPack),
         ] {
-            let session = connection.open_session("realm", spec, auth()).await.unwrap();
+            let session = connection.open_session("realm", serializer, auth()).await.unwrap();
             assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
             session.leave().await.unwrap();
         }
@@ -138,12 +135,12 @@ async fn go_rust_quic_and_webtransport() {
         let connection = xconn::webtransport::Connection::connect(&info["wt"], config)
             .await
             .unwrap();
-        for spec in [
-            Box::new(JSONSerializerSpec) as Box<dyn SerializerSpec>,
-            Box::new(CBORSerializerSpec),
-            Box::new(MsgPackSerializerSpec),
+        for serializer in [
+            Box::new(Codec::Json) as Box<dyn Serializer>,
+            Box::new(Codec::Cbor),
+            Box::new(Codec::MsgPack),
         ] {
-            let session = connection.open_session("realm", spec, auth()).await.unwrap();
+            let session = connection.open_session("realm", serializer, auth()).await.unwrap();
             assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
             session.leave().await.unwrap();
         }
@@ -151,10 +148,7 @@ async fn go_rust_quic_and_webtransport() {
         go.kill().await.unwrap();
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let local = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let local = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         local
             .register("rust.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()

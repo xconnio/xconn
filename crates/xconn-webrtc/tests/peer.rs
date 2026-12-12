@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 use xconn::{
-    CBORSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         router::{RealmConfig, Router},
@@ -14,7 +14,7 @@ use xconn_webrtc::peer::{self, Config, Endpoint};
 
 async fn join(router: &Router) -> Session {
     router
-        .connect_internal("edge", "client", "trusted", Box::new(CBORSerializerSpec))
+        .connect_internal("edge", "client", "trusted", Box::new(Codec::Cbor))
         .await
         .unwrap()
 }
@@ -68,7 +68,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         let managed = peer::connect(
             caller.clone(),
             config.clone(),
-            || Ok(Box::new(CBORSerializerSpec)),
+            || Ok(Box::new(Codec::Cbor)),
             || Ok(Box::new(AnonymousAuthenticator::default())),
         )
         .unwrap();
@@ -89,7 +89,7 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         let own = peer::connect_once(
             &upstream,
             &config,
-            Box::new(CBORSerializerSpec),
+            Box::new(Codec::Cbor),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await;
@@ -178,7 +178,7 @@ async fn discovery_preserves_application_error_payloads() {
     let result = peer::connect_once(
         &caller,
         &Config::default(),
-        Box::new(CBORSerializerSpec),
+        Box::new(Codec::Cbor),
         Box::new(AnonymousAuthenticator::default()),
     )
     .await;

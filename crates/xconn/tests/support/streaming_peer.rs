@@ -6,8 +6,8 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use xconn::{
-    Error, JSONSerializerSpec, Payload, Result as RpcResult, StreamOptions, Value, WampError,
-    wampproto::{authenticators::anonymous::AnonymousAuthenticator, serializers::codec::Codec},
+    Codec, Error, Payload, Result as RpcResult, StreamOptions, Value, WampError,
+    wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         router::{RealmConfig, Router},
         server::Server,
@@ -147,7 +147,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let session = router
         .connect(
             "realm",
-            Box::new(JSONSerializerSpec),
+            Box::new(Codec::Json),
             Box::new(AnonymousAuthenticator::default()),
         )
         .await?;

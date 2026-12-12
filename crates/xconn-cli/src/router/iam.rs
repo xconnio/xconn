@@ -12,7 +12,7 @@ use wampproto::{
     types::SessionDetails,
 };
 use xconn::{
-    Invocation, JSONSerializerSpec, Result as RpcResult, Value,
+    Codec, Invocation, Result as RpcResult, Value,
     router::{AsyncAuthenticator, Permission as Rule, ROUTER_AUTH_METHOD, RealmConfig, RealmResolver, Router},
     session::Session,
 };
@@ -40,7 +40,7 @@ impl IamRouter {
             IamStore::Postgres { url, schema } => Arc::new(store::PgStore::connect(url, schema.as_deref()).await?),
         };
         let session = router
-            .connect_own(&config.realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+            .connect_own(&config.realm, "xconn-iam", IAM_ROLE, Box::new(Codec::Json))
             .await?;
         let sender: Arc<dyn Sender> = match config.sender {
             IamSender::Log => {
@@ -392,7 +392,7 @@ impl ResourceRealms {
             self.router.set_leave_hook(realm, hook)?;
             let session = self
                 .router
-                .connect_own(realm, "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+                .connect_own(realm, "xconn-iam", IAM_ROLE, Box::new(Codec::Json))
                 .await?;
             self.serve_access_keys(&session, realm).await?;
             self.serve_forwarded(&session, realm).await?;
@@ -785,7 +785,7 @@ mod tests {
         let router = Router::new();
         router.add_realm("iam", RealmConfig::default()).unwrap();
         let control = router
-            .connect_own("iam", "xconn-iam", IAM_ROLE, Box::new(JSONSerializerSpec))
+            .connect_own("iam", "xconn-iam", IAM_ROLE, Box::new(Codec::Json))
             .await
             .unwrap();
         let events = Arc::new(RouterEvents {

@@ -28,19 +28,15 @@ async fn bounded<F: std::future::Future>(future: F) -> F::Output {
         .expect("operation timed out")
 }
 
-fn specs() -> Vec<Box<dyn SerializerSpec>> {
-    vec![
-        Box::new(JSONSerializerSpec),
-        Box::new(CBORSerializerSpec),
-        Box::new(MsgPackSerializerSpec),
-    ]
+fn serializers() -> Vec<Box<dyn Serializer>> {
+    vec![Box::new(Codec::Json), Box::new(Codec::Cbor), Box::new(Codec::MsgPack)]
 }
 
 #[tokio::test]
 async fn client_router_matrix() {
     bounded(async {
         for transport in ["memory", "ws", "rs"] {
-            for spec in specs() {
+            for serializer in serializers() {
                 let router = Router::new();
                 router.add_realm("realm", RealmConfig::default()).unwrap();
                 let server = match transport {
@@ -58,13 +54,13 @@ async fn client_router_matrix() {
                 };
                 let connect = || {
                     let router = router.clone();
-                    let spec = spec.clone();
+                    let serializer = serializer.clone();
                     let uri = server.as_ref().map(|s| format!("{transport}://{}", s.local_addr));
                     async move {
                         if let Some(uri) = uri {
-                            Client::new(spec, auth()).connect(&uri, "realm").await.unwrap()
+                            Client::new(serializer, auth()).connect(&uri, "realm").await.unwrap()
                         } else {
-                            router.connect("realm", spec, auth()).await.unwrap()
+                            router.connect("realm", serializer, auth()).await.unwrap()
                         }
                     }
                 };
@@ -124,14 +120,8 @@ async fn progressive_results_errors_and_cancel() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let callee = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let caller = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         callee
             .register_context("progress", HashMap::new(), |context| async move {
                 context
@@ -190,14 +180,8 @@ async fn disconnect_unblocks_pending_call() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let callee = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let caller = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         callee
             .register_context("wait", HashMap::new(), move |context| {
@@ -254,7 +238,7 @@ async fn authentication_matrix_and_authorization() {
             ..Default::default()
         };
         router.add_realm("realm", config).unwrap();
-        for spec in specs() {
+        for serializer in serializers() {
             let methods: Vec<Box<dyn ClientAuthenticator + Send + Sync>> = vec![
                 auth(),
                 Box::new(TicketAuthenticator::new("user", "secret", HashMap::new())),
@@ -262,7 +246,7 @@ async fn authentication_matrix_and_authorization() {
                 Box::new(CryptoSignAuthenticator::try_new("user", &"11".repeat(32), HashMap::new()).unwrap()),
             ];
             for auth in methods {
-                let session = router.connect("realm", spec.clone(), auth).await.unwrap();
+                let session = router.connect("realm", serializer.clone(), auth).await.unwrap();
                 session.leave().await.unwrap();
             }
         }
@@ -270,27 +254,19 @@ async fn authentication_matrix_and_authorization() {
             router
                 .connect(
                     "realm",
-                    Box::new(JSONSerializerSpec),
+                    Box::new(Codec::Json),
                     Box::new(TicketAuthenticator::new("user", "bad", HashMap::new()))
                 )
                 .await
                 .is_err()
         );
-        assert!(
-            router
-                .connect("missing", Box::new(JSONSerializerSpec), auth())
-                .await
-                .is_err()
-        );
+        assert!(router.connect("missing", Box::new(Codec::Json), auth()).await.is_err());
         let config = RealmConfig {
             roles: HashMap::new(),
             ..Default::default()
         };
         router.add_realm("denied", config).unwrap();
-        let denied = router
-            .connect("denied", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let denied = router.connect("denied", Box::new(Codec::Json), auth()).await.unwrap();
         let reply = denied.call("echo").send().await.unwrap();
         assert_eq!(reply.error.unwrap().uri, "wamp.error.authorization_failed");
         denied.leave().await.unwrap();
@@ -303,14 +279,8 @@ async fn progressive_inputs_keep_the_request_id() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let callee = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let caller = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let total = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let sum = total.clone();
         let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -368,10 +338,7 @@ async fn session_meta_api_queries_events_and_kill() {
                 },
             )
             .unwrap();
-        let admin = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let admin = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         admin
             .subscribe("wamp.session.on_join", move |event| {
@@ -383,10 +350,7 @@ async fn session_meta_api_queries_events_and_kill() {
             .send()
             .await
             .unwrap();
-        let client = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         assert!(matches!(rx.recv().await.unwrap()[0], Value::Dict(_)));
         let count = admin.call("wamp.session.count").send().await.unwrap();
         assert_eq!(count.args.unwrap(), vec![Value::Int(2)]);
@@ -440,10 +404,7 @@ async fn session_meta_api_leaves_out_the_routers_own_sessions() {
                 },
             )
             .unwrap();
-        let admin = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let admin = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let (tx, mut joins) = tokio::sync::mpsc::unbounded_channel();
         admin
             .subscribe("wamp.session.on_join", move |event| {
@@ -456,7 +417,7 @@ async fn session_meta_api_leaves_out_the_routers_own_sessions() {
             .await
             .unwrap();
         let service = router
-            .connect_own("realm", "service", "service", Box::new(JSONSerializerSpec))
+            .connect_own("realm", "service", "service", Box::new(Codec::Json))
             .await
             .unwrap();
         let registered = service
@@ -465,15 +426,12 @@ async fn session_meta_api_leaves_out_the_routers_own_sessions() {
             .await
             .unwrap();
         assert!(registered.error.is_none(), "{:?}", registered.error);
-        let client = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let joined = format!("{:?}", joins.recv().await.unwrap());
         assert!(!joined.contains("service"), "{joined}");
         // An application's in-process session is a client like any other.
         let app = router
-            .connect_internal("realm", "app", "service", Box::new(JSONSerializerSpec))
+            .connect_internal("realm", "app", "service", Box::new(Codec::Json))
             .await
             .unwrap();
         let joined = format!("{:?}", joins.recv().await.unwrap());
@@ -511,10 +469,7 @@ async fn shared_subscription_handles_and_cancelled_futures() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let session = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let first_tx = tx.clone();
         let first = session
@@ -577,19 +532,13 @@ async fn portable_management_is_protected_and_controls_sessions() {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let management = Management::start(router.clone(), None).await.unwrap();
-        let guest = router
-            .connect(REALM, Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let guest = router.connect(REALM, Box::new(Codec::Json), auth()).await.unwrap();
         assert!(guest.call(LIST_REALMS).send().await.unwrap().error.is_some());
         let admin = router
-            .connect_internal(REALM, "admin", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal(REALM, "admin", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
-        let user = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let user = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let response = admin.call(LIST_REALMS).send().await.unwrap();
         assert!(response.error.is_none());
         let response = admin
@@ -631,10 +580,7 @@ async fn authorization_callbacks_can_query_router() {
             ..Default::default()
         };
         router.add_realm("realm", config).unwrap();
-        let client = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let registration = client
             .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()
@@ -662,14 +608,8 @@ async fn pattern_fanout_disclosure_and_shared_registration() {
                 },
             )
             .unwrap();
-        let subscriber = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let publisher = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let subscriber = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let publisher = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         for (topic, matching) in [
             ("com.example.event", "exact"),
@@ -739,14 +679,8 @@ async fn progressive_chunks_start_in_wire_order_without_serializing_completion()
     bounded(async {
         let router = Router::new();
         router.add_realm("ordered", RealmConfig::default()).unwrap();
-        let callee = router
-            .connect("ordered", Box::new(CBORSerializerSpec), auth())
-            .await
-            .unwrap();
-        let caller = router
-            .connect("ordered", Box::new(CBORSerializerSpec), auth())
-            .await
-            .unwrap();
+        let callee = router.connect("ordered", Box::new(Codec::Cbor), auth()).await.unwrap();
+        let caller = router.connect("ordered", Box::new(Codec::Cbor), auth()).await.unwrap();
         let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
         let gate = Arc::new(tokio::sync::Notify::new());
         let release = gate.clone();
@@ -802,7 +736,7 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let details =
             wampproto::types::SessionDetails::new(123, "realm".into(), "local".into(), "trusted".into(), false);
-        let attach = || router.connect_internal_peer_with_details(details.clone(), Box::new(JSONSerializerSpec), 16);
+        let attach = || router.connect_internal_peer_with_details(details.clone(), Box::new(Codec::Json), 16);
         let (old, metadata) = attach().await.unwrap();
         assert_eq!(metadata.id(), 123);
         assert_eq!(metadata.authid(), "local");
@@ -812,7 +746,7 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
         old.close().await.unwrap();
         // Allow both normal completion and the old RAII guard to run.
         tokio::time::sleep(Duration::from_millis(30)).await;
-        let codec = JSONSerializerSpec.serializer();
+        let codec = Codec::Json;
         let request = Register {
             request_id: 1,
             options: HashMap::new(),
@@ -827,7 +761,7 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
         invalid.id = 0;
         assert!(
             router
-                .connect_internal_peer_with_details(invalid, Box::new(JSONSerializerSpec), 16)
+                .connect_internal_peer_with_details(invalid, Box::new(Codec::Json), 16)
                 .await
                 .is_err()
         );
@@ -867,7 +801,7 @@ async fn welcome_meta_api_features_follow_the_selected_realm() {
                     },
                 )
                 .unwrap();
-            for codec in specs() {
+            for codec in serializers() {
                 let session = router.connect(realm, codec, auth()).await.unwrap();
                 for name in ["broker", "dealer"] {
                     let Value::Dict(role) = &session.details().roles()[name] else {
@@ -901,15 +835,11 @@ async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport
         let session = xconn::session::Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let calling = session.clone();
         let call = tokio::spawn(async move { calling.call("echo").option("receive_progress", false).send().await });
-        let wire = JSONSerializerSpec
-            .serializer()
-            .deserialize(remote.read().await.unwrap())
-            .unwrap()
-            .marshal();
+        let wire = Codec::Json.deserialize(remote.read().await.unwrap()).unwrap().marshal();
         let Value::Int(id) = wire[1] else {
             panic!("missing request ID")
         };
@@ -929,14 +859,8 @@ async fn send_when_available_retries_only_missing_procedures() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
-        let caller = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
-        let callee = router
-            .connect("realm", Box::new(JSONSerializerSpec), auth())
-            .await
-            .unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
 
         let timeout = caller
             .call("app.missing")

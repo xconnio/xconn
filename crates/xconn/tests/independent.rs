@@ -42,12 +42,8 @@ fn credentials(method: &str, bad: bool) -> Box<dyn ClientAuthenticator + Send + 
     }
 }
 
-fn specs() -> Vec<Box<dyn SerializerSpec>> {
-    vec![
-        Box::new(JSONSerializerSpec),
-        Box::new(CBORSerializerSpec),
-        Box::new(MsgPackSerializerSpec),
-    ]
+fn serializers() -> Vec<Box<dyn Serializer>> {
+    vec![Box::new(Codec::Json), Box::new(Codec::Cbor), Box::new(Codec::MsgPack)]
 }
 
 async fn bounded<F: std::future::Future>(future: F) -> F::Output {
@@ -134,12 +130,12 @@ async fn original_go_authentication_and_payload_matrix() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
-            for spec in specs() {
+            for serializer in serializers() {
                 for method in ["anonymous", "ticket", "wampcra", "salted", "cryptosign"] {
-                    let session = Client::new(spec.clone(), credentials(method, false))
+                    let session = Client::new(serializer.clone(), credentials(method, false))
                         .connect(&info[transport], "realm")
                         .await
-                        .unwrap_or_else(|e| panic!("{transport}/{} {method}: {e}", spec.subprotocol()));
+                        .unwrap_or_else(|e| panic!("{transport}/{} {method}: {e}", serializer.codec().subprotocol()));
                     assert_eq!(
                         session.details().auth_method(),
                         if method == "salted" { "wampcra" } else { method }
@@ -166,18 +162,21 @@ async fn original_go_authentication_and_payload_matrix() {
                     );
                     assert!(response.kwargs.unwrap().contains_key("nested"));
                     session.leave().await.unwrap();
-                    eprintln!("PASS original-go {transport}/{} auth/{method}", spec.subprotocol());
+                    eprintln!(
+                        "PASS original-go {transport}/{} auth/{method}",
+                        serializer.codec().subprotocol()
+                    );
                 }
                 for method in ["ticket", "wampcra", "salted", "cryptosign"] {
                     assert!(
-                        Client::new(spec.clone(), credentials(method, true))
+                        Client::new(serializer.clone(), credentials(method, true))
                             .connect(&info[transport], "realm")
                             .await
                             .is_err(),
                         "accepted wrong {method} credential"
                     );
                 }
-                let missing = Client::new(spec.clone(), credentials("anonymous", false))
+                let missing = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "missing")
                     .await;
                 if transport == "ws" {
@@ -201,8 +200,8 @@ async fn original_go_pubsub_errors_and_progressive_results() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
-            for spec in specs() {
-                let session = Client::new(spec.clone(), credentials("anonymous", false))
+            for serializer in serializers() {
+                let session = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
@@ -278,7 +277,7 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                 session.leave().await.unwrap();
                 eprintln!(
                     "PASS original-go {transport}/{} PubSub/errors/progressive-results",
-                    spec.subprotocol()
+                    serializer.codec().subprotocol()
                 );
             }
         }
@@ -293,12 +292,12 @@ async fn original_go_stream_cancellation_and_session_survival() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
-            for spec in specs() {
-                let session = Client::new(spec.clone(), credentials("anonymous", false))
+            for serializer in serializers() {
+                let session = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                let token = format!("{transport}-{}", spec.subprotocol());
+                let token = format!("{transport}-{}", serializer.codec().subprotocol());
                 let stream = session.call("suite.wait").arg(token.clone()).stream().await.unwrap();
                 state(&session, &token, "started").await;
                 stream.cancel();
@@ -323,12 +322,12 @@ async fn original_go_progressive_inputs() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
-            for spec in specs() {
-                let session = Client::new(spec.clone(), credentials("anonymous", false))
+            for serializer in serializers() {
+                let session = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                let token = format!("{transport}-{}", spec.subprotocol());
+                let token = format!("{transport}-{}", serializer.codec().subprotocol());
                 let stream = session
                     .call("suite.inputs")
                     .arg(token.clone())
@@ -581,7 +580,7 @@ async fn original_go_client_against_rust_router() {
             )
             .unwrap();
         let local = router
-            .connect_internal("realm", "service", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("realm", "service", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         install_services(&local).await;
@@ -618,16 +617,16 @@ async fn client_transport_loss_releases_pending_requests() {
     bounded(async {
         let (mut child, info) = go_server().await;
         for transport in ["ws", "rs"] {
-            for spec in specs() {
-                let observer = Client::new(spec.clone(), credentials("anonymous", false))
+            for serializer in serializers() {
+                let observer = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                let caller = Client::new(spec.clone(), credentials("anonymous", false))
+                let caller = Client::new(serializer.clone(), credentials("anonymous", false))
                     .connect(&info[transport], "realm")
                     .await
                     .unwrap();
-                let token = format!("loss-{transport}-{}", spec.subprotocol());
+                let token = format!("loss-{transport}-{}", serializer.codec().subprotocol());
                 let pending = caller.call("suite.wait").arg(token.clone()).stream().await.unwrap();
                 state(&observer, &token, "started").await;
                 caller.close().await.unwrap();

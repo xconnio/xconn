@@ -99,7 +99,7 @@ mod wamp {
     use super::*;
     use std::sync::Arc;
     use xconn::{
-        JSONSerializerSpec,
+        Codec,
         router::{RealmConfig, Router},
         wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator},
     };
@@ -146,8 +146,7 @@ mod wamp {
                 );
 
                 let channel = client.open_channel("data").await.unwrap();
-                let joined =
-                    WebRTCSession::join(client.clone(), channel, realm, Box::new(JSONSerializerSpec), auth()).await;
+                let joined = WebRTCSession::join(client.clone(), channel, realm, Box::new(Codec::Json), auth()).await;
                 if realm == "realm" {
                     let session = joined.unwrap();
                     let accepted = raw_rx.recv().await.unwrap().into_channel().await;
@@ -192,7 +191,7 @@ mod wamp {
                 a.clone(),
                 local,
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 auth(),
                 Timeouts {
                     open_session: Duration::from_millis(30),
@@ -211,7 +210,7 @@ mod wamp {
                 a.clone(),
                 local,
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 auth(),
             ));
             assert_eq!(remote.read_packet().await.unwrap().len(), 4);
@@ -250,14 +249,8 @@ mod wamp {
         tokio::time::timeout(Duration::from_secs(15), async {
             let router = Router::new();
             router.add_realm("realm", RealmConfig::default()).unwrap();
-            let provider_session = router
-                .connect("realm", Box::new(JSONSerializerSpec), auth())
-                .await
-                .unwrap();
-            let client = router
-                .connect("realm", Box::new(JSONSerializerSpec), auth())
-                .await
-                .unwrap();
+            let provider_session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+            let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
             let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
             let release = Arc::new(tokio::sync::Notify::new());
             let handler_release = release.clone();
@@ -280,7 +273,7 @@ mod wamp {
                     &signal,
                     config("hang", false),
                     "realm",
-                    Box::new(JSONSerializerSpec),
+                    Box::new(Codec::Json),
                     auth(),
                     Timeouts {
                         connect: Duration::from_millis(100),
@@ -299,7 +292,7 @@ mod wamp {
                     &signal,
                     config("hang", false),
                     "realm",
-                    Box::new(JSONSerializerSpec),
+                    Box::new(Codec::Json),
                     auth(),
                     Timeouts::default(),
                 )
@@ -323,7 +316,7 @@ mod wamp {
                 &client,
                 config("offer", false),
                 "realm",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 auth(),
                 Timeouts {
                     connect: Duration::from_secs(5),

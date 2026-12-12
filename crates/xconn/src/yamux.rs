@@ -8,7 +8,7 @@ use super::{
 };
 #[cfg(not(feature = "rpc-streams"))]
 use super::{rawsocket::server_handshake_with_serializers, router::serializer};
-use crate::{Error, SerializerSpec, TransportType};
+use crate::{Error, Serializer, TransportType};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "rpc-streams")]
@@ -151,17 +151,17 @@ impl Peer for SessionPeer {
 pub async fn connect(
     stream: BoxStream,
     realm: &str,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<Session, Error> {
     let connection = Connection::new(stream, ::yamux::Mode::Client);
-    let peer = client_handshake(connection.open().await?, spec.serializer_id()).await?;
-    let (peer, details) = join(peer, realm, spec.serializer(), auth).await?;
+    let peer = client_handshake(connection.open().await?, serializer.codec()).await?;
+    let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
     let peer = Box::new(SessionPeer {
         peer,
         connection: connection.clone(),
     });
-    let session = Session::new(details, peer, spec.serializer());
+    let session = Session::new(details, peer, serializer.clone());
     #[cfg(feature = "rpc-streams")]
     let session = session.with_stream_opener(Arc::new(move || {
         let connection = connection.clone();
@@ -227,7 +227,7 @@ async fn serve_wamp_stream(router: Router, stream: BoxStream, serializers: &[Cod
 pub(crate) async fn connect_uri(
     uri: &str,
     realm: &str,
-    spec: Box<dyn SerializerSpec>,
+    serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<Session, Error> {
     let url = url::Url::parse(uri).map_err(|e| Error::new(e.to_string()))?;
@@ -272,7 +272,7 @@ pub(crate) async fn connect_uri(
         }
         _ => return Err(Error::new("unsupported yamux URI")),
     };
-    connect(stream, realm, spec, auth).await
+    connect(stream, realm, serializer, auth).await
 }
 
 #[cfg(test)]

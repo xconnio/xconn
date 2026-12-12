@@ -3,7 +3,7 @@
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn::{
-    JSONSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         quic::{Connection, Listener},
@@ -25,7 +25,7 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
         let service = backend
             .open_session(
                 "example",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await
@@ -48,7 +48,7 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
         let caller = client
             .open_session(
                 "example",
-                Box::new(JSONSerializerSpec),
+                Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
             .await

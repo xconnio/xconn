@@ -1,7 +1,7 @@
 //! A generic discovery host, independent of any DeskConn cloud service.
 use std::sync::Arc;
 use xconn::{
-    JSONSerializerSpec,
+    Codec,
     {
         router::{RealmConfig, Router},
         server::Server,
@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let session = router
-        .connect_internal("example", "directory", "trusted", Box::new(JSONSerializerSpec))
+        .connect_internal("example", "directory", "trusted", Box::new(Codec::Json))
         .await?;
     // This public example permits discovery/advertising. Production applications
     // provide their own policy; ownership checks are still enforced by the service.

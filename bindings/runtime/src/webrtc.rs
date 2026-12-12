@@ -230,11 +230,11 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
         "webrtc_open_session" => {
             let connection = connection(handle_field(&f, "handle")?)?;
             let realm = string_field(&f, "realm")?;
-            let spec = codec(&f)?;
+            let serializer = codec(&f)?;
             let auth = authenticator(&f)?;
             let timeouts = timeouts(&f)?;
             let channel = connection.open_channel("data").await.map_err(|e| e.to_string())?;
-            let session = WebRTCSession::join_with_timeouts(connection, channel, &realm, spec, auth, timeouts)
+            let session = WebRTCSession::join_with_timeouts(connection, channel, &realm, serializer, auth, timeouts)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(Output::resource(

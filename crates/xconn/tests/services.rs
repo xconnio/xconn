@@ -1,8 +1,7 @@
 #![cfg(feature = "services")]
-use xconn::_SerializerSpec as _;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use xconn::{CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult, Value};
+use xconn::{Codec, Result as RpcResult, Serializer, Value};
 use xconn::{
     router::{RealmConfig, Router},
     services::{
@@ -17,7 +16,7 @@ async fn bridge_preserves_errors_payloads_and_releases_registrations() {
         let router = Router::new();
         router.add_realm("source", RealmConfig::default()).unwrap();
         router.add_realm("target", RealmConfig::default()).unwrap();
-        let connect = |realm| router.connect_internal(realm, "test", "trusted", Box::new(CBORSerializerSpec));
+        let connect = |realm| router.connect_internal(realm, "test", "trusted", Box::new(Codec::Cbor));
         let source = connect("source").await.unwrap();
         let target = connect("target").await.unwrap();
         let caller = connect("source").await.unwrap();
@@ -83,11 +82,11 @@ async fn directory_policy_is_application_supplied_and_empty_prefix_is_rejected()
             )
             .unwrap();
         let host = router
-            .connect_internal("lab", "registry", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "registry", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let session = router
-            .connect_internal("lab", "alice", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "alice", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         assert!(DiscoveryClient::new(session.clone(), "").is_err());
@@ -129,15 +128,15 @@ async fn a_partial_bridge_start_rolls_back_only_its_own_registrations() {
         let router = Router::new();
         router.add_realm("lab", RealmConfig::default()).unwrap();
         let source = router
-            .connect_internal("lab", "source", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "source", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let target = router
-            .connect_internal("lab", "backend", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "backend", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let caller = router
-            .connect_internal("lab", "caller", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "caller", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         target
@@ -177,11 +176,11 @@ async fn malformed_discovery_responses_do_not_cross_the_native_boundary() {
     let router = Router::new();
     router.add_realm("lab", RealmConfig::default()).unwrap();
     let host = router
-        .connect_internal("lab", "host", "trusted", Box::new(JSONSerializerSpec))
+        .connect_internal("lab", "host", "trusted", Box::new(Codec::Json))
         .await
         .unwrap();
     let session = router
-        .connect_internal("lab", "client", "trusted", Box::new(JSONSerializerSpec))
+        .connect_internal("lab", "client", "trusted", Box::new(Codec::Json))
         .await
         .unwrap();
     host.register("broken.list", |_| async { RpcResult::arg("not an endpoint list") })
@@ -205,15 +204,15 @@ async fn bridge_forwards_progressive_inputs_and_independent_results() {
             router.add_realm(realm, RealmConfig::default()).unwrap();
         }
         let source = router
-            .connect_internal("source", "bridge", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("source", "bridge", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let target = router
-            .connect_internal("target", "backend", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("target", "backend", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let caller = router
-            .connect_internal("source", "caller", "trusted", Box::new(CBORSerializerSpec))
+            .connect_internal("source", "caller", "trusted", Box::new(Codec::Cbor))
             .await
             .unwrap();
         let values = Arc::new(Mutex::new(Vec::new()));
@@ -291,15 +290,15 @@ async fn cancelling_a_bridged_stream_cancels_the_backend_handler() {
             router.add_realm(realm, RealmConfig::default()).unwrap();
         }
         let source = router
-            .connect_internal("source", "bridge", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("source", "bridge", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let target = router
-            .connect_internal("target", "backend", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("target", "backend", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let caller = router
-            .connect_internal("source", "caller", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("source", "caller", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let (sender, cancelled) = tokio::sync::oneshot::channel();
@@ -360,7 +359,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
         }
 
         async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
-            let message = JSONSerializerSpec.serializer().deserialize(data.clone())?;
+            let message = Codec::Json.deserialize(data.clone())?;
             if message.message_type() == Value::Int(70) {
                 self.blocked.notify_one();
                 let mut release = self.release.clone();
@@ -380,7 +379,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
             router.add_realm(realm, RealmConfig::default()).unwrap();
         }
         let (peer, details) = router
-            .connect_internal_peer("source", "bridge", "trusted", Box::new(JSONSerializerSpec), 16)
+            .connect_internal_peer("source", "bridge", "trusted", Box::new(Codec::Json), 16)
             .await
             .unwrap();
         let blocked = Arc::new(Notify::new());
@@ -392,14 +391,14 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
                 blocked: blocked.clone(),
                 release: released,
             }),
-            JSONSerializerSpec.serializer(),
+            Box::new(Codec::Json),
         );
         let target = router
-            .connect_internal("target", "backend", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("target", "backend", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let caller = router
-            .connect_internal("source", "caller", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("source", "caller", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let invocations = Arc::new(AtomicUsize::new(0));
@@ -455,7 +454,7 @@ async fn bridge_replaces_a_caller_session_that_ended() {
         };
         router.add_realm("source", disclosing()).unwrap();
         router.add_realm("target", disclosing()).unwrap();
-        let connect = |realm, authid| router.connect_internal(realm, authid, "trusted", Box::new(CBORSerializerSpec));
+        let connect = |realm, authid| router.connect_internal(realm, authid, "trusted", Box::new(Codec::Cbor));
         let source = connect("source", "bridge").await.unwrap();
         let target = connect("target", "service").await.unwrap();
         let caller = connect("source", "alice").await.unwrap();
@@ -472,7 +471,7 @@ async fn bridge_replaces_a_caller_session_that_ended() {
             let backend = backend.clone();
             Box::pin(async move {
                 backend
-                    .connect_internal("target", &caller.authid, &caller.authrole, Box::new(CBORSerializerSpec))
+                    .connect_internal("target", &caller.authid, &caller.authrole, Box::new(Codec::Cbor))
                     .await
             })
         });

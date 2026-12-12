@@ -10,7 +10,7 @@ use rustls::{
 use std::{io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 use url::{Position, Url};
 use xconn::{
-    SerializerSpec,
+    Serializer,
     wampproto::authenticators::authenticator::ClientAuthenticator,
     {
         client::Client,
@@ -37,7 +37,7 @@ impl Trust {
         &self,
         uri: &str,
         realm: &str,
-        serializer: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         authenticator: Box<dyn ClientAuthenticator>,
     ) -> Result<Session> {
         let url = Url::parse(uri)?;
@@ -97,7 +97,7 @@ impl Trust {
         &self,
         url: &Url,
         realm: &str,
-        serializer: Box<dyn SerializerSpec>,
+        serializer: Box<dyn Serializer>,
         authenticator: Box<dyn ClientAuthenticator>,
         tls: Option<(ClientConfig, Arc<CertificateCheck>)>,
     ) -> Result<Session> {
@@ -140,16 +140,16 @@ impl Trust {
             "wss" => {
                 let joiner = WebSocketJoiner::new(serializer.clone(), authenticator);
                 let (peer, details) = joiner.join_with_tls(url.as_str(), realm, tls).await?;
-                Ok(Session::new(details, peer, serializer.serializer()))
+                Ok(Session::new(details, peer, serializer.clone()))
             }
             "rss" | "yamuxs" => {
                 let stream = connect_tls_stream(url, tls).await?;
                 if url.scheme() == "yamuxs" {
                     return Ok(yamux::connect(stream, realm, serializer, authenticator).await?);
                 }
-                let peer = client_handshake(stream, serializer.serializer_id()).await?;
-                let (peer, details) = join(peer, realm, serializer.serializer(), authenticator).await?;
-                Ok(Session::new(details, peer, serializer.serializer()))
+                let peer = client_handshake(stream, serializer.codec()).await?;
+                let (peer, details) = join(peer, realm, serializer.clone(), authenticator).await?;
+                Ok(Session::new(details, peer, serializer.clone()))
             }
             _ => unreachable!("TLS schemes checked before connecting"),
         }

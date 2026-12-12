@@ -1,7 +1,7 @@
 //! Run with: cargo run -p xconn-webrtc --example wamp
 use std::time::Duration;
 use xconn::{
-    CBORSerializerSpec, JSONSerializerSpec, Result as RpcResult,
+    Codec, Result as RpcResult,
     router::{RealmConfig, Router},
     wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator},
 };
@@ -27,8 +27,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // establish these two signaling sessions over WebSocket instead.
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default())?;
-    let provider_signal = router.connect("realm", Box::new(JSONSerializerSpec), auth()).await?;
-    let client_signal = router.connect("realm", Box::new(JSONSerializerSpec), auth()).await?;
+    let provider_signal = router.connect("realm", Box::new(Codec::Json), auth()).await?;
+    let client_signal = router.connect("realm", Box::new(Codec::Json), auth()).await?;
     provider_signal
         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
         .send()
@@ -50,7 +50,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &client_signal,
         signaling_config(false),
         "realm",
-        Box::new(CBORSerializerSpec),
+        Box::new(Codec::Cbor),
         auth(),
         timeouts,
     )

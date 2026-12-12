@@ -3,7 +3,7 @@ mod support;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use support::{Harness, PASSWORD};
 use xconn::{
-    JSONSerializerSpec, Value,
+    Codec, Value,
     router::{RealmConfig, Router},
     session::Session,
 };
@@ -36,14 +36,14 @@ async fn procedures_serve_the_account_flow() {
         };
         router.add_realm("lab", config).unwrap();
         let host = router
-            .connect_internal("lab", "iam", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "iam", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let h = Harness::new();
         let service = IamService::start(host, h.iam.clone(), None, None).await.unwrap();
 
         let guest = router
-            .connect_internal("lab", "registrar", "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", "registrar", "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let created = call(
@@ -82,7 +82,7 @@ async fn procedures_serve_the_account_flow() {
             .unwrap();
 
         let alice = router
-            .connect_internal("lab", EMAIL, "trusted", Box::new(JSONSerializerSpec))
+            .connect_internal("lab", EMAIL, "trusted", Box::new(Codec::Json))
             .await
             .unwrap();
         let kwargs = HashMap::from([("name".into(), str("Alice B"))]);
@@ -115,7 +115,7 @@ async fn invalid_prefix_is_rejected() {
     let router = Router::new();
     router.add_realm("lab", RealmConfig::default()).unwrap();
     let host = router
-        .connect_internal("lab", "iam", "trusted", Box::new(JSONSerializerSpec))
+        .connect_internal("lab", "iam", "trusted", Box::new(Codec::Json))
         .await
         .unwrap();
     assert!(
@@ -134,8 +134,7 @@ async fn login_principals_and_events_over_wamp() {
             ..Default::default()
         };
         router.add_realm("lab", config).unwrap();
-        let connect =
-            |authid: &'static str| router.connect_internal("lab", authid, "trusted", Box::new(JSONSerializerSpec));
+        let connect = |authid: &'static str| router.connect_internal("lab", authid, "trusted", Box::new(Codec::Json));
 
         let mut h = Harness::new();
         h.with_events(Arc::new(EventPublisher::new(connect("events").await.unwrap(), None)));
@@ -257,7 +256,7 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             config.roles.insert(role.into(), vec![xconn::router::Permission::all()]);
         }
         router.add_realm("lab", config).unwrap();
-        let connect = |role: &'static str| router.connect_internal("lab", EMAIL, role, Box::new(JSONSerializerSpec));
+        let connect = |role: &'static str| router.connect_internal("lab", EMAIL, role, Box::new(Codec::Json));
         let h = Harness::new();
         h.iam
             .create_account(EMAIL, "Alice", Some(PASSWORD.into()))
