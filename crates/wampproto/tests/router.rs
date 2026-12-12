@@ -14,6 +14,10 @@ fn msg(wire: Json) -> Box<dyn Message> {
         .unwrap()
 }
 
+fn publish(wire: Json) -> Publish {
+    *msg(wire).into_any().downcast::<Publish>().unwrap()
+}
+
 fn wire(m: &dyn Message) -> Json {
     serde_json::to_value(m.marshal()).unwrap()
 }
@@ -23,7 +27,7 @@ fn session(id: i64) -> SessionDetails {
 }
 
 fn route(d: &mut Dealer, id: i64, input: Json) -> wampproto::routing::RoutedMessage {
-    d.receive_message(id, msg(input).as_ref()).unwrap().unwrap()
+    d.receive_message(id, msg(input)).unwrap().unwrap()
 }
 
 #[test]
@@ -47,9 +51,8 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
     assert_eq!(wire(shared.message.as_ref())[2], prefix_id);
     b.receive_message(3, msg(json!([32,4,{"match":"wildcard"},"foo.*"])).as_ref())
         .unwrap();
-    let p = msg(json!([16,5,{"acknowledge":true,"exclude_me":true},"foo.bar",["payload"],{"x":42}]));
-    let publish = p.as_any().downcast_ref::<Publish>().unwrap();
-    let result = b.receive_publish(1, publish).unwrap();
+    let publish = || publish(json!([16,5,{"acknowledge":true,"exclude_me":true},"foo.bar",["payload"],{"x":42}]));
+    let result = b.receive_publish(1, publish()).unwrap();
     assert_eq!(result.events.len(), 2);
     assert!(result.events.iter().all(|e| !e.recipients.contains(&1)));
     assert_eq!(wire(result.ack.as_ref().unwrap().message.as_ref())[1], 5);
@@ -58,13 +61,13 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
         assert_eq!(wire(e.event.as_ref())[5], json!({"x":42}));
     }
     b.remove_session(2).unwrap();
-    let result = b.receive_publish(1, publish).unwrap();
+    let result = b.receive_publish(1, publish()).unwrap();
     assert_eq!(result.events.len(), 2);
     assert!(result.events.iter().all(|e| e.recipients == vec![3]));
     let denied = b.receive_message(1, msg(json!([34, 6, prefix_id])).as_ref()).unwrap();
     assert_eq!(wire(denied.message.as_ref())[0], 8);
     b.remove_session(3).unwrap();
-    assert!(b.receive_publish(1, publish).unwrap().events.is_empty());
+    assert!(b.receive_publish(1, publish()).unwrap().events.is_empty());
     assert!(b.has_subscription("foo.bar"));
     b.receive_message(1, msg(json!([34, 7, exact_id])).as_ref()).unwrap();
     assert!(!b.has_subscription("foo.bar"));
@@ -84,9 +87,8 @@ fn broker_distinguishes_policies_and_discloses_publisher() {
     }
     assert_eq!(b.subscriptions().count(), 3);
     b.auto_disclose_publisher(true);
-    let p = msg(json!([16, 10, {"exclude_me": false}, "foo.bar"]));
-    let p = p.as_any().downcast_ref::<Publish>().unwrap();
-    let result = b.receive_publish(1, p).unwrap();
+    let p = || publish(json!([16, 10, {"exclude_me": false}, "foo.bar"]));
+    let result = b.receive_publish(1, p()).unwrap();
     assert_eq!(result.events.len(), 3);
     for e in result.events {
         let v = wire(e.event.as_ref());
@@ -96,7 +98,7 @@ fn broker_distinguishes_policies_and_discloses_publisher() {
     }
     b.remove_session(1).unwrap();
     assert_eq!(b.subscriptions().count(), 0);
-    assert!(b.receive_publish(1, p).is_err());
+    assert!(b.receive_publish(1, p()).is_err());
 }
 
 fn dealer() -> Dealer {
@@ -114,10 +116,7 @@ fn dealer_replies_are_correlated_and_authenticated() {
     let invocation = route(&mut d, 1, json!([48,7,{"receive_progress":true},"add",[1,2]]));
     let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
     assert_eq!(invocation.recipient, 2);
-    assert!(
-        d.receive_message(3, msg(json!([70, inv, {}, ["spoof"]])).as_ref())
-            .is_err()
-    );
+    assert!(d.receive_message(3, msg(json!([70, inv, {}, ["spoof"]]))).is_err());
     assert_eq!(d.pending_invocations().count(), 1);
     let progress = route(&mut d, 2, json!([70,inv,{"progress":true},[3]]));
     assert_eq!(progress.recipient, 1);
@@ -126,11 +125,7 @@ fn dealer_replies_are_correlated_and_authenticated() {
     let done = route(&mut d, 2, json!([70, inv, {}, [3]]));
     assert_eq!(wire(done.message.as_ref()), json!([50, 7, {}, [3]]));
     assert_eq!(d.pending_invocations().count(), 0);
-    assert!(
-        d.receive_message(2, msg(json!([70, inv, {}])).as_ref())
-            .unwrap()
-            .is_none()
-    );
+    assert!(d.receive_message(2, msg(json!([70, inv, {}]))).unwrap().is_none());
     let invocation = route(&mut d, 1, json!([48, 8, {}, "add"]));
     let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
     let error = route(&mut d, 2, json!([8,68,inv,{"detail":true},"app.error",["bad"],{"x":1}]));
@@ -185,16 +180,12 @@ fn dealer_cancel_modes_and_late_responses() {
             assert_eq!(wire(result.message.as_ref())[4], "wamp.error.canceled");
         } else {
             assert!(
-                d.receive_message(2, msg(json!([70,inv,{"progress":true},[2]])).as_ref())
+                d.receive_message(2, msg(json!([70,inv,{"progress":true},[2]])))
                     .unwrap()
                     .is_none()
             );
             assert_eq!(d.pending_invocations().count(), 1);
-            assert!(
-                d.receive_message(2, msg(json!([70, inv, {}, [3]])).as_ref())
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
         }
         assert_eq!(d.pending_invocations().count(), 0);
     }
@@ -254,7 +245,7 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
     assert_eq!(d.pending_invocations().count(), 0);
     assert!(!d.has_procedure("add"));
     assert!(d.remove_session(2).is_err());
-    assert!(d.receive_message(2, msg(json!([48, 5, {}, "add"])).as_ref()).is_err());
+    assert!(d.receive_message(2, msg(json!([48, 5, {}, "add"]))).is_err());
 }
 
 #[test]
@@ -288,14 +279,14 @@ fn outputs_match_independently_generated_go_router_transcripts() {
             let session = step["session"].as_i64().unwrap();
             let message = msg(step["wire"].clone());
             if case["engine"] == "dealer" {
-                let result = d.receive_message(session, message.as_ref()).unwrap().unwrap();
+                let result = d.receive_message(session, message).unwrap().unwrap();
                 assert_eq!(
                     json!([{"recipient":result.recipient,"wire":wire(result.message.as_ref())}]),
                     step["deliveries"]
                 );
             } else if step["operation"] == "publish" {
                 let result = b
-                    .receive_publish(session, message.as_any().downcast_ref::<Publish>().unwrap())
+                    .receive_publish(session, *message.into_any().downcast::<Publish>().unwrap())
                     .unwrap();
                 let deliveries: Vec<_> = result
                     .ack
@@ -325,10 +316,7 @@ fn caller_disconnect_and_invalid_replies_do_not_leak_pending_calls() {
     let mut d = dealer();
     let r = route(&mut d, 1, json!([48, 1, {}, "add"]));
     let inv = wire(r.message.as_ref())[1].as_i64().unwrap();
-    assert!(
-        d.receive_message(2, msg(json!([70,inv,{"progress":true}])).as_ref())
-            .is_err()
-    );
+    assert!(d.receive_message(2, msg(json!([70,inv,{"progress":true}]))).is_err());
     assert_eq!(d.pending_invocations().count(), 1);
     let out = d.remove_session(1).unwrap();
     assert_eq!(out.len(), 1);
@@ -374,7 +362,7 @@ fn late_canceled_result_cannot_erase_a_new_call_reusing_the_request_id() {
         let new_inv = wire(new.message.as_ref())[1].as_i64().unwrap();
         assert_ne!(old_inv, new_inv);
         assert!(
-            d.receive_message(2, msg(json!([70, old_inv, {}, ["old"]])).as_ref())
+            d.receive_message(2, msg(json!([70, old_inv, {}, ["old"]])))
                 .unwrap()
                 .is_none()
         );
@@ -401,7 +389,7 @@ fn dealer_discards_late_replies_after_caller_disconnect() {
         json!([69, id, {"mode":"killnowait", "reason":"wamp.error.canceled"}])
     );
     for reply in [json!([70, id, {}, [42]]), json!([8, 68, id, {}, "wamp.error.canceled"])] {
-        assert!(d.receive_message(2, msg(reply).as_ref()).unwrap().is_none());
+        assert!(d.receive_message(2, msg(reply)).unwrap().is_none());
     }
     assert_eq!(d.pending_invocations().count(), 0);
     let invocation = route(&mut d, 3, json!([48, 72, {}, "add"]));
@@ -425,7 +413,7 @@ fn publisher_is_excluded_unless_explicitly_included() {
     ] {
         let message = msg(json!([16, 10, options, "topic"]));
         let publication = broker
-            .receive_publish(1, message.as_any().downcast_ref::<Publish>().unwrap())
+            .receive_publish(1, *message.into_any().downcast::<Publish>().unwrap())
             .unwrap();
         assert_eq!(publication.events[0].recipients, expected);
     }
@@ -466,7 +454,7 @@ fn publisher_identity_filters_intersect_and_exclusions_win() {
     ] {
         let message = msg(json!([16, 10, filters, "topic"]));
         let publication = broker
-            .receive_publish(1, message.as_any().downcast_ref::<Publish>().unwrap())
+            .receive_publish(1, *message.into_any().downcast::<Publish>().unwrap())
             .unwrap();
         let recipients: Vec<_> = publication
             .events
@@ -513,16 +501,14 @@ fn completed_progressive_calls_discard_late_inputs_without_retaining_call_record
                 dealer
                     .receive_cancel(1, message.as_any().downcast_ref::<Cancel>().unwrap())
                     .unwrap();
-                dealer
-                    .receive_message(2, msg(json!([70, invocation, {}])).as_ref())
-                    .unwrap();
+                dealer.receive_message(2, msg(json!([70, invocation, {}]))).unwrap();
             }
             _ => unreachable!(),
         }
         for progress in [true, false, true] {
             assert!(
                 dealer
-                    .receive_message(1, msg(json!([48,7,{"progress":progress},"add",[2]])).as_ref())
+                    .receive_message(1, msg(json!([48,7,{"progress":progress},"add",[2]])))
                     .unwrap()
                     .is_none(),
                 "{completion}"
@@ -554,7 +540,7 @@ fn progressive_completion_does_not_expire_after_many_new_calls() {
     }
     assert!(
         dealer
-            .receive_message(1, msg(json!([48, 1, {}, "add"])).as_ref())
+            .receive_message(1, msg(json!([48, 1, {}, "add"])))
             .unwrap()
             .is_none()
     );

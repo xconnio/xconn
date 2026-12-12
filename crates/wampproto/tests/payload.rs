@@ -72,11 +72,11 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
                     .unwrap();
             }
             dealer
-                .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])).as_ref())
+                .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
                 .unwrap();
             let opaque = OpaquePayload::new(id, data.clone()).unwrap();
             let call = PayloadMessage::new(message(serde_json::json!([48, 2, {}, "add"])), opaque.clone()).unwrap();
-            let invocation = dealer.receive_message(1, &call).unwrap().unwrap();
+            let invocation = dealer.receive_message(1, Box::new(call)).unwrap().unwrap();
             assert_eq!(invocation.recipient, 2);
             let fields = invocation.message.marshal();
             assert_eq!(fields[4], Value::List(vec![Value::Int(1), Value::Int(2)]));
@@ -91,7 +91,7 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
                 panic!("missing invocation ID")
             };
             let yielded = PayloadMessage::new(message(serde_json::json!([70, invocation_id, {}])), opaque).unwrap();
-            let result = dealer.receive_message(2, &yielded).unwrap().unwrap();
+            let result = dealer.receive_message(2, Box::new(yielded)).unwrap().unwrap();
             assert_eq!(result.recipient, 1);
             assert_eq!(result.message.opaque_payload().is_some(), static_peer);
             if let Some(payload) = result.message.opaque_payload() {
@@ -123,8 +123,8 @@ fn raw_binary_cannot_be_silently_coerced_by_json() {
             .unwrap();
     }
     dealer
-        .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])).as_ref())
+        .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
         .unwrap();
-    let out = dealer.receive_message(1, &call).unwrap().unwrap();
+    let out = dealer.receive_message(1, Box::new(call)).unwrap().unwrap();
     assert_eq!(out.message.opaque_payload().unwrap().data(), b"valid UTF8 bytes");
 }

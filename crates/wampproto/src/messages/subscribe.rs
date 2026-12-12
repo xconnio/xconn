@@ -26,6 +26,10 @@ impl Message for Subscribe {
         self
     }
 
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
     fn message_type(&self) -> Value {
         MESSAGE_TYPE_SUBSCRIBE
     }

@@ -18,6 +18,7 @@ use crate::{
         yield_::Yield,
     },
     routing::{self, MatchPolicy, RoutedMessage},
+    serializers::payload::OpaquePayload,
     types::SessionDetails,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -193,44 +194,63 @@ impl Dealer {
             .map(|r| r.id)
     }
 
-    pub fn receive_message(&mut self, session: i64, message: &dyn Message) -> Result<Option<RoutedMessage>, Error> {
+    pub fn receive_message(&mut self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
         if !self.sessions.contains_key(&session) {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        let any = message.as_any();
-
-        if let Some(call) = any.downcast_ref::<Call>() {
-            self.receive_call(session, call, message)
-        } else if let Some(register) = any.downcast_ref::<Register>() {
-            self.receive_register(session, register).map(Some)
-        } else if let Some(unregister) = any.downcast_ref::<Unregister>() {
-            self.receive_unregister(session, unregister).map(Some)
-        } else if let Some(reply) = any.downcast_ref::<Yield>() {
-            let progress = routing::flag(&reply.options, "progress");
-            self.receive_reply(
-                session,
-                reply.request_id,
-                progress,
-                None,
-                (&reply.args, &reply.kwargs),
-                message,
-            )
-        } else if let Some(error) = any.downcast_ref::<ProtocolError>() {
-            if error.message_type.integer() != Some(68) {
-                return Err(Error::new("dealer: expected invocation error"));
+        let payload = message.opaque_payload().cloned();
+        let payload = payload.as_ref();
+        let message = match message.into_any().downcast::<Call>() {
+            Ok(call) => return self.receive_call(session, *call, payload),
+            Err(message) => message,
+        };
+        let message = match message.downcast::<Register>() {
+            Ok(register) => return self.receive_register(session, &register).map(Some),
+            Err(message) => message,
+        };
+        let message = match message.downcast::<Unregister>() {
+            Ok(unregister) => return self.receive_unregister(session, &unregister).map(Some),
+            Err(message) => message,
+        };
+        let message = match message.downcast::<Yield>() {
+            Ok(reply) => {
+                let progress = routing::flag(&reply.options, "progress");
+                let Yield {
+                    request_id,
+                    args,
+                    kwargs,
+                    ..
+                } = *reply;
+                return self.receive_reply(session, request_id, progress, None, (args, kwargs), payload);
             }
+            Err(message) => message,
+        };
 
-            self.receive_reply(
-                session,
-                error.request_id,
-                false,
-                Some(error),
-                (&error.args, &error.kwargs),
-                message,
-            )
-        } else {
-            Err(Error::new("dealer: unexpected message"))
+        match message.downcast::<ProtocolError>() {
+            Ok(error) => {
+                if error.message_type.integer() != Some(68) {
+                    return Err(Error::new("dealer: expected invocation error"));
+                }
+
+                let ProtocolError {
+                    request_id,
+                    options,
+                    uri,
+                    args,
+                    kwargs,
+                    ..
+                } = *error;
+                self.receive_reply(
+                    session,
+                    request_id,
+                    false,
+                    Some((options, uri)),
+                    (args, kwargs),
+                    payload,
+                )
+            }
+            Err(_) => Err(Error::new("dealer: unexpected message")),
         }
     }
 
@@ -306,8 +326,8 @@ impl Dealer {
     fn receive_call(
         &mut self,
         session: i64,
-        call: &Call,
-        message: &dyn Message,
+        call: Call,
+        payload: Option<&OpaquePayload>,
     ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
@@ -396,24 +416,24 @@ impl Dealer {
             request_id: invocation,
             registration_id: p.registration_id,
             details,
-            args: call.args.clone(),
-            kwargs: call.kwargs.clone(),
+            args: call.args,
+            kwargs: call.kwargs,
         });
         Ok(Some(RoutedMessage::new(
             p.callee_id,
-            routing::forward(invocation, message, self.sessions[&p.callee_id].static_serializer)?,
+            routing::forward(invocation, payload, self.sessions[&p.callee_id].static_serializer)?,
         )))
     }
 
-    /// A callee's YIELD, or its ERROR when `error` is set.
+    /// A callee's YIELD, or its ERROR details and URI when `error` is set.
     fn receive_reply(
         &mut self,
         session: i64,
         request: i64,
         progress: bool,
-        error: Option<&ProtocolError>,
-        (args, kwargs): (&Option<Vec<Value>>, &Option<HashMap<String, Value>>),
-        message: &dyn Message,
+        error: Option<(HashMap<String, Value>, String)>,
+        (args, kwargs): (Option<Vec<Value>>, Option<HashMap<String, Value>>),
+        payload: Option<&OpaquePayload>,
     ) -> Result<Option<RoutedMessage>, Error> {
         // Replies can race with caller departure or cancellation. The
         // invocation is already finished; discard its late response.
@@ -442,14 +462,14 @@ impl Dealer {
             return Err(Error::new("dealer: progressive result was not requested"));
         }
 
-        let result: Box<dyn Message> = if let Some(error) = error {
+        let result: Box<dyn Message> = if let Some((details, uri)) = error {
             Box::new(ProtocolError {
                 message_type: Value::Int(48),
                 request_id: p.request_id,
-                options: error.options.clone(),
-                uri: error.uri.clone(),
-                args: args.clone(),
-                kwargs: kwargs.clone(),
+                options: details,
+                uri,
+                args,
+                kwargs,
             })
         } else {
             let mut details = HashMap::new();
@@ -461,10 +481,10 @@ impl Dealer {
             let result = Box::new(Result_ {
                 request_id: p.request_id,
                 details,
-                args: args.clone(),
-                kwargs: kwargs.clone(),
+                args,
+                kwargs,
             });
-            routing::forward(result, message, self.sessions[&p.caller_id].static_serializer)?
+            routing::forward(result, payload, self.sessions[&p.caller_id].static_serializer)?
         };
 
         if !progress {

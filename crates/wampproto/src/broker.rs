@@ -137,14 +137,14 @@ impl Broker {
         }
     }
 
-    pub fn receive_publish(&mut self, session: i64, publish: &Publish) -> Result<Publication, Error> {
+    pub fn receive_publish(&mut self, session: i64, publish: Publish) -> Result<Publication, Error> {
         let sender = self
             .sessions
             .get(&session)
             .ok_or_else(|| Error::new("broker: unknown publisher"))?;
         let publication = self.ids.next_id();
         let opts = &publish.options;
-        let mut events = Vec::new();
+        let mut matched = Vec::new();
 
         for s in self
             .subscriptions
@@ -222,16 +222,7 @@ impl Broker {
                 details.insert("publisher_authrole".into(), Value::Str(sender.auth_role.clone()));
             }
 
-            events.push(EventDelivery {
-                event: Box::new(Event {
-                    subscription_id: s.id,
-                    publication_id: publication,
-                    details,
-                    args: publish.args.clone(),
-                    kwargs: publish.kwargs.clone(),
-                }),
-                recipients,
-            });
+            matched.push((s.id, details, recipients));
         }
 
         let ack = routing::flag(opts, "acknowledge").then(|| {
@@ -243,6 +234,30 @@ impl Broker {
                 }) as Box<dyn Message>,
             )
         });
+        // Every event but the last gets a copy of the payload; the last takes it.
+        let mut payload = (publish.args, publish.kwargs);
+        let last = matched.len().saturating_sub(1);
+        let events = matched
+            .into_iter()
+            .enumerate()
+            .map(|(i, (subscription_id, details, recipients))| {
+                let (args, kwargs) = if i == last {
+                    std::mem::take(&mut payload)
+                } else {
+                    payload.clone()
+                };
+                EventDelivery {
+                    event: Box::new(Event {
+                        subscription_id,
+                        publication_id: publication,
+                        details,
+                        args,
+                        kwargs,
+                    }),
+                    recipients,
+                }
+            })
+            .collect();
         Ok(Publication { events, ack })
     }
 }
