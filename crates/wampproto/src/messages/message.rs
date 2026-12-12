@@ -14,10 +14,6 @@ pub trait Message: Send {
 
     fn message_type(&self) -> Value;
 
-    fn opaque_payload(&self) -> Option<&crate::serializers::payload::OpaquePayload> {
-        None
-    }
-
     /// Args and kwargs, for messages that carry them.
     fn payload(&self) -> Option<&Payload> {
         None

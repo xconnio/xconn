@@ -3,12 +3,12 @@ use wampproto::{
     dealer::Dealer,
     messages::{
         message::Message,
-        payload::PayloadMessage,
+        payload::Payload as MessagePayload,
         types::{ByteArray, Value},
     },
     serializers::{
         codec::Codec,
-        payload::{self, OpaquePayload, Payload},
+        payload::{self, Payload},
         serializer::Serializer,
     },
     types::SessionDetails,
@@ -16,6 +16,20 @@ use wampproto::{
 
 fn message(wire: serde_json::Value) -> Box<dyn Message> {
     Codec::Json.deserialize(serde_json::to_vec(&wire).unwrap()).unwrap()
+}
+
+/// A message carrying a static serializer's payload.
+fn with_payload(wire: serde_json::Value, id: u8, data: &[u8]) -> Box<dyn Message> {
+    let mut message = message(wire);
+    *message.payload_mut().unwrap() = MessagePayload::from_serializer(id, data.to_vec()).unwrap();
+    message
+}
+
+fn declared(message: &dyn Message, index: usize) -> Option<Value> {
+    let Value::Dict(details) = &message.marshal().unwrap()[index] else {
+        panic!("missing details")
+    };
+    details.get("x_payload_serializer").cloned()
 }
 
 fn known_payloads() -> Vec<(u8, Vec<u8>)> {
@@ -50,7 +64,7 @@ fn payload_envelopes_match_independent_wire_bytes() {
         assert!(payload::decode(1, input).is_err());
     }
     assert!(payload::encode(1, &binary).is_err());
-    assert!(OpaquePayload::new(255, vec![]).is_err());
+    assert!(MessagePayload::from_serializer(255, vec![]).is_err());
 }
 
 #[test]
@@ -72,29 +86,24 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
             dealer
                 .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
                 .unwrap();
-            let opaque = OpaquePayload::new(id, data.clone()).unwrap();
-            let call = PayloadMessage::new(message(serde_json::json!([48, 2, {}, "add"])), opaque.clone()).unwrap();
-            let invocation = dealer.receive_message(1, Box::new(call)).unwrap().unwrap();
+            let call = with_payload(serde_json::json!([48, 2, {}, "add"]), id, &data);
+            let invocation = dealer.receive_message(1, call).unwrap().unwrap();
             assert_eq!(invocation.recipient, 2);
             let fields = invocation.message.marshal().unwrap();
             assert_eq!(fields[4], Value::List(vec![Value::Int(1), Value::Int(2)]));
-            if static_peer {
-                let payload = invocation.message.opaque_payload().unwrap();
-                assert_eq!(payload.serializer(), id);
-                assert_eq!(payload.data(), data);
-            } else {
-                assert!(invocation.message.opaque_payload().is_none());
-            }
+            let payload = invocation.message.payload().unwrap();
+            assert_eq!(payload.serializer(), Some(id));
+            assert_eq!(payload.serialized(), Some(data.as_slice()));
+            let expected = static_peer.then_some(Value::Int(i64::from(id)));
+            assert_eq!(declared(invocation.message.as_ref(), 3), expected);
             let Value::Int(invocation_id) = fields[1] else {
                 panic!("missing invocation ID")
             };
-            let yielded = PayloadMessage::new(message(serde_json::json!([70, invocation_id, {}])), opaque).unwrap();
-            let result = dealer.receive_message(2, Box::new(yielded)).unwrap().unwrap();
+            let yielded = with_payload(serde_json::json!([70, invocation_id, {}]), id, &data);
+            let result = dealer.receive_message(2, yielded).unwrap().unwrap();
             assert_eq!(result.recipient, 1);
-            assert_eq!(result.message.opaque_payload().is_some(), static_peer);
-            if let Some(payload) = result.message.opaque_payload() {
-                assert_eq!(payload.data(), data);
-            }
+            assert_eq!(declared(result.message.as_ref(), 2), expected);
+            assert_eq!(result.message.payload().unwrap().serialized(), Some(data.as_slice()));
             // A standard serializer always sees usable decoded arguments, even for opaque messages.
             let bytes = Codec::Json.serialize(result.message.as_ref()).unwrap();
             let result = Codec::Json.deserialize(bytes).unwrap();
@@ -108,9 +117,8 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
 
 #[test]
 fn raw_binary_cannot_be_silently_coerced_by_json() {
-    let payload = OpaquePayload::new(0, b"valid UTF8 bytes".to_vec()).unwrap();
-    let call = PayloadMessage::new(message(serde_json::json!([48, 1, {}, "add"])), payload).unwrap();
-    assert!(Codec::Json.serialize(&call).is_err());
+    let call = with_payload(serde_json::json!([48, 1, {}, "add"]), 0, b"valid UTF8 bytes");
+    assert!(Codec::Json.serialize(call.as_ref()).is_err());
     let mut dealer = Dealer::new();
     for id in [1, 2] {
         dealer
@@ -126,6 +134,7 @@ fn raw_binary_cannot_be_silently_coerced_by_json() {
     dealer
         .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
         .unwrap();
-    let out = dealer.receive_message(1, Box::new(call)).unwrap().unwrap();
-    assert_eq!(out.message.opaque_payload().unwrap().data(), b"valid UTF8 bytes");
+    let out = dealer.receive_message(1, call).unwrap().unwrap();
+    let payload = out.message.payload().unwrap();
+    assert_eq!(payload.serialized(), Some(b"valid UTF8 bytes".as_slice()));
 }

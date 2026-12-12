@@ -211,19 +211,3 @@ pub fn wildcard_match(pattern: &str, uri: &str) -> bool {
 
     i == p.len()
 }
-
-/// Peers with a static serializer get the source's original payload bytes.
-pub(crate) fn forward(
-    message: Box<dyn Message>,
-    payload: Option<&crate::serializers::payload::OpaquePayload>,
-    static_serializer: bool,
-) -> Result<Box<dyn Message>, Error> {
-    if static_serializer && let Some(payload) = payload {
-        return Ok(Box::new(crate::messages::payload::PayloadMessage::new(
-            message,
-            payload.clone(),
-        )?));
-    }
-
-    Ok(message)
-}

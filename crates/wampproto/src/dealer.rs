@@ -19,7 +19,6 @@ use crate::{
         yield_::Yield,
     },
     routing::{self, MatchPolicy, RoutedMessage},
-    serializers::payload::OpaquePayload,
     types::SessionDetails,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -200,10 +199,8 @@ impl Dealer {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        let opaque = message.opaque_payload().cloned();
-        let opaque = opaque.as_ref();
         let message = match message.into_any().downcast::<Call>() {
-            Ok(call) => return self.receive_call(session, *call, opaque),
+            Ok(call) => return self.receive_call(session, *call),
             Err(message) => message,
         };
         let message = match message.downcast::<Register>() {
@@ -220,7 +217,7 @@ impl Dealer {
                 let Yield {
                     request_id, payload, ..
                 } = *reply;
-                return self.receive_reply(session, request_id, progress, None, payload, opaque);
+                return self.receive_reply(session, request_id, progress, None, payload);
             }
             Err(message) => message,
         };
@@ -238,7 +235,7 @@ impl Dealer {
                     payload,
                     ..
                 } = *error;
-                self.receive_reply(session, request_id, false, Some((options, uri)), payload, opaque)
+                self.receive_reply(session, request_id, false, Some((options, uri)), payload)
             }
             Err(_) => Err(Error::new("dealer: unexpected message")),
         }
@@ -313,12 +310,7 @@ impl Dealer {
         ))
     }
 
-    fn receive_call(
-        &mut self,
-        session: i64,
-        call: Call,
-        opaque: Option<&OpaquePayload>,
-    ) -> Result<Option<RoutedMessage>, Error> {
+    fn receive_call(&mut self, session: i64, call: Call) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
         let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
@@ -402,16 +394,23 @@ impl Dealer {
             details.insert("forward_for".into(), forward_for.clone());
         }
 
+        self.declare_serializer(p.callee_id, &call.payload, &mut details);
         let invocation = Box::new(Invocation {
             request_id: invocation,
             registration_id: p.registration_id,
             details,
             payload: call.payload,
         });
-        Ok(Some(RoutedMessage::new(
-            p.callee_id,
-            routing::forward(invocation, opaque, self.sessions[&p.callee_id].static_serializer)?,
-        )))
+        Ok(Some(RoutedMessage::new(p.callee_id, invocation)))
+    }
+
+    /// Static peers are told which serializer encoded a static payload.
+    fn declare_serializer(&self, recipient: i64, payload: &Payload, details: &mut HashMap<String, Value>) {
+        if let Some(id) = payload.serializer()
+            && self.sessions[&recipient].static_serializer
+        {
+            details.insert("x_payload_serializer".into(), Value::Int(i64::from(id)));
+        }
     }
 
     /// A callee's YIELD, or its ERROR details and URI when `error` is set.
@@ -422,7 +421,6 @@ impl Dealer {
         progress: bool,
         error: Option<(HashMap<String, Value>, String)>,
         payload: Payload,
-        opaque: Option<&OpaquePayload>,
     ) -> Result<Option<RoutedMessage>, Error> {
         // Replies can race with caller departure or cancellation. The
         // invocation is already finished; discard its late response.
@@ -466,12 +464,12 @@ impl Dealer {
                 details.insert("progress".into(), Value::Bool(true));
             }
 
-            let result = Box::new(Result_ {
+            self.declare_serializer(p.caller_id, &payload, &mut details);
+            Box::new(Result_ {
                 request_id: p.request_id,
                 details,
                 payload,
-            });
-            routing::forward(result, opaque, self.sessions[&p.caller_id].static_serializer)?
+            })
         };
 
         if !progress {
