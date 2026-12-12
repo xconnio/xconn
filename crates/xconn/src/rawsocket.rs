@@ -26,6 +26,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {
 }
 pub type BoxStream = Box<dyn Stream>;
 
+/// Messages up to this size are copied behind their header and sent with their neighbours in
+/// one write; larger ones are written as they are.
+const COALESCE_MAX: usize = 16 * 1024;
+/// Coalesced bytes written at once.
+const COALESCE_BUFFER: usize = 64 * 1024;
+
 pub struct RawSocketPeer {
     reader: Mutex<ReadHalf<BoxStream>>,
     writer: Mutex<WriteHalf<BoxStream>>,
@@ -124,23 +130,49 @@ impl Peer for RawSocketPeer {
     }
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
+        self.write_batch(vec![data]).await
+    }
+
+    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
         }
 
-        if data.len() > self.send_limit.min(rs::MAX_MESSAGE_LENGTH) {
-            return Err(Error::new("rawsocket send limit exceeded"));
+        let limit = self.send_limit.min(rs::MAX_MESSAGE_LENGTH);
+        let error = |e: std::io::Error| Error::new(e.to_string());
+        let mut writer = self.writer.lock().await;
+        let mut buffer = Vec::new();
+
+        for data in &messages {
+            if data.len() > limit {
+                // Messages before this one still reach the peer.
+                writer.write_all(&buffer).await.map_err(error)?;
+                return Err(Error::new("rawsocket send limit exceeded"));
+            }
+
+            let header = rs::send_message_header(&rs::MessageHeader::new(rs::Message::Wamp, data.len()));
+            buffer.extend_from_slice(&header);
+
+            if data.len() > COALESCE_MAX {
+                writer.write_all(&buffer).await.map_err(error)?;
+                writer.write_all(data).await.map_err(error)?;
+                buffer.clear();
+                continue;
+            }
+
+            buffer.extend_from_slice(data);
+
+            if buffer.len() >= COALESCE_BUFFER {
+                writer.write_all(&buffer).await.map_err(error)?;
+                buffer.clear();
+            }
         }
 
-        let mut writer = self.writer.lock().await;
-        writer
-            .write_all(&rs::send_message_header(&rs::MessageHeader::new(
-                rs::Message::Wamp,
-                data.len(),
-            )))
-            .await
-            .map_err(|e| Error::new(e.to_string()))?;
-        writer.write_all(&data).await.map_err(|e| Error::new(e.to_string()))
+        if !buffer.is_empty() {
+            writer.write_all(&buffer).await.map_err(error)?;
+        }
+
+        Ok(())
     }
 
     async fn close(&self) -> Result<(), Error> {
@@ -244,5 +276,21 @@ pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Re
 impl std::fmt::Debug for RawSocketPeer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RawSocketPeer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn messages_before_an_oversized_one_are_written() {
+        let (near, far) = tokio::io::duplex(1024);
+        let sender = RawSocketPeer::from_stream(Box::new(near), 1024, 8);
+        let receiver = RawSocketPeer::from_stream(Box::new(far), 1024, 1024);
+
+        let sent = sender.write_batch(vec![b"first".to_vec(), b"too large".to_vec()]).await;
+        assert!(sent.is_err());
+        assert_eq!(receiver.read().await.unwrap(), b"first");
     }
 }

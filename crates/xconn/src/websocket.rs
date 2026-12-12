@@ -103,21 +103,35 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
     }
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
+        self.write_batch(vec![data]).await
+    }
+
+    /// Queue each frame, then flush once.
+    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
         }
 
-        let msg = if self.binary {
-            Message::Binary(data.into())
-        } else {
-            Message::Text(String::from_utf8(data).map_err(|e| Error::new(e.to_string()))?.into())
-        };
-        self.writer
-            .lock()
-            .await
-            .send(msg)
-            .await
-            .map_err(|e| Error::new(e.to_string()))
+        let error = |e: tungstenite::Error| Error::new(e.to_string());
+        let mut writer = self.writer.lock().await;
+
+        for data in messages {
+            let msg = if self.binary {
+                Message::Binary(data.into())
+            } else {
+                match String::from_utf8(data) {
+                    Ok(text) => Message::Text(text.into()),
+                    Err(e) => {
+                        // Frames before this one still reach the peer.
+                        writer.flush().await.map_err(error)?;
+                        return Err(Error::new(e.to_string()));
+                    }
+                }
+            };
+            writer.feed(msg).await.map_err(error)?;
+        }
+
+        writer.flush().await.map_err(error)
     }
 
     async fn close(&self) -> Result<(), Error> {

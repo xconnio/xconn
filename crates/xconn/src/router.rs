@@ -138,6 +138,11 @@ impl Default for RealmConfig {
     }
 }
 
+/// Most queued messages a client's writer task sends in one batch.
+const WRITE_BATCH: usize = 32;
+/// Most bytes a client's writer task sends in one batch, unless a single message is larger.
+const WRITE_BATCH_BYTES: usize = 64 * 1024;
+
 /// What a client's writer task sends: bytes already encoded, or a message it encodes itself,
 /// outside the realm lock and in queue order.
 enum Outgoing {
@@ -874,12 +879,39 @@ impl Router {
         let output_peer = peer.clone();
         let output_serializer = serializer.clone();
         let mut writer = AbortTask(tokio::spawn(async move {
-            while let Some(outgoing) = incoming.recv().await {
-                let data = match outgoing {
-                    Outgoing::Frame(data) => data,
-                    Outgoing::Message(message) => output_serializer.serialize(message.as_ref())?,
-                };
-                output_peer.write(data).await?;
+            // Messages queued while the last batch was written go out together.
+            let mut queued = Vec::with_capacity(WRITE_BATCH);
+
+            while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
+                let mut batch = Vec::with_capacity(queued.len());
+                let mut bytes = 0;
+
+                for outgoing in queued.drain(..) {
+                    let data = match outgoing {
+                        Outgoing::Frame(data) => data,
+                        Outgoing::Message(message) => match output_serializer.serialize(message.as_ref()) {
+                            Ok(data) => data,
+                            Err(e) => {
+                                // Messages queued before this one still reach the client.
+                                output_peer.write_batch(batch).await?;
+                                return Err::<(), Error>(e.into());
+                            }
+                        },
+                    };
+                    bytes += data.len();
+                    batch.push(data);
+
+                    // A transport holds its writer for a whole batch, so keep pings from waiting
+                    // behind many large messages.
+                    if bytes >= WRITE_BATCH_BYTES {
+                        output_peer.write_batch(std::mem::take(&mut batch)).await?;
+                        bytes = 0;
+                    }
+                }
+
+                if !batch.is_empty() {
+                    output_peer.write_batch(batch).await?;
+                }
             }
 
             Ok::<(), Error>(())
