@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::any::Any;
 use std::collections::HashMap;
 
-pub trait Message: Send {
+pub trait Message: Send + Sync {
     fn as_any(&self) -> &dyn Any;
 
     /// Lets an owner downcast and move the message's fields out.
