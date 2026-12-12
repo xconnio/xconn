@@ -50,55 +50,55 @@ impl Message for Hello {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let realm = fields.str()?;
+        let mut details = fields.dict()?;
 
-        if let [_, Value::Str(realm), Value::Dict(details)] = &data[..] {
-            let empty = HashMap::new();
-            let authid = match details.get("authid") {
-                Some(Value::Str(s)) => s,
-                None | Some(Value::Null) => "",
-                Some(v) => return Err(Error::new(format!("Invalid type for 'authid': {v:?}"))),
-            };
+        let authid = match details.remove("authid") {
+            Some(Value::Str(s)) => s,
+            None | Some(Value::Null) => String::new(),
+            Some(v) => return Err(Error::new(format!("Invalid type for 'authid': {v:?}"))),
+        };
 
-            let auth_methods = match details.get("authmethods") {
-                Some(Value::List(s)) => s.to_vec(),
-                None | Some(Value::Null) => Vec::new(),
-                Some(v) => {
-                    return Err(Error::new(format!("Invalid type for 'authemthods': {v:?}")));
-                }
-            };
-
-            let auth_extra = match details.get("authextra") {
-                Some(Value::Dict(s)) => s,
-                None | Some(Value::Null) => &empty,
-                Some(v) => return Err(Error::new(format!("Invalid type for 'authextra': {v:?}"))),
-            };
-
-            let roles = match details.get("roles") {
-                Some(Value::Dict(s)) => s,
-                Some(v) => return Err(Error::new(format!("Invalid type for 'authroles': {v:?}"))),
-                None => return Err(Error::new("Missing field: 'authroles'")),
-            };
-
-            let mut methods: Vec<String> = Default::default();
-
-            for method in auth_methods {
-                // essentially ignore any invalid authmethod
-                if let Value::Str(str) = method {
-                    methods.push(str.to_string());
-                }
+        let auth_methods = match details.remove("authmethods") {
+            Some(Value::List(s)) => s,
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => {
+                return Err(Error::new(format!("Invalid type for 'authemthods': {v:?}")));
             }
+        };
 
-            Ok(Box::new(Hello::new(
-                realm,
-                authid,
-                auth_extra.clone(),
-                roles.clone(),
-                methods,
-            )))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let auth_extra = match details.remove("authextra") {
+            Some(Value::Dict(s)) => s,
+            None | Some(Value::Null) => HashMap::new(),
+            Some(v) => return Err(Error::new(format!("Invalid type for 'authextra': {v:?}"))),
+        };
+
+        let roles = match details.remove("roles") {
+            Some(Value::Dict(s)) => s,
+            Some(v) => return Err(Error::new(format!("Invalid type for 'authroles': {v:?}"))),
+            None => return Err(Error::new("Missing field: 'authroles'")),
+        };
+
+        // Invalid authmethods are ignored.
+        let auth_methods = auth_methods
+            .into_iter()
+            .filter_map(|method| {
+                if let Value::Str(method) = method {
+                    Some(method)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        Ok(Box::new(Hello {
+            realm,
+            authid,
+            auth_extra,
+            auth_methods,
+            roles,
+        }))
     }
 }
 

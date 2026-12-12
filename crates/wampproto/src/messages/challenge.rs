@@ -41,15 +41,10 @@ impl Message for Challenge {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Str(auth_method), Value::Dict(extra)] = &data[..] {
-            Ok(Box::new(Challenge {
-                auth_method: auth_method.clone(),
-                extra: extra.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Challenge {
+            auth_method: fields.str()?,
+            extra: fields.dict()?,
+        }))
     }
 }

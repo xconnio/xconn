@@ -42,16 +42,11 @@ impl Message for Subscribe {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Int(request_id), Value::Dict(options), Value::Str(topic)] = &data[..] {
-            Ok(Box::new(Subscribe {
-                request_id: *request_id,
-                options: options.clone(),
-                topic: topic.clone(),
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Subscribe {
+            request_id: fields.int()?,
+            options: fields.dict()?,
+            topic: fields.str()?,
+        }))
     }
 }

@@ -45,46 +45,12 @@ impl Message for Yield {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if data.len() == VALIDATION_SPEC.min_length {
-            if let [_, Value::Int(request_id), Value::Dict(options)] = &data[..] {
-                Ok(Box::new(Yield {
-                    request_id: *request_id,
-                    options: options.clone(),
-                    args: None,
-                    kwargs: None,
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if data.len() == VALIDATION_SPEC.max_length {
-            if let [
-                _,
-                Value::Int(request_id),
-                Value::Dict(options),
-                Value::List(args),
-                Value::Dict(kwargs),
-            ] = &data[..]
-            {
-                Ok(Box::new(Yield {
-                    request_id: *request_id,
-                    options: options.clone(),
-                    args: Some(args.clone()),
-                    kwargs: Some(kwargs.clone()),
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if let [_, Value::Int(request_id), Value::Dict(options), Value::List(args)] = &data[..] {
-            Ok(Box::new(Yield {
-                request_id: *request_id,
-                options: options.clone(),
-                args: Some(args.clone()),
-                kwargs: None,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Yield {
+            request_id: fields.int()?,
+            options: fields.dict()?,
+            args: fields.args()?,
+            kwargs: fields.kwargs()?,
+        }))
     }
 }

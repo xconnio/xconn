@@ -33,14 +33,9 @@ impl Message for Unregistered {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if let [_, Value::Int(request_id)] = &data[..] {
-            Ok(Box::new(Unregistered {
-                request_id: *request_id,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Unregistered {
+            request_id: fields.int()?,
+        }))
     }
 }

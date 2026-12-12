@@ -47,57 +47,13 @@ impl Message for Call {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        VALIDATION_SPEC.validate_message(&data)?;
-
-        if data.len() == VALIDATION_SPEC.min_length {
-            if let [_, Value::Int(request_id), Value::Dict(options), Value::Str(procedure)] = &data[..] {
-                Ok(Box::new(Call {
-                    request_id: *request_id,
-                    options: options.clone(),
-                    procedure: procedure.clone(),
-                    args: None,
-                    kwargs: None,
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if data.len() == VALIDATION_SPEC.max_length {
-            if let [
-                _,
-                Value::Int(request_id),
-                Value::Dict(options),
-                Value::Str(procedure),
-                Value::List(args),
-                Value::Dict(kwargs),
-            ] = &data[..]
-            {
-                Ok(Box::new(Call {
-                    request_id: *request_id,
-                    options: options.clone(),
-                    procedure: procedure.clone(),
-                    args: Some(args.clone()),
-                    kwargs: Some(kwargs.clone()),
-                }))
-            } else {
-                Err(VALIDATION_SPEC.err_invalid_message())
-            }
-        } else if let [
-            _,
-            Value::Int(request_id),
-            Value::Dict(options),
-            Value::Str(procedure),
-            Value::List(args),
-        ] = &data[..]
-        {
-            Ok(Box::new(Call {
-                request_id: *request_id,
-                options: options.clone(),
-                procedure: procedure.clone(),
-                args: Some(args.clone()),
-                kwargs: None,
-            }))
-        } else {
-            Err(VALIDATION_SPEC.err_invalid_message())
-        }
+        let mut fields = VALIDATION_SPEC.fields(data)?;
+        Ok(Box::new(Call {
+            request_id: fields.int()?,
+            options: fields.dict()?,
+            procedure: fields.str()?,
+            args: fields.args()?,
+            kwargs: fields.kwargs()?,
+        }))
     }
 }
