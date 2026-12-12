@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Import `connect` from `xconn.framework` instead of `xconn`. Use `ClientConfig.serializer` to select JSON, MessagePack, or CBOR.
+
 ## 0.9.2
 
 ## 0.9.1

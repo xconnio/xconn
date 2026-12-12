@@ -42,7 +42,7 @@ def _setup(app: App, session: Session):
 def _connect_sync(app: App, config: ClientConfig, directory: str = "."):
 
     auth = select_authenticator(config)
-    client = Client(authenticator=auth, config=config.websocket_config)
+    client = Client(authenticator=auth, serializer=config.serializer, config=config.websocket_config)
 
     def wait_and_connect(previous_wait: float = INITIAL_WAIT):
         next_wait = min(random.uniform(INITIAL_WAIT, previous_wait * 3), MAX_WAIT)

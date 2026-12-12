@@ -53,6 +53,17 @@ Application configuration helpers have optional dependencies:
 uv add 'xconn[framework]'
 ```
 
+Set `serializer` on the framework connection to choose `"json"`, `"msgpack"`, or
+`"cbor"` (the default). The setting applies to both blocking and asyncio apps.
+Environment configuration reads `XCORN_SERIALIZER`.
+
+```python
+from xconn.framework import ClientConfig, connect
+
+config = ClientConfig(url="ws://127.0.0.1:8080/ws", realm="realm1", serializer="msgpack")
+connect("main:app", config)
+```
+
 ## Development and release builds
 
 From the workspace root, use `uv` to build the source archive and a wheel from

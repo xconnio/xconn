@@ -13,14 +13,6 @@ from .payload import PayloadError
 from .types import Event, Invocation, Result
 from .utils import run
 
-
-def connect(app, config, directory="."):
-    # Application/configuration dependencies are loaded only when this API is used.
-    from ._framework.helpers import connect as connect_app
-
-    return connect_app(app, config, directory=directory)
-
-
 __all__ = [
     "Endpoint",
     "Discovery",
@@ -33,7 +25,6 @@ __all__ = [
     "AsyncClient",
     "AsyncSession",
     "run",
-    "connect",
     "AnonymousAuthenticator",
     "TicketAuthenticator",
     "WAMPCRAAuthenticator",
