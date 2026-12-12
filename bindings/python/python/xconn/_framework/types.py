@@ -1,8 +1,11 @@
 import enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from xconn.types import WebsocketConfig
+
+SerializerName = Literal["json", "msgpack", "cbor"]
 
 
 class ConfigSource(str, enum.Enum):
@@ -14,6 +17,7 @@ class ConfigSource(str, enum.Enum):
 class ClientConfig(BaseModel):
     url: str
     realm: str
+    serializer: SerializerName = "cbor"
     websocket_config: WebsocketConfig = WebsocketConfig()
 
     authid: str | None = None
@@ -27,6 +31,7 @@ class CommandArgs(BaseModel):
     app: str = Field(alias="APP")
     url: str | None = None
     realm: str | None = None
+    serializer: SerializerName | None = None
     directory: str | None = None
     config_source: str = ConfigSource.cli
     config_file: str | None = None
