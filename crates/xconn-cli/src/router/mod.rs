@@ -1,11 +1,10 @@
+mod attempts;
 mod cert_hash;
 mod config;
 mod iam;
 mod init;
 mod listener;
 mod logging;
-mod realm_source;
-mod rpc_authentication;
 
 use clap::Subcommand;
 use config::{Config, Result};
@@ -71,11 +70,6 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
             let local = config.credentials(&iam.realm);
             Some(iam::IamRouter::start(router.clone(), iam, local).await?)
         }
-        None => None,
-    };
-    let source_credentials = config.source_credentials();
-    let source = match config.realm_source.take() {
-        Some(config) => Some(realm_source::RealmSource::start(router.clone(), config, source_credentials).await?),
         None => None,
     };
     let mut listeners = Vec::new();
@@ -177,29 +171,14 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
     }
 
     let shutdown = shutdown_signal()?;
-    tokio::pin!(shutdown);
-    let startup = async {
-        match &source {
-            Some(source) => source.load().await,
-            None => Ok(()),
-        }
-    };
-    let result = tokio::select! {
-        signal = &mut shutdown => signal,
-        started = startup => match started {
-            Ok(()) => {
-                config.log_realms();
-                let path = config_path.display();
-                tracing::info!(target: logging::LIFECYCLE, config = %path, "Router ready (config {path})");
-                if let Some(connect) = &connect {
-                    tracing::info!(target: logging::LIFECYCLE, "Try it: xconn register example.echo {connect}");
-                    tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
-                }
-                shutdown.await
-            }
-            Err(error) => Err(error),
-        },
-    };
+    config.log_realms();
+    let path = config_path.display();
+    tracing::info!(target: logging::LIFECYCLE, config = %path, "Router ready (config {path})");
+    if let Some(connect) = &connect {
+        tracing::info!(target: logging::LIFECYCLE, "Try it: xconn register example.echo {connect}");
+        tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
+    }
+    let result = shutdown.await;
 
     for listener in &listeners {
         listener.stop();

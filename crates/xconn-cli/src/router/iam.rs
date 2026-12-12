@@ -1,6 +1,6 @@
+use super::attempts::PasswordAttempts;
 use super::config::{Authenticators, IAM_ROLE, IamConfig, IamResources, IamSender, IamStore, Result};
 use super::logging::LIFECYCLE;
-use super::rpc_authentication::PasswordAttempts;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -292,7 +292,7 @@ impl ResourceRealms {
     ) -> Result<Arc<Self>> {
         let mut roles = HashMap::new();
         for role in &config.roles {
-            roles.insert(role.name.clone(), role.rules(None)?);
+            roles.insert(role.name.clone(), role.rules()?);
         }
         roles.insert(IAM_ROLE.into(), vec![Rule::all()]);
         Ok(Arc::new_cyclic(|me| Self {
