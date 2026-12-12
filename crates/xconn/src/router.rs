@@ -138,11 +138,18 @@ impl Default for RealmConfig {
     }
 }
 
+/// What a client's writer task sends: bytes already encoded, or a message it encodes itself,
+/// outside the realm lock and in queue order.
+enum Outgoing {
+    Frame(Vec<u8>),
+    Message(Arc<dyn Message>),
+}
+
 struct Client {
     attachment: Arc<()>,
     details: SessionDetails,
-    serializer: Box<dyn Serializer>,
-    outgoing: mpsc::Sender<Vec<u8>>,
+    codec: Codec,
+    outgoing: mpsc::Sender<Outgoing>,
 }
 
 struct Realm {
@@ -191,12 +198,25 @@ impl Realm {
         }
     }
 
-    fn deliver(&self, recipient: i64, message: &dyn Message) -> Result<(), Error> {
+    fn deliver(&self, recipient: i64, message: impl Message + 'static) -> Result<(), Error> {
+        self.deliver_shared(recipient, Arc::new(message))
+    }
+
+    /// Queue a message for its recipient's writer task, which encodes it. A message the
+    /// recipient's encoding can't hold fails here, so the writer never has to drop the session.
+    fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
         if let Some(client) = self.clients.get(&recipient) {
-            let data = client.serializer.serialize(message)?;
+            if client.codec == Codec::Json {
+                for field in message.wire() {
+                    if field.contains_binary()? {
+                        return Err(Error::new("JSON does not support binary values"));
+                    }
+                }
+            }
+
             client
                 .outgoing
-                .try_send(data)
+                .try_send(Outgoing::Message(message))
                 .map_err(|_| Error::new("recipient unavailable or queue full"))?;
         }
 
@@ -234,7 +254,7 @@ impl Realm {
                     .finish_invocation(routed.recipient, interrupt.request_id);
             }
 
-            let _ = self.deliver(routed.recipient, routed.message.as_ref());
+            let _ = self.deliver_shared(routed.recipient, routed.message.into());
         }
     }
 
@@ -248,7 +268,7 @@ impl Realm {
         let Some(client) = self.clients.remove(&id) else {
             return;
         };
-        let codec = client.serializer.codec();
+        let codec = client.codec;
         if let Some(count) = self.codecs.get_mut(&codec) {
             *count -= 1;
             if *count == 0 {
@@ -291,7 +311,7 @@ impl Realm {
                 if ack {
                     self.deliver(
                         id,
-                        &ProtocolError {
+                        ProtocolError {
                             message_type: Value::Int(code),
                             request_id,
                             options: HashMap::new(),
@@ -317,7 +337,7 @@ impl Realm {
             6 => {
                 self.deliver(
                     id,
-                    &Goodbye {
+                    Goodbye {
                         details: HashMap::new(),
                         reason: "wamp.close.goodbye_and_out".into(),
                     },
@@ -332,20 +352,22 @@ impl Realm {
                 let publication = self.broker.receive_publish(id, *publish)?;
 
                 for delivery in publication.events {
+                    let event: Arc<dyn Message> = delivery.event.into();
+
                     for recipient in delivery.recipients {
-                        let _ = self.deliver(recipient, delivery.event.as_ref());
+                        let _ = self.deliver_shared(recipient, event.clone());
                     }
                 }
 
                 if let Some(ack) = publication.ack {
-                    self.deliver(ack.recipient, ack.message.as_ref())?;
+                    self.deliver_shared(ack.recipient, ack.message.into())?;
                 }
 
                 Ok(true)
             }
             32 | 34 => {
                 let routed = self.broker.receive_message(id, msg.as_ref())?;
-                self.deliver(routed.recipient, routed.message.as_ref())?;
+                self.deliver_shared(routed.recipient, routed.message.into())?;
                 Ok(true)
             }
             49 => {
@@ -375,7 +397,7 @@ impl Realm {
                 if let Some(out) = self.dealer.receive_message(id, msg)? {
                     #[cfg(feature = "rpc-streams")]
                     self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
-                    if let Err(err) = self.deliver(out.recipient, out.message.as_ref()) {
+                    if let Err(err) = self.deliver_shared(out.recipient, out.message.into()) {
                         self.detach(out.recipient);
                         if out.recipient == id {
                             return Err(err);
@@ -756,12 +778,12 @@ impl Router {
         let metadata = details.clone();
         let session = details.clone();
         let attachment = Arc::new(());
-        let (outgoing, mut incoming) = mpsc::channel::<Vec<u8>>(256);
+        let (outgoing, mut incoming) = mpsc::channel::<Outgoing>(256);
         let network_peer = welcome.is_some();
         if let Some(welcome) = welcome {
             // Queue WELCOME first. It will only be sent if the session attaches.
             outgoing
-                .try_send(welcome)
+                .try_send(Outgoing::Frame(welcome))
                 .map_err(|error| Error::new(error.to_string()))?;
         }
         let attached = {
@@ -798,7 +820,7 @@ impl Router {
                     Client {
                         attachment: attachment.clone(),
                         details,
-                        serializer: serializer.clone(),
+                        codec: serializer.codec(),
                         outgoing,
                     },
                 );
@@ -850,8 +872,13 @@ impl Router {
         });
 
         let output_peer = peer.clone();
+        let output_serializer = serializer.clone();
         let mut writer = AbortTask(tokio::spawn(async move {
-            while let Some(data) = incoming.recv().await {
+            while let Some(outgoing) = incoming.recv().await {
+                let data = match outgoing {
+                    Outgoing::Frame(data) => data,
+                    Outgoing::Message(message) => output_serializer.serialize(message.as_ref())?,
+                };
                 output_peer.write(data).await?;
             }
 
@@ -939,9 +966,10 @@ impl Router {
                 reason: "wamp.close.system_shutdown".into(),
             };
             let ids: Vec<_> = realm.clients.keys().copied().collect();
+            let goodbye: Arc<dyn Message> = Arc::new(goodbye);
 
             for id in ids {
-                let _ = realm.deliver(id, &goodbye);
+                let _ = realm.deliver_shared(id, goodbye.clone());
                 realm.detach(id);
             }
         }
@@ -1006,8 +1034,10 @@ impl Realm {
 
         if let Ok(publication) = self.broker.receive_publish(id, message) {
             for delivery in publication.events {
+                let event: Arc<dyn Message> = delivery.event.into();
+
                 for recipient in delivery.recipients {
-                    let _ = self.deliver(recipient, delivery.event.as_ref());
+                    let _ = self.deliver_shared(recipient, event.clone());
                 }
             }
         }
@@ -1136,7 +1166,7 @@ impl Realm {
                     for id in &targets {
                         let _ = self.deliver(
                             *id,
-                            &Goodbye {
+                            Goodbye {
                                 details: details.clone(),
                                 reason: reason.clone(),
                             },
@@ -1156,7 +1186,7 @@ impl Realm {
         match result {
             Ok(args) => self.deliver(
                 caller,
-                &wampproto::messages::result::Result_ {
+                wampproto::messages::result::Result_ {
                     request_id: call.request_id,
                     details: HashMap::new(),
                     payload: Payload::new(Some(args), None),
@@ -1164,7 +1194,7 @@ impl Realm {
             )?,
             Err(uri) => self.deliver(
                 caller,
-                &ProtocolError {
+                ProtocolError {
                     message_type: Value::Int(48),
                     request_id: call.request_id,
                     options: HashMap::new(),
@@ -1286,7 +1316,7 @@ impl Router {
         for id in ids {
             let _ = realm.deliver(
                 id,
-                &Goodbye {
+                Goodbye {
                     details: HashMap::new(),
                     reason: "wamp.close.close_realm".into(),
                 },
@@ -1464,7 +1494,7 @@ impl Router {
 
         realm.deliver(
             id,
-            &Goodbye {
+            Goodbye {
                 details: HashMap::new(),
                 reason: reason.into(),
             },

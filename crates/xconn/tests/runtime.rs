@@ -1034,3 +1034,44 @@ async fn a_malformed_yield_fails_the_call() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_event_a_json_subscriber_cannot_receive_is_skipped() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let subscriber = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let publisher = router.connect("realm", Box::new(Codec::MsgPack), auth()).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        subscriber
+            .subscribe("t", move |event| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(event.args);
+                }
+            })
+            .send()
+            .await
+            .unwrap();
+
+        for arg in [
+            Value::Bytes(wampproto::messages::types::ByteArray(vec![1, 2, 3])),
+            Value::Int(42),
+        ] {
+            let ack = publisher
+                .publish("t")
+                .arg(arg)
+                .option("acknowledge", true)
+                .send()
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(ack.error.is_none());
+        }
+
+        assert_eq!(rx.recv().await.unwrap(), vec![Value::Int(42)]);
+        subscriber.leave().await.unwrap();
+        router.close();
+    })
+    .await;
+}
