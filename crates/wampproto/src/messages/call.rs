@@ -1,10 +1,10 @@
 use crate::messages;
 use messages::message::{Field, Message};
+use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
 use std::collections::HashMap;
-use std::option::Option;
 
 pub const MESSAGE_TYPE_CALL: Value = Value::Int(48);
 pub const MESSAGE_NAME_CALL: &str = "CALL";
@@ -20,8 +20,7 @@ pub struct Call {
     pub request_id: i64,
     pub options: HashMap<String, Value>,
     pub procedure: String,
-    pub args: Option<Vec<Value>>,
-    pub kwargs: Option<HashMap<String, Value>>,
+    pub payload: Payload,
 }
 
 impl Message for Call {
@@ -44,7 +43,7 @@ impl Message for Call {
             Field::Dict(&self.options),
             Field::Str(&self.procedure),
         ];
-        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        self.payload.push_wire(&mut wire);
         wire
     }
 
@@ -54,8 +53,7 @@ impl Message for Call {
             request_id: fields.int()?,
             options: fields.dict()?,
             procedure: fields.str()?,
-            args: fields.args()?,
-            kwargs: fields.kwargs()?,
+            payload: fields.payload()?,
         }))
     }
 }

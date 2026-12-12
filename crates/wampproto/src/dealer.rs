@@ -1,4 +1,5 @@
 //! Sans-I/O RPC registration, dispatch, progress, and cancellation.
+use crate::messages::payload::Payload;
 use crate::{
     idgen::SessionScopeIDGenerator,
     messages::{
@@ -199,10 +200,10 @@ impl Dealer {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        let payload = message.opaque_payload().cloned();
-        let payload = payload.as_ref();
+        let opaque = message.opaque_payload().cloned();
+        let opaque = opaque.as_ref();
         let message = match message.into_any().downcast::<Call>() {
-            Ok(call) => return self.receive_call(session, *call, payload),
+            Ok(call) => return self.receive_call(session, *call, opaque),
             Err(message) => message,
         };
         let message = match message.downcast::<Register>() {
@@ -217,12 +218,9 @@ impl Dealer {
             Ok(reply) => {
                 let progress = routing::flag(&reply.options, "progress");
                 let Yield {
-                    request_id,
-                    args,
-                    kwargs,
-                    ..
+                    request_id, payload, ..
                 } = *reply;
-                return self.receive_reply(session, request_id, progress, None, (args, kwargs), payload);
+                return self.receive_reply(session, request_id, progress, None, payload, opaque);
             }
             Err(message) => message,
         };
@@ -237,18 +235,10 @@ impl Dealer {
                     request_id,
                     options,
                     uri,
-                    args,
-                    kwargs,
+                    payload,
                     ..
                 } = *error;
-                self.receive_reply(
-                    session,
-                    request_id,
-                    false,
-                    Some((options, uri)),
-                    (args, kwargs),
-                    payload,
-                )
+                self.receive_reply(session, request_id, false, Some((options, uri)), payload, opaque)
             }
             Err(_) => Err(Error::new("dealer: unexpected message")),
         }
@@ -327,7 +317,7 @@ impl Dealer {
         &mut self,
         session: i64,
         call: Call,
-        payload: Option<&OpaquePayload>,
+        opaque: Option<&OpaquePayload>,
     ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
@@ -416,12 +406,11 @@ impl Dealer {
             request_id: invocation,
             registration_id: p.registration_id,
             details,
-            args: call.args,
-            kwargs: call.kwargs,
+            payload: call.payload,
         });
         Ok(Some(RoutedMessage::new(
             p.callee_id,
-            routing::forward(invocation, payload, self.sessions[&p.callee_id].static_serializer)?,
+            routing::forward(invocation, opaque, self.sessions[&p.callee_id].static_serializer)?,
         )))
     }
 
@@ -432,8 +421,8 @@ impl Dealer {
         request: i64,
         progress: bool,
         error: Option<(HashMap<String, Value>, String)>,
-        (args, kwargs): (Option<Vec<Value>>, Option<HashMap<String, Value>>),
-        payload: Option<&OpaquePayload>,
+        payload: Payload,
+        opaque: Option<&OpaquePayload>,
     ) -> Result<Option<RoutedMessage>, Error> {
         // Replies can race with caller departure or cancellation. The
         // invocation is already finished; discard its late response.
@@ -468,8 +457,7 @@ impl Dealer {
                 request_id: p.request_id,
                 options: details,
                 uri,
-                args,
-                kwargs,
+                payload,
             })
         } else {
             let mut details = HashMap::new();
@@ -481,10 +469,9 @@ impl Dealer {
             let result = Box::new(Result_ {
                 request_id: p.request_id,
                 details,
-                args,
-                kwargs,
+                payload,
             });
-            routing::forward(result, payload, self.sessions[&p.caller_id].static_serializer)?
+            routing::forward(result, opaque, self.sessions[&p.caller_id].static_serializer)?
         };
 
         if !progress {

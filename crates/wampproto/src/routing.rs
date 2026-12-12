@@ -1,4 +1,5 @@
 //! Shared sans-I/O router data and message adaptation.
+use crate::messages::payload::Payload;
 use crate::messages::{
     message::Message,
     schema,
@@ -57,8 +58,7 @@ pub(crate) fn error(recipient: i64, code: i64, request: i64, uri: &str) -> Resul
             request_id: request,
             options: HashMap::new(),
             uri: uri.into(),
-            args: None,
-            kwargs: None,
+            payload: Payload::default(),
         }),
     ))
 }
