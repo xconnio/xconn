@@ -94,7 +94,7 @@ impl Drop for Task {
 
 #[derive(Clone)]
 pub struct Session {
-    details: SessionDetails,
+    details: Arc<SessionDetails>,
     serializer: Arc<Box<dyn Serializer>>,
     idgen: Arc<SessionScopeIDGenerator>,
     call_order: Arc<tokio::sync::Mutex<i64>>,
@@ -406,7 +406,7 @@ impl Session {
             let _ = task_peer.close().await;
         });
         Self {
-            details,
+            details: Arc::new(details),
             peer: peer.clone(),
             serializer,
             state,
