@@ -4,7 +4,7 @@ use crate::{Error, Serializer, TRANSPORT_RAW_SOCKET, TransportType};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::sync::{Mutex, watch};
 use wampproto::serializers::codec::Codec;
 use wampproto::transports::rawsocket as rs;
@@ -31,9 +31,12 @@ pub type BoxStream = Box<dyn Stream>;
 const COALESCE_MAX: usize = 16 * 1024;
 /// Coalesced bytes written at once.
 const COALESCE_BUFFER: usize = 64 * 1024;
+/// Bytes read ahead, so a busy connection reads several messages per system call. Every
+/// connection keeps this buffer, so it stays small.
+const READ_BUFFER: usize = 8 * 1024;
 
 pub struct RawSocketPeer {
-    reader: Mutex<ReadHalf<BoxStream>>,
+    reader: Mutex<BufReader<ReadHalf<BoxStream>>>,
     writer: Mutex<WriteHalf<BoxStream>>,
     receive_limit: usize,
     send_limit: usize,
@@ -45,7 +48,7 @@ impl RawSocketPeer {
     pub fn from_stream(stream: BoxStream, receive_limit: usize, send_limit: usize) -> Box<dyn Peer> {
         let (reader, writer) = tokio::io::split(stream);
         Box::new(Self {
-            reader: Mutex::new(reader),
+            reader: Mutex::new(BufReader::with_capacity(READ_BUFFER, reader)),
             writer: Mutex::new(writer),
             receive_limit,
             send_limit,
