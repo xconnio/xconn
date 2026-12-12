@@ -1,6 +1,6 @@
 [package]
 name = "xconn-cli"
-version = "0.9.1"
+version = "0.9.2"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,8 +16,8 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-xconn = { version = "0.9.1", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams", "stun"] }
-wampproto = { version = "0.9.1", path = "../wampproto" }
+xconn = { version = "0.9.2", path = "../xconn", default-features = false, features = ["quic", "webtransport", "yamux", "rpc-streams", "stun"] }
+wampproto = { version = "0.9.2", path = "../wampproto" }
 xconn-iam = { path = "../xconn-iam", features = ["sqlite", "postgres"] }
 uuid = "1"
 
