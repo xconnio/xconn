@@ -357,7 +357,11 @@ pub fn sanity_check<V: WireValue>(value: &V, min: usize, max: usize, code: i64, 
             value.type_name()
         )
     })?;
+    check_shape(&data, min, max, code, name)?;
+    Ok(data)
+}
 
+fn check_shape<V: WireValue>(data: &[V], min: usize, max: usize, code: i64, name: &str) -> Result<(), String> {
     if data.len() < min {
         return Err(format!("invalid message length {}, must be at least {min}", data.len()));
     }
@@ -377,7 +381,7 @@ pub fn sanity_check<V: WireValue>(value: &V, min: usize, max: usize, code: i64, 
         ));
     }
 
-    Ok(data)
+    Ok(())
 }
 
 pub fn validate_type<V: WireValue>(value: &V, kind: Kind, index: usize, name: &str) -> Option<String> {
@@ -524,6 +528,26 @@ impl Schema {
         let (fields, errors) = self.read_fields(value);
 
         if errors.is_empty() { Ok(fields) } else { Err(errors) }
+    }
+
+    /// Validate a received message in place; `parse` returns the same errors but copies every field.
+    pub fn validate<V: WireValue>(&self, data: &[V]) -> Result<(), Vec<String>> {
+        check_shape(data, self.min, self.max, self.code, self.name).map_err(|error| vec![error])?;
+        let errors: Vec<String> = self
+            .fields
+            .iter()
+            .filter_map(|field| {
+                Some(validate_rule(
+                    data.get(field.index)?,
+                    field.rule,
+                    field.index,
+                    self.name,
+                ))
+            })
+            .flatten()
+            .collect();
+
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
     }
 
     /// Read fields from an outgoing message without validating permissive constructors.

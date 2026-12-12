@@ -75,3 +75,45 @@ fn shared_marshaler_handles_keyword_only_and_abort_payloads() {
     let message = wampproto::serializers::helpers::to_message(abort.clone()).unwrap();
     assert_eq!(message.marshal(), abort);
 }
+
+#[test]
+fn validate_reports_the_same_errors_as_parse() {
+    let details = |roles: Value| Value::Dict([("roles".to_string(), roles)].into());
+    let cases = [
+        vec![
+            Value::Int(48),
+            Value::Str("bad".into()),
+            Value::Int(23),
+            Value::Dict(Default::default()),
+        ],
+        vec![Value::Int(48), Value::Int(1)],
+        vec![Value::Int(49), Value::Int(1), Value::Dict(Default::default())],
+        vec![
+            Value::Int(48),
+            Value::Int(1),
+            Value::Dict(Default::default()),
+            Value::Str("p".into()),
+            Value::Int(2),
+        ],
+        vec![
+            Value::Int(1),
+            Value::Str("realm".into()),
+            details(Value::Dict(Default::default())),
+        ],
+        vec![Value::Int(2), Value::Int(7), details(Value::Str("caller".into()))],
+        vec![
+            Value::Int(48),
+            Value::Int(1),
+            Value::Dict(Default::default()),
+            Value::Str("p".into()),
+        ],
+    ];
+
+    for wire in cases {
+        let schema = schema::schema(schema::WireValue::integer(&wire[0]).unwrap()).unwrap();
+        assert_eq!(
+            schema.validate(&wire),
+            schema.parse(&Value::List(wire.clone())).map(|_| ())
+        );
+    }
+}

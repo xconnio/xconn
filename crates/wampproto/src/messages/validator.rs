@@ -14,10 +14,7 @@ impl ValidationSpec {
 
     pub fn validate_message(&self, data: &[Value]) -> Result<(), Error> {
         if let Some(schema) = crate::messages::schema::named(self.name) {
-            return schema
-                .parse(&Value::List(data.to_vec()))
-                .map(|_| ())
-                .map_err(|errors| Error::new(errors.join("; ")));
+            return schema.validate(data).map_err(|errors| Error::new(errors.join("; ")));
         }
 
         sanity_check(data, self)
