@@ -2,9 +2,15 @@
 use crate::{
     idgen::SessionScopeIDGenerator,
     messages::{
+        event::Event,
         message::Message,
         publish::Publish,
+        published::Published,
+        subscribe::Subscribe,
+        subscribed::Subscribed,
         types::{Error, Value},
+        unsubscribe::Unsubscribe,
+        unsubscribed::Unsubscribed,
     },
     routing::{self, MatchPolicy, RoutedMessage},
     types::SessionDetails,
@@ -80,65 +86,54 @@ impl Broker {
             return Err(Error::new("broker: unknown session"));
         }
 
-        let (code, f) = routing::fields(message)?;
+        let any = message.as_any();
 
-        if !matches!(code, 32 | 34) {
-            return Err(Error::new("broker: unexpected message"));
-        };
-        let request = routing::id(&f, "request_id");
+        if let Some(subscribe) = any.downcast_ref::<Subscribe>() {
+            let request = subscribe.request_id;
+            let policy = match MatchPolicy::parse(routing::option(&subscribe.options, "match", "exact")) {
+                Ok(p) => p,
+                Err(_) => return routing::error(session, 32, request, "wamp.error.invalid_argument"),
+            };
+            let existing = self
+                .subscriptions
+                .values()
+                .find(|s| s.topic == subscribe.topic && s.match_policy == policy)
+                .map(|s| s.id);
+            let id = existing.unwrap_or_else(|| self.ids.next_id());
+            let s = self.subscriptions.entry(id).or_insert_with(|| Subscription {
+                id,
+                topic: subscribe.topic.clone(),
+                match_policy: policy,
+                subscribers: BTreeSet::new(),
+            });
+            s.subscribers.insert(session);
+            Ok(RoutedMessage::new(
+                session,
+                Box::new(Subscribed {
+                    request_id: request,
+                    subscription_id: id,
+                }),
+            ))
+        } else if let Some(unsubscribe) = any.downcast_ref::<Unsubscribe>() {
+            let (request, id) = (unsubscribe.request_id, unsubscribe.subscription_id);
+            let Some(sub) = self.subscriptions.get_mut(&id) else {
+                return routing::error(session, 34, request, "wamp.error.no_such_subscription");
+            };
 
-        match code {
-            32 => {
-                let topic = routing::string(&f, "topic");
-                let opts = routing::options(&f, "options");
-                let policy = match MatchPolicy::parse(routing::option(&opts, "match", "exact")) {
-                    Ok(p) => p,
-                    Err(_) => return routing::error(session, 32, request, "wamp.error.invalid_argument"),
-                };
-                let existing = self
-                    .subscriptions
-                    .values()
-                    .find(|s| s.topic == topic && s.match_policy == policy)
-                    .map(|s| s.id);
-                let id = existing.unwrap_or_else(|| self.ids.next_id());
-                let s = self.subscriptions.entry(id).or_insert_with(|| Subscription {
-                    id,
-                    topic: topic.into(),
-                    match_policy: policy,
-                    subscribers: BTreeSet::new(),
-                });
-                s.subscribers.insert(session);
-                Ok(RoutedMessage::new(
-                    session,
-                    routing::make(
-                        33,
-                        BTreeMap::from([
-                            ("request_id".into(), Value::Int(request)),
-                            ("subscription_id".into(), Value::Int(id)),
-                        ]),
-                    )?,
-                ))
+            if !sub.subscribers.remove(&session) {
+                return routing::error(session, 34, request, "wamp.error.no_such_subscription");
             }
-            34 => {
-                let id = routing::id(&f, "subscription_id");
-                let Some(sub) = self.subscriptions.get_mut(&id) else {
-                    return routing::error(session, 34, request, "wamp.error.no_such_subscription");
-                };
 
-                if !sub.subscribers.remove(&session) {
-                    return routing::error(session, 34, request, "wamp.error.no_such_subscription");
-                }
-
-                if sub.subscribers.is_empty() {
-                    self.subscriptions.remove(&id);
-                }
-
-                Ok(RoutedMessage::new(
-                    session,
-                    routing::make(35, BTreeMap::from([("request_id".into(), Value::Int(request))]))?,
-                ))
+            if sub.subscribers.is_empty() {
+                self.subscriptions.remove(&id);
             }
-            _ => Err(Error::new("broker: unexpected message")),
+
+            Ok(RoutedMessage::new(
+                session,
+                Box::new(Unsubscribed { request_id: request }),
+            ))
+        } else {
+            Err(Error::new("broker: unexpected message"))
         }
     }
 
@@ -147,7 +142,6 @@ impl Broker {
             .sessions
             .get(&session)
             .ok_or_else(|| Error::new("broker: unknown publisher"))?;
-        let (_, f) = routing::fields(publish)?;
         let publication = self.ids.next_id();
         let opts = &publish.options;
         let mut events = Vec::new();
@@ -228,32 +222,27 @@ impl Broker {
                 details.insert("publisher_authrole".into(), Value::Str(sender.auth_role.clone()));
             }
 
-            let mut out = BTreeMap::from([
-                ("subscription_id".into(), Value::Int(s.id)),
-                ("publication_id".into(), Value::Int(publication)),
-                ("details".into(), Value::Dict(details)),
-            ]);
-            routing::payload(&f, &mut out);
             events.push(EventDelivery {
-                event: routing::make(36, out)?,
+                event: Box::new(Event {
+                    subscription_id: s.id,
+                    publication_id: publication,
+                    details,
+                    args: publish.args.clone(),
+                    kwargs: publish.kwargs.clone(),
+                }),
                 recipients,
             });
         }
 
-        let ack = if routing::flag(opts, "acknowledge") {
-            Some(RoutedMessage::new(
+        let ack = routing::flag(opts, "acknowledge").then(|| {
+            RoutedMessage::new(
                 session,
-                routing::make(
-                    17,
-                    BTreeMap::from([
-                        ("request_id".into(), Value::Int(publish.request_id)),
-                        ("publication_id".into(), Value::Int(publication)),
-                    ]),
-                )?,
-            ))
-        } else {
-            None
-        };
+                Box::new(Published {
+                    request_id: publish.request_id,
+                    publication_id: publication,
+                }) as Box<dyn Message>,
+            )
+        });
         Ok(Publication { events, ack })
     }
 }
