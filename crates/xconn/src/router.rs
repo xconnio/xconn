@@ -7,7 +7,10 @@ use super::{
 use crate::{Error, Serializer};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -154,6 +157,17 @@ struct Realm {
     clients: HashMap<i64, Client>,
     /// Clients per encoding.
     codecs: HashMap<Codec, usize>,
+    /// Bumped when roles, the authorizer or the set of client encodings change, so that
+    /// connections refresh their `Snapshot`.
+    version: Arc<AtomicU64>,
+}
+
+/// What a connection reads for each message without taking the realm lock.
+struct Snapshot {
+    version: u64,
+    roles: HashMap<String, Vec<Permission>>,
+    authorizer: Option<Authorizer>,
+    payload_codec: Codec,
 }
 
 impl Realm {
@@ -173,6 +187,7 @@ impl Realm {
             dealer,
             clients: HashMap::new(),
             codecs: HashMap::new(),
+            version: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -192,6 +207,19 @@ impl Realm {
     /// decoded once rather than checked and decoded, or else its own, so it is only checked.
     fn payload_codec(&self, codec: Codec) -> Codec {
         self.codecs.keys().copied().find(|c| *c != codec).unwrap_or(codec)
+    }
+
+    fn changed(&self) {
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    fn snapshot(&self, codec: Codec) -> Snapshot {
+        Snapshot {
+            version: self.version.load(Ordering::Acquire),
+            roles: self.config.roles.clone(),
+            authorizer: self.config.authorizer.clone(),
+            payload_codec: self.payload_codec(codec),
+        }
     }
 
     fn routed(&self, messages: Vec<RoutedMessage>) {
@@ -225,6 +253,7 @@ impl Realm {
             *count -= 1;
             if *count == 0 {
                 self.codecs.remove(&codec);
+                self.changed();
             }
         }
         if let Some(hook) = &self.leave_hook {
@@ -725,6 +754,7 @@ impl Router {
     ) -> Result<(), Error> {
         let id = details.id;
         let metadata = details.clone();
+        let session = details.clone();
         let attachment = Arc::new(());
         let (outgoing, mut incoming) = mpsc::channel::<Vec<u8>>(256);
         let network_peer = welcome.is_some();
@@ -758,7 +788,11 @@ impl Router {
 
                 #[cfg(feature = "rpc-streams")]
                 realm.rpc_streams.attach(id);
-                *realm.codecs.entry(serializer.codec()).or_default() += 1;
+                let count = realm.codecs.entry(serializer.codec()).or_default();
+                *count += 1;
+                if *count == 1 {
+                    realm.changed();
+                }
                 realm.clients.insert(
                     id,
                     Client {
@@ -823,6 +857,10 @@ impl Router {
 
             Ok::<(), Error>(())
         }));
+        let (version, mut snapshot) = {
+            let realm = realm.lock().unwrap();
+            (realm.version.clone(), realm.snapshot(serializer.codec()))
+        };
         let result = loop {
             let data = tokio::select! {
                 data = peer.read() => data,
@@ -834,43 +872,30 @@ impl Router {
                 Ok(msg) => msg,
                 Err(err) => break Err(err),
             };
-            let (policy, payload_codec) = {
-                let realm = realm.lock().unwrap();
-                let payload_codec = realm.payload_codec(serializer.codec());
-                let code = match msg.message_type() {
-                    Value::Int(code) => code,
-                    _ => 0,
-                };
-
-                let policy = if matches!(code, 16 | 32 | 48 | 64) {
-                    let uri = authorized_target(msg.as_ref()).map_or("", |(uri, _)| uri);
-                    realm.clients.get(&id).and_then(|client| {
-                        let allowed = realm
-                            .config
-                            .roles
-                            .get(&client.details.auth_role)
-                            .is_some_and(|permissions| permissions.iter().any(|p| p.allows(code, uri)));
-                        if allowed {
-                            None
-                        } else {
-                            realm
-                                .config
-                                .authorizer
-                                .clone()
-                                .map(|policy| (policy, client.details.clone()))
-                        }
-                    })
-                } else {
-                    None
-                };
-                (policy, payload_codec)
+            if version.load(Ordering::Acquire) != snapshot.version {
+                snapshot = realm.lock().unwrap().snapshot(serializer.codec());
+            }
+            let code = match msg.message_type() {
+                Value::Int(code) => code,
+                _ => 0,
             };
+            let policy = if matches!(code, 16 | 32 | 48 | 64) {
+                let uri = authorized_target(msg.as_ref()).map_or("", |(uri, _)| uri);
+                let allowed = snapshot
+                    .roles
+                    .get(&session.auth_role)
+                    .is_some_and(|permissions| permissions.iter().any(|p| p.allows(code, uri)));
+                if allowed { None } else { snapshot.authorizer.clone() }
+            } else {
+                None
+            };
+            let payload_codec = snapshot.payload_codec;
             // Check a received payload before anything routes it, and outside the realm lock, so a
             // malformed one disconnects its sender. The result is kept for delivery.
             if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
                 break Err(err.into());
             }
-            let dynamic_authorized = policy.is_some_and(|(policy, details)| policy(&details, msg.as_ref()));
+            let dynamic_authorized = policy.is_some_and(|policy| policy(&session, msg.as_ref()));
             let result = {
                 let mut realm = realm.lock().unwrap();
 
@@ -1191,7 +1216,9 @@ impl Router {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        realm.lock().unwrap().config.authorizer = Some(authorizer);
+        let mut realm = realm.lock().unwrap();
+        realm.config.authorizer = Some(authorizer);
+        realm.changed();
         Ok(())
     }
 
@@ -1210,6 +1237,7 @@ impl Router {
         }
 
         realm.config.roles.insert(name, permissions);
+        realm.changed();
         Ok(())
     }
 
@@ -1221,14 +1249,14 @@ impl Router {
             .get(realm)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
+        let mut realm = realm.lock().unwrap();
         realm
-            .lock()
-            .unwrap()
             .config
             .roles
             .remove(name)
-            .map(|_| ())
-            .ok_or_else(|| Error::new("no such role"))
+            .ok_or_else(|| Error::new("no such role"))?;
+        realm.changed();
+        Ok(())
     }
 
     pub fn remove_realm(&self, name: &str) -> Result<(), Error> {
