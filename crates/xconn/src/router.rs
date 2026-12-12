@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use wampproto::messages::payload::Payload;
 use wampproto::{
     acceptor::{Acceptor, AcceptorAction},
     authenticators::server::{AnonymousAuthenticator, AuthRequest, AuthResponse, ServerAuthenticator},
@@ -249,8 +250,7 @@ impl Realm {
                             request_id,
                             options: HashMap::new(),
                             uri: "wamp.error.authorization_failed".into(),
-                            args: None,
-                            kwargs: None,
+                            payload: Payload::default(),
                         },
                     )?;
                 }
@@ -951,8 +951,7 @@ impl Realm {
                 "wamp.session.on_leave"
             }
             .into(),
-            args: Some(args),
-            kwargs: None,
+            payload: Payload::new(Some(args), None),
         };
 
         if let Ok(publication) = self.broker.receive_publish(id, message) {
@@ -979,8 +978,12 @@ impl Realm {
             return Ok(false);
         }
 
-        let args = call.args.as_deref().unwrap_or_default();
+        let payload = call
+            .payload
+            .args()
+            .and_then(|args| Ok((args.unwrap_or_default(), call.payload.kwargs()?)));
         let result = (|| -> Result<Vec<Value>, &str> {
+            let (args, kwargs) = payload.map_err(|_| "wamp.error.invalid_argument")?;
             match call.procedure.as_str() {
                 "wamp.session.count" | "wamp.session.list" => {
                     let roles = match args {
@@ -1065,7 +1068,6 @@ impl Realm {
                                 .collect()
                         }
                     };
-                    let kwargs = call.kwargs.as_ref();
                     let reason = match kwargs.and_then(|k| k.get("reason")) {
                         None => "wamp.close.killed".into(),
                         Some(Value::Str(s)) => s.clone(),
@@ -1107,8 +1109,7 @@ impl Realm {
                 &wampproto::messages::result::Result_ {
                     request_id: call.request_id,
                     details: HashMap::new(),
-                    args: Some(args),
-                    kwargs: None,
+                    payload: Payload::new(Some(args), None),
                 },
             )?,
             Err(uri) => self.deliver(
@@ -1118,8 +1119,7 @@ impl Realm {
                     request_id: call.request_id,
                     options: HashMap::new(),
                     uri: uri.into(),
-                    args: None,
-                    kwargs: None,
+                    payload: Payload::default(),
                 },
             )?,
         }

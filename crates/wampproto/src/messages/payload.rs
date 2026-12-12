@@ -1,4 +1,4 @@
-//! RPC messages can retain an original payload for a host's static serializer.
+//! Message args and kwargs, and RPC messages that keep an original payload for a static serializer.
 use super::{
     message::{Field, Message},
     schema,
@@ -6,6 +6,42 @@ use super::{
 };
 use crate::serializers::{helpers::to_message, payload::OpaquePayload};
 use std::{any::Any, collections::HashMap};
+
+pub type Parts = (Option<Vec<Value>>, Option<HashMap<String, Value>>);
+
+/// The args and kwargs of a CALL, INVOCATION, YIELD, RESULT, ERROR, PUBLISH or EVENT.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Payload {
+    args: Option<Vec<Value>>,
+    kwargs: Option<HashMap<String, Value>>,
+}
+
+impl Payload {
+    pub fn new(args: Option<Vec<Value>>, kwargs: Option<HashMap<String, Value>>) -> Self {
+        Self { args, kwargs }
+    }
+
+    pub fn args(&self) -> Result<Option<&[Value]>, Error> {
+        Ok(self.args.as_deref())
+    }
+
+    pub fn kwargs(&self) -> Result<Option<&HashMap<String, Value>>, Error> {
+        Ok(self.kwargs.as_ref())
+    }
+
+    pub fn into_parts(self) -> Result<Parts, Error> {
+        Ok((self.args, self.kwargs))
+    }
+
+    /// Owned copies of args and kwargs, for readers that only borrow the message.
+    pub fn to_parts(&self) -> Result<Parts, Error> {
+        Ok((self.args.clone(), self.kwargs.clone()))
+    }
+
+    pub(crate) fn push_wire<'a>(&'a self, wire: &mut Vec<Field<'a>>) {
+        super::message::push_payload(wire, &self.args, &self.kwargs);
+    }
+}
 
 pub struct PayloadMessage {
     inner: Box<dyn Message>,

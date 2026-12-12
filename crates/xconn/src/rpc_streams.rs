@@ -191,11 +191,11 @@ impl Registry {
             self.grant(
                 source,
                 target,
-                invocation.args.as_deref().unwrap_or_default(),
+                invocation.payload.args()?.unwrap_or_default(),
                 Some((target, invocation.request_id)),
             )?;
         } else if let Some(result) = message.as_any().downcast_ref::<Result_>() {
-            self.grant(source, target, result.args.as_deref().unwrap_or_default(), None)?;
+            self.grant(source, target, result.payload.args()?.unwrap_or_default(), None)?;
         }
         Ok(())
     }

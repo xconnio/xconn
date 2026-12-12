@@ -1,3 +1,4 @@
+use wampproto::messages::payload::Payload;
 use wampproto::messages::types::Value;
 use wampproto::serializers::{codec::Codec, serializer::Serializer};
 
@@ -202,22 +203,19 @@ fn borrowed_wire_fields_encode_like_the_schema_layout() {
             request_id: 9,
             options: dict(),
             procedure: "p".into(),
-            args: args.clone(),
-            kwargs: kwargs.clone(),
+            payload: Payload::new(args.clone(), kwargs.clone()),
         }));
         messages.push(Box::new(Error {
             message_type: Value::Int(48),
             request_id: 9,
             options: dict(),
             uri: "u".into(),
-            args: args.clone(),
-            kwargs: kwargs.clone(),
+            payload: Payload::new(args.clone(), kwargs.clone()),
         }));
         messages.push(Box::new(Result_ {
             request_id: 9,
             details: dict(),
-            args,
-            kwargs,
+            payload: Payload::new(args, kwargs),
         }));
     }
 

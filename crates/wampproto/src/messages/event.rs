@@ -1,10 +1,10 @@
 use crate::messages;
 use messages::message::{Field, Message};
+use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
 use std::collections::HashMap;
-use std::option::Option;
 
 pub const MESSAGE_TYPE_EVENT: Value = Value::Int(36);
 pub const MESSAGE_NAME_EVENT: &str = "EVENT";
@@ -20,8 +20,7 @@ pub struct Event {
     pub subscription_id: i64,
     pub publication_id: i64,
     pub details: HashMap<String, Value>,
-    pub args: Option<Vec<Value>>,
-    pub kwargs: Option<HashMap<String, Value>>,
+    pub payload: Payload,
 }
 
 impl Message for Event {
@@ -44,7 +43,7 @@ impl Message for Event {
             Field::Int(self.publication_id),
             Field::Dict(&self.details),
         ];
-        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        self.payload.push_wire(&mut wire);
         wire
     }
 
@@ -54,8 +53,7 @@ impl Message for Event {
             subscription_id: fields.int()?,
             publication_id: fields.int()?,
             details: fields.dict()?,
-            args: fields.args()?,
-            kwargs: fields.kwargs()?,
+            payload: fields.payload()?,
         }))
     }
 }

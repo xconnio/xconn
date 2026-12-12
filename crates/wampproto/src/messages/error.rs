@@ -1,10 +1,10 @@
 use crate::messages;
 use messages::message::{Field, Message};
+use messages::payload::Payload;
 use messages::types::{Error as XError, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
 use std::collections::HashMap;
-use std::option::Option;
 
 pub const MESSAGE_TYPE_ERROR: Value = Value::Int(8);
 pub const MESSAGE_NAME_ERROR: &str = "ERROR";
@@ -21,8 +21,7 @@ pub struct Error {
     pub request_id: i64,
     pub options: HashMap<String, Value>,
     pub uri: String,
-    pub args: Option<Vec<Value>>,
-    pub kwargs: Option<HashMap<String, Value>>,
+    pub payload: Payload,
 }
 
 impl Message for Error {
@@ -46,7 +45,7 @@ impl Message for Error {
             Field::Dict(&self.options),
             Field::Str(&self.uri),
         ];
-        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        self.payload.push_wire(&mut wire);
         wire
     }
 
@@ -57,8 +56,7 @@ impl Message for Error {
             request_id: fields.int()?,
             options: fields.dict()?,
             uri: fields.str()?,
-            args: fields.args()?,
-            kwargs: fields.kwargs()?,
+            payload: fields.payload()?,
         }))
     }
 }

@@ -235,13 +235,13 @@ impl Broker {
             )
         });
         // Every event but the last gets a copy of the payload; the last takes it.
-        let mut payload = (publish.args, publish.kwargs);
+        let mut payload = publish.payload;
         let last = matched.len().saturating_sub(1);
         let events = matched
             .into_iter()
             .enumerate()
             .map(|(i, (subscription_id, details, recipients))| {
-                let (args, kwargs) = if i == last {
+                let payload = if i == last {
                     std::mem::take(&mut payload)
                 } else {
                     payload.clone()
@@ -251,8 +251,7 @@ impl Broker {
                         subscription_id,
                         publication_id: publication,
                         details,
-                        args,
-                        kwargs,
+                        payload,
                     }),
                     recipients,
                 }

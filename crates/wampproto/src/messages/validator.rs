@@ -103,4 +103,8 @@ impl Fields<'_> {
             _ => Err(self.spec.err_invalid_message()),
         }
     }
+
+    pub fn payload(&mut self) -> Result<crate::messages::payload::Payload, Error> {
+        Ok(crate::messages::payload::Payload::new(self.args()?, self.kwargs()?))
+    }
 }

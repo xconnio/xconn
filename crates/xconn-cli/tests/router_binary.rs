@@ -664,8 +664,7 @@ async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::ra
                 request_id: 1,
                 options: Default::default(),
                 procedure: "missing".into(),
-                args: None,
-                kwargs: None,
+                payload: wampproto::messages::payload::Payload::default(),
             })
             .unwrap(),
     )

@@ -3,6 +3,7 @@ use std::fmt;
 use std::fmt::Debug;
 #[cfg(feature = "async")]
 use wampproto::messages::call::Call;
+use wampproto::messages::payload::Payload;
 #[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
 pub use wampproto::messages::types::Value;
@@ -152,8 +153,7 @@ impl CallRequest {
             request_id,
             options: self.options.clone(),
             procedure: self.uri.clone(),
-            args: self.args.clone(),
-            kwargs: self.kwargs.clone(),
+            payload: Payload::new(self.args.clone(), self.kwargs.clone()),
         }
     }
 }
@@ -165,8 +165,7 @@ impl PublishRequest {
             request_id,
             options: self.options.clone(),
             topic: self.uri.clone(),
-            args: self.args.clone(),
-            kwargs: self.kwargs.clone(),
+            payload: Payload::new(self.args.clone(), self.kwargs.clone()),
         }
     }
 }

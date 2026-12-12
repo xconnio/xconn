@@ -1,10 +1,10 @@
 use crate::messages;
 use messages::message::{Field, Message};
+use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::ValidationSpec;
 use std::any::Any;
 use std::collections::HashMap;
-use std::option::Option;
 
 pub const MESSAGE_TYPE_RESULT: Value = Value::Int(50);
 pub const MESSAGE_NAME_RESULT: &str = "RESULT";
@@ -19,8 +19,7 @@ const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
 pub struct Result_ {
     pub request_id: i64,
     pub details: HashMap<String, Value>,
-    pub args: Option<Vec<Value>>,
-    pub kwargs: Option<HashMap<String, Value>>,
+    pub payload: Payload,
 }
 
 impl Message for Result_ {
@@ -38,7 +37,7 @@ impl Message for Result_ {
 
     fn wire(&self) -> Vec<Field<'_>> {
         let mut wire = vec![Field::Int(50), Field::Int(self.request_id), Field::Dict(&self.details)];
-        crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
+        self.payload.push_wire(&mut wire);
         wire
     }
 
@@ -47,8 +46,7 @@ impl Message for Result_ {
         Ok(Box::new(Result_ {
             request_id: fields.int()?,
             details: fields.dict()?,
-            args: fields.args()?,
-            kwargs: fields.kwargs()?,
+            payload: fields.payload()?,
         }))
     }
 }

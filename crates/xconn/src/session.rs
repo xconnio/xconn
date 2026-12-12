@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
+use wampproto::messages::payload::Payload;
 use wampproto::{
     idgen::SessionScopeIDGenerator,
     messages::{
@@ -192,8 +193,7 @@ impl InvocationContext {
         let payload = self.serializer.serialize(&ProtocolYield {
             request_id: self.request_id,
             options: HashMap::from([("progress".into(), Value::Bool(true))]),
-            args,
-            kwargs,
+            payload: Payload::new(args, kwargs),
         })?;
         self.peer.write(payload).await
     }
@@ -243,7 +243,7 @@ impl CallStream {
         if let Some(error) = msg.as_any().downcast_ref::<ProtocolError>() {
             self.finished = true;
             return Ok(Some(RpcResult {
-                error: Some(wamp_error(error)),
+                error: Some(wamp_error(error)?),
                 ..Default::default()
             }));
         }
@@ -258,9 +258,10 @@ impl CallStream {
             return Err(Error::new("received an unsolicited progressive result"));
         }
         self.finished = !progressive;
+        let (args, kwargs) = result.payload.to_parts()?;
         Ok(Some(RpcResult {
-            args: result.args.clone(),
-            kwargs: result.kwargs.clone(),
+            args,
+            kwargs,
             details: result.details.clone(),
             error: None,
         }))
@@ -283,8 +284,7 @@ impl CallStream {
                 request_id: self.request_id,
                 procedure: self.procedure.clone(),
                 options: self.input_options.clone(),
-                args: Some(args),
-                kwargs: Some(kwargs),
+                payload: Payload::new(Some(args), Some(kwargs)),
             })
             .await
     }
@@ -307,12 +307,13 @@ impl Drop for CallStream {
     }
 }
 
-fn wamp_error(error: &ProtocolError) -> WampError {
-    WampError {
+fn wamp_error(error: &ProtocolError) -> Result<WampError, Error> {
+    let (args, kwargs) = error.payload.to_parts()?;
+    Ok(WampError {
         uri: error.uri.clone(),
-        args: error.args.clone(),
-        kwargs: error.kwargs.clone(),
-    }
+        args,
+        kwargs,
+    })
 }
 
 // Begin callbacks in wire order. Pending work continues independently on Tokio,
@@ -445,6 +446,9 @@ impl Session {
                     let v = msg.as_any().downcast_ref::<ProtocolInvocation>().unwrap();
 
                     if let Some(handler) = state.registrations.get(&v.registration_id).cloned() {
+                        let Ok((args, kwargs)) = v.payload.to_parts() else {
+                            return false;
+                        };
                         let cancelled = state
                             .invocations
                             .entry(v.request_id)
@@ -453,15 +457,15 @@ impl Session {
                         callback = Some(handler);
                         invocation = Some(InvocationContext {
                             invocation: Invocation {
-                                args: v.args.clone().unwrap_or_default(),
-                                kwargs: v.kwargs.clone().unwrap_or_default(),
+                                args: args.clone().unwrap_or_default(),
+                                kwargs: kwargs.clone().unwrap_or_default(),
                                 details: v.details.clone(),
                             },
                             request_id: v.request_id,
                             #[cfg(feature = "rpc-streams")]
                             stream_opener: state.stream_opener.clone(),
-                            payload_args: v.args.clone(),
-                            payload_kwargs: v.kwargs.clone(),
+                            payload_args: args,
+                            payload_kwargs: kwargs,
                             cancelled,
                             peer: peer.clone(),
                             serializer: serializer.clone(),
@@ -480,15 +484,18 @@ impl Session {
                     let v = msg.as_any().downcast_ref::<ProtocolEvent>().unwrap();
 
                     if let Some(handlers) = state.subscriptions.get(&v.subscription_id) {
+                        let Ok((args, kwargs)) = v.payload.to_parts() else {
+                            return false;
+                        };
                         for (_, handler) in handlers {
                             events.push((
                                 handler.clone(),
                                 EventContext {
-                                    args: v.args.clone(),
-                                    kwargs: v.kwargs.clone(),
+                                    args: args.clone(),
+                                    kwargs: kwargs.clone(),
                                     event: Event {
-                                        args: v.args.clone().unwrap_or_default(),
-                                        kwargs: v.kwargs.clone().unwrap_or_default(),
+                                        args: args.clone().unwrap_or_default(),
+                                        kwargs: kwargs.clone().unwrap_or_default(),
                                         details: v.details.clone(),
                                     },
                                 },
@@ -607,8 +614,7 @@ impl Session {
                         request_id: context.request_id,
                         options: HashMap::new(),
                         uri: "wamp.error.canceled".into(),
-                        args: None,
-                        kwargs: None,
+                        payload: Payload::default(),
                     });
 
                     if let Ok(data) = data {
@@ -628,15 +634,13 @@ impl Session {
                         request_id: context.request_id,
                         options: HashMap::new(),
                         uri: error.uri,
-                        args: error.args,
-                        kwargs: error.kwargs,
+                        payload: Payload::new(error.args, error.kwargs),
                     })
                 } else {
                     Box::new(ProtocolYield {
                         request_id: context.request_id,
                         options: HashMap::new(),
-                        args: response.args,
-                        kwargs: response.kwargs,
+                        payload: Payload::new(response.args, response.kwargs),
                     })
                 };
                 let data = context.serializer.serialize(msg.as_ref());
@@ -827,7 +831,11 @@ impl Session {
 
         let result = self.request(Box::new(msg), 16, id, PendingAction::None).await?;
         Ok(Some(PublishResponse {
-            error: result.as_any().downcast_ref::<ProtocolError>().map(wamp_error),
+            error: result
+                .as_any()
+                .downcast_ref::<ProtocolError>()
+                .map(wamp_error)
+                .transpose()?,
         }))
     }
 
@@ -880,7 +888,7 @@ impl Session {
         if let Some(error) = reply.as_any().downcast_ref::<ProtocolError>() {
             return Ok(RegisterResponse {
                 registration_id: 0,
-                error: Some(wamp_error(error)),
+                error: Some(wamp_error(error)?),
             });
         }
 
@@ -907,7 +915,11 @@ impl Session {
                 PendingAction::Unregister(id),
             )
             .await?;
-        Ok(reply.as_any().downcast_ref::<ProtocolError>().map(wamp_error))
+        reply
+            .as_any()
+            .downcast_ref::<ProtocolError>()
+            .map(wamp_error)
+            .transpose()
     }
 
     pub(crate) async fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
@@ -1020,7 +1032,7 @@ impl Session {
         if let Some(error) = reply.as_any().downcast_ref::<ProtocolError>() {
             return Ok(SubscribeResponse {
                 subscription_id: 0,
-                error: Some(wamp_error(error)),
+                error: Some(wamp_error(error)?),
             });
         }
 
@@ -1088,7 +1100,11 @@ impl Session {
                 PendingAction::Unsubscribe(id),
             )
             .await?;
-        Ok(reply.as_any().downcast_ref::<ProtocolError>().map(wamp_error))
+        reply
+            .as_any()
+            .downcast_ref::<ProtocolError>()
+            .map(wamp_error)
+            .transpose()
     }
 
     pub async fn leave(&self) -> Result<(), Error> {
@@ -1186,8 +1202,7 @@ mod tests {
             let result = Result_ {
                 request_id: call.request_id,
                 details: HashMap::from([("progress".into(), Value::Bool(true))]),
-                args: None,
-                kwargs: None,
+                payload: Payload::default(),
             };
             assert!(Session::receive(Box::new(result), &session.state, &session.serializer, &session.peer).await);
         }
