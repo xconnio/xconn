@@ -65,6 +65,7 @@ pub struct Iam {
     pub(crate) sender: Arc<dyn Sender>,
     pub(crate) events: Arc<dyn Events>,
     config: Config,
+    fixed_code: Option<(String, String)>,
 }
 
 impl Iam {
@@ -74,7 +75,18 @@ impl Iam {
             sender,
             events: Arc::new(NoEvents),
             config,
+            fixed_code: None,
         }
+    }
+
+    /// Use a fixed code for one account instead of sending it by email.
+    pub fn set_fixed_code(&mut self, email: &str, code: &str) -> Result<(), &'static str> {
+        let email = normalize_email(email).map_err(|_| "Invalid review email address")?;
+        if code.len() != self.config.otp.length as usize || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid review code");
+        }
+        self.fixed_code = Some((email, code.to_owned()));
+        Ok(())
     }
 
     pub fn with_events(mut self, events: Arc<dyn Events>) -> Self {
@@ -561,12 +573,22 @@ impl Iam {
 
     async fn send_code(&self, account: &Account, purpose: OtpPurpose) -> Result<(), IamError> {
         let policy = &self.config.otp;
+        let fixed = self
+            .fixed_code
+            .as_ref()
+            .filter(|(email, _)| email == &account.email)
+            .map(|(_, code)| code.as_str());
         let code = self
-            .modify_otp(account.id, purpose, |state, now| match otp::issue(state, policy, now) {
-                Ok(code) => (true, Ok(code)),
-                Err(error) => (false, Err(error)),
+            .modify_otp(account.id, purpose, |state, now| {
+                match otp::issue(state, policy, fixed, now) {
+                    Ok(code) => (true, Ok(code)),
+                    Err(error) => (false, Err(error)),
+                }
             })
             .await??;
+        if fixed.is_some() {
+            return Ok(());
+        }
         let message = Message::Code {
             to: account.email.clone(),
             code,

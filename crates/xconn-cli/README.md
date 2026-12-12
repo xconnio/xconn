@@ -326,6 +326,13 @@ the code. Resource invites arrive as `[to, null, "invite"]` with keywords
 `inviter`, `resource` and `role`. `sender: log` writes codes to the router log instead, for
 development.
 
+For App Store review, set both `XCONN_IAM_REVIEW_EMAIL` and
+`XCONN_IAM_REVIEW_CODE` (six digits) before starting the router.
+Create the account through normal sign-up and give reviewers its email,
+password and code. The fixed code replaces email delivery for verification,
+login and password reset. Send limits still apply. Unset both variables
+and restart the router to resume normal delivery.
+
 With `resources`, each resource gets its own realm, which opens when the
 resource connects with its key and closes `grace` seconds after it leaves.
 Accounts with access join it with their role there; while it is closed they

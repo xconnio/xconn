@@ -221,3 +221,34 @@ async fn sign_up_is_undone_when_the_code_cannot_be_sent() {
     h.outbox.failing.store(false, Ordering::SeqCst);
     h.iam.create_account(EMAIL, "Alice", None).await.unwrap();
 }
+
+#[tokio::test]
+async fn fixed_codes_are_not_sent_and_keep_the_send_limits() {
+    let mut h = Harness::new();
+    let iam = std::sync::Arc::get_mut(&mut h.iam).unwrap();
+    assert_eq!(
+        iam.set_fixed_code("invalid", "407887"),
+        Err("Invalid review email address")
+    );
+    assert_eq!(iam.set_fixed_code(EMAIL, "12345a"), Err("Invalid review code"));
+    assert_eq!(iam.set_fixed_code(EMAIL, "12345"), Err("Invalid review code"));
+    iam.set_fixed_code(" Alice@Example.com ", "407887").unwrap();
+    let key = "a".repeat(64);
+
+    h.iam
+        .create_account(EMAIL, "Alice", Some(PASSWORD.into()))
+        .await
+        .unwrap();
+    let error = h.iam.verify_account(EMAIL, "000000", None).await.unwrap_err();
+    assert_eq!(error.uri, error::OTP_INVALID);
+    h.iam.verify_account(EMAIL, "407887", None).await.unwrap();
+
+    h.iam.request_login(EMAIL).await.unwrap();
+    h.iam.verify_login(EMAIL, "407887", &key).await.unwrap();
+    let error = h.iam.request_login(EMAIL).await.unwrap_err();
+    assert_eq!(error.uri, error::OTP_COOLDOWN);
+    assert_eq!(h.outbox.len(), 0);
+
+    h.iam.create_account("bob@example.com", "Bob", None).await.unwrap();
+    assert_ne!(h.outbox.code("bob@example.com"), "");
+}

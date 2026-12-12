@@ -36,7 +36,14 @@ pub(crate) enum Check {
     Locked,
 }
 
-pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) -> Result<String, IamError> {
+/// Issues a code: `fixed`, if given, in place of a random one. A fixed code keeps the send
+/// limits, which bound guessing it.
+pub(crate) fn issue(
+    state: &mut OtpState,
+    policy: &OtpPolicy,
+    fixed: Option<&str>,
+    now: Timestamp,
+) -> Result<String, IamError> {
     if let Some(last_sent_at) = state.last_sent_at {
         let cooldown_ends_at = after(last_sent_at, policy.cooldown);
         if now < cooldown_ends_at {
@@ -67,7 +74,10 @@ pub(crate) fn issue(state: &mut OtpState, policy: &OtpPolicy, now: Timestamp) ->
         }
     }
 
-    let code = generate(policy.length)?;
+    let code = match fixed {
+        Some(code) => code.to_owned(),
+        None => generate(policy.length)?,
+    };
     state.code_hash = Some(hash(&code));
     state.expires_at = Some(after(now, policy.ttl));
     state.last_sent_at = Some(now);

@@ -62,7 +62,18 @@ impl IamRouter {
             deleted: DeletedRealms::default(),
             prefix: prefix.clone(),
         });
-        let iam = Iam::new(store, sender, xconn_iam::Config::default()).with_events(events.clone());
+        let mut iam = Iam::new(store, sender, xconn_iam::Config::default()).with_events(events.clone());
+        match (
+            std::env::var("XCONN_IAM_REVIEW_EMAIL"),
+            std::env::var("XCONN_IAM_REVIEW_CODE"),
+        ) {
+            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => {}
+            (Ok(email), Ok(code)) => {
+                iam.set_fixed_code(&email, &code)?;
+                tracing::warn!(target: LIFECYCLE, "A fixed IAM code is enabled for the review account");
+            }
+            _ => return Err("Set both XCONN_IAM_REVIEW_EMAIL and XCONN_IAM_REVIEW_CODE or neither".into()),
+        }
         let iam = Arc::new(iam);
         let _ = events.iam.set(Arc::downgrade(&iam));
         let roles = Roles {
