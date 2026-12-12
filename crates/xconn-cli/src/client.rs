@@ -143,10 +143,10 @@ fn parse_payload(input: &str) -> std::result::Result<Payload, String> {
 }
 
 pub enum Operation<'a> {
-    Call(&'a str, &'a Arguments, u32),
-    Register(&'a str),
+    Call(&'a str, &'a Arguments, u32, bool),
+    Register(&'a str, bool),
     Publish(&'a str, &'a Arguments, u32, bool),
-    Subscribe(&'a str),
+    Subscribe(&'a str, bool),
 }
 
 #[tokio::main]
@@ -155,7 +155,7 @@ pub async fn run(connection: Connection, operation: Operation<'_>, sessions: Opt
         sessions: 1,
         max_concurrent_sessions: 1,
     });
-    let listening = matches!(operation, Operation::Register(_) | Operation::Subscribe(_));
+    let listening = matches!(operation, Operation::Register(..) | Operation::Subscribe(..));
     let (shutdown, stop) = watch::channel(false);
     let mut tasks = stream::iter(0..sessions.sessions)
         .take_while(|_| ready(!*stop.borrow()))
@@ -216,7 +216,7 @@ async fn run_session(
 
 async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mpsc::Sender<io::Error>) -> Result<()> {
     match *operation {
-        Operation::Call(procedure, args, repeat) => {
+        Operation::Call(procedure, args, repeat, quiet) => {
             for _ in 0..repeat {
                 let payload = args.payload();
                 let response = session
@@ -229,7 +229,9 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                 if let Some(error) = response.error {
                     return Err(error.uri.into());
                 }
-                print_payload(&response.args.unwrap_or_default(), &response.kwargs.unwrap_or_default())?;
+                if !quiet {
+                    print_payload(&response.args.unwrap_or_default(), &response.kwargs.unwrap_or_default())?;
+                }
             }
         }
         Operation::Publish(topic, args, repeat, no_ack) => {
@@ -248,11 +250,11 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                 }
             }
         }
-        Operation::Register(procedure) => {
+        Operation::Register(procedure, quiet) => {
             let output_error = output_error.clone();
             let response = session
                 .register(procedure, move |invocation| {
-                    if let Err(error) = print_payload(&invocation.args, &invocation.kwargs) {
+                    if !quiet && let Err(error) = print_payload(&invocation.args, &invocation.kwargs) {
                         let _ = output_error.try_send(error);
                     }
                     async move { RpcResult::new(invocation.args, invocation.kwargs) }
@@ -269,11 +271,11 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
             session.wait_disconnect().await;
             return Err("Lost connection to the router.".into());
         }
-        Operation::Subscribe(topic) => {
+        Operation::Subscribe(topic, quiet) => {
             let output_error = output_error.clone();
             let response = session
                 .subscribe(topic, move |event| {
-                    if let Err(error) = print_payload(&event.args, &event.kwargs) {
+                    if !quiet && let Err(error) = print_payload(&event.args, &event.kwargs) {
                         let _ = output_error.try_send(error);
                     }
                     ready(())

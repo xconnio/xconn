@@ -38,6 +38,9 @@ enum Command {
         /// Number of calls per session.
         #[arg(long, default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
         repeat: u32,
+        /// Don't print results.
+        #[arg(short, long)]
+        quiet: bool,
     },
     /// Register an echo procedure that returns the arguments it receives.
     ///
@@ -47,6 +50,9 @@ enum Command {
         connection: Connection,
         /// Procedure URI.
         procedure: String,
+        /// Don't print invocation arguments.
+        #[arg(short, long)]
+        quiet: bool,
     },
     /// Publish an event to a topic.
     ///
@@ -78,6 +84,9 @@ enum Command {
         sessions: Sessions,
         /// Topic URI.
         topic: String,
+        /// Don't print event arguments.
+        #[arg(short, long)]
+        quiet: bool,
     },
     /// Check whether this network allows direct UDP connections.
     ///
@@ -138,8 +147,17 @@ fn main() {
             procedure,
             args,
             repeat,
-        } => client::run(connection, Operation::Call(&procedure, &args, repeat), Some(sessions)),
-        Command::Register { connection, procedure } => client::run(connection, Operation::Register(&procedure), None),
+            quiet,
+        } => client::run(
+            connection,
+            Operation::Call(&procedure, &args, repeat, quiet),
+            Some(sessions),
+        ),
+        Command::Register {
+            connection,
+            procedure,
+            quiet,
+        } => client::run(connection, Operation::Register(&procedure, quiet), None),
         Command::Publish {
             connection,
             sessions,
@@ -166,7 +184,8 @@ fn main() {
             connection,
             sessions,
             topic,
-        } => client::run(connection, Operation::Subscribe(&topic), Some(sessions)),
+            quiet,
+        } => client::run(connection, Operation::Subscribe(&topic, quiet), Some(sessions)),
         Command::Doctor { stun, json } => {
             match doctor::run(&stun, json) {
                 Ok(true) => {}
