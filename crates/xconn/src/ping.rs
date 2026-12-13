@@ -59,10 +59,9 @@ impl PendingPing {
         send: impl Future<Output = Result<(), Error>>,
     ) -> Result<Duration, Error> {
         let response = async {
-            send.await?;
-            (&mut self.receiver)
-                .await
-                .map_err(|_| Error::new("connection closed"))?;
+            // Closing the peer drops the sender even if the write is still blocked.
+            let pong = async { (&mut self.receiver).await.map_err(|_| Error::new("connection closed")) };
+            tokio::try_join!(send, pong)?;
             Ok(self.started.elapsed())
         };
 

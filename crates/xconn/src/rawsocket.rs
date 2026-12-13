@@ -72,11 +72,11 @@ impl Peer for RawSocketPeer {
     }
 
     async fn ping(&self, timeout: Option<Duration>) -> Result<Duration, Error> {
+        let ping = self.pings.start();
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
         }
 
-        let ping = self.pings.start();
         let payload = ping.payload;
         ping.wait(timeout, async {
             let mut writer = self.writer.lock().await;

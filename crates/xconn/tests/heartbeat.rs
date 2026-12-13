@@ -55,3 +55,23 @@ async fn websocket_ping_times_out_waiting_for_writer() {
 async fn websocket_ping_times_out_sending() {
     assert_blocked_ping_times_out("websocket", false).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_peer_wakes_pings_blocked_on_send() {
+    for transport in ["rawsocket", "websocket"] {
+        let (stream, _remote) = tokio::io::duplex(1);
+        let peer = peer(transport, stream).await;
+        let ping = peer.ping(None);
+        tokio::pin!(ping);
+        assert!(poll!(&mut ping).is_pending());
+
+        let close = peer.close();
+        tokio::pin!(close);
+        assert!(poll!(&mut close).is_pending());
+        let error = tokio::time::timeout(Duration::from_secs(1), ping)
+            .await
+            .expect("closing the peer left a ping blocked")
+            .unwrap_err();
+        assert_eq!(error.message, "connection closed");
+    }
+}
