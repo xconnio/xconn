@@ -1,0 +1,33 @@
+# RPC throughput
+
+`crates/xconn/examples/rpc_throughput.rs` measures calls per second through one router: 64 callers, callees that echo, round-robin over the callees of each realm.
+
+```sh
+cargo build --release --locked -p xconn --example rpc_throughput
+bench=target/release/examples/rpc_throughput
+
+# transport workers realms callees payload calls-per-caller [codec] [in-flight]
+taskset -c 0,2,4,6,8,10,12,14 $bench memory 8 1 64 int 2000
+taskset -c 0,2,4,6,8,10,12,14 $bench rs 8 1 64 int 4096 msgpack 64
+$bench ws 8 1 64 1024 2000 cbor
+```
+
+- Transport: `memory`, `rs` (RawSocket) or `ws` (WebSocket), over loopback.
+- Payload: `empty`, `int`, or a byte count for one string.
+- Codec defaults to `json`; in-flight defaults to 1 and must divide calls per caller.
+- The realm count must divide both 64 and the callee count.
+
+Output is one CSV row: `transport,workers,realms,callees,payload,codec,in_flight,total_calls,seconds,rpcs_per_second`.
+
+Compare 1 realm with 64 realms to see realm contention. Pick one logical CPU per physical core (`lscpu -e=CPU,CORE`), and compare medians of several runs.
+
+## Router in its own process
+
+```sh
+taskset -c 0,2,4,6 $bench serve rs 4 1     # transport workers realms; prints its URL
+taskset -c 8,10,12,14 $bench rs://127.0.0.1:PORT 4 1 64 int 2048 msgpack 8
+```
+
+The CSV then describes the client process; use the same realm count on both sides.
+
+For the CLI, see the throughput section of `crates/xconn-cli/README.md`.
