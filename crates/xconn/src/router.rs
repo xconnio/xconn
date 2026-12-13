@@ -8,7 +8,7 @@ use crate::{Error, Serializer};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -20,7 +20,7 @@ use wampproto::{
     acceptor::{Acceptor, AcceptorAction},
     authenticators::server::{AnonymousAuthenticator, AuthRequest, AuthResponse, ServerAuthenticator},
     broker::Broker,
-    dealer::Dealer,
+    dealer::ConcurrentDealer,
     messages::{
         call::Call,
         cancel::Cancel,
@@ -190,7 +190,7 @@ pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Limits beyond which a client is a slow consumer. What the router does then depends on what
-/// would be queued next; see `Queue::push`.
+/// would be queued next; see `Queue::push` and `deliver_rpc`.
 #[derive(Clone, Copy)]
 struct SlowConsumerLimits {
     max_queued_bytes: usize,
@@ -267,42 +267,33 @@ struct Queue {
 }
 
 impl Queue {
-    /// Queues `item` and returns true, or returns false if the item was not queued. Items the
-    /// router sends on its own account (`own`) are always queued. Otherwise, when the queue is
-    /// full:
-    ///
-    /// - an EVENT closes the session with GOODBYE `xconn.close.slow_consumer`, so a slow
-    ///   subscriber never holds up a publisher and never misses events unnoticed;
-    /// - an INVOCATION is refused, and the caller is answered with an error;
-    /// - anything else is queued, and the session stops reading until the queue drains. Such
-    ///   messages answer the client's own requests, so the client slows only itself.
-    ///
-    /// Only the queued total is compared, so a single large message is always accepted.
-    fn push(&self, item: Outgoing, own: bool) -> Result<bool, Error> {
+    /// A full subscriber must disconnect rather than silently miss an event.
+    /// The router's own messages, including meta events, are always queued.
+    /// RPC dispatch handles full callees separately in `deliver_rpc`.
+    fn push(&self, item: Outgoing, own: bool) -> Result<(), Error> {
         if self.state.closing.load(Ordering::Acquire) {
-            return Ok(true);
+            return Ok(());
         }
         if !own
             && self.state.full()
             && let Outgoing::Message(message) = &item
+            && matches!(message.message_type(), Value::Int(36))
         {
-            match message.message_type() {
-                Value::Int(36) => {
-                    self.state.slow.store(QUEUE_FULL, Ordering::Relaxed);
-                    self.close(Arc::new(Goodbye {
-                        details: HashMap::from([(
-                            "message".into(),
-                            Value::Str("too many messages were waiting to be sent".into()),
-                        )]),
-                        reason: SLOW_CONSUMER.into(),
-                    }));
-                    return Ok(true);
-                }
-                Value::Int(68) => return Ok(false),
-                _ => {}
-            }
+            self.state.slow.store(QUEUE_FULL, Ordering::Relaxed);
+            self.close(Arc::new(Goodbye {
+                details: HashMap::from([(
+                    "message".into(),
+                    Value::Str("too many messages were waiting to be sent".into()),
+                )]),
+                reason: SLOW_CONSUMER.into(),
+            }));
+            return Ok(());
         }
 
+        self.enqueue(item)
+    }
+
+    fn enqueue(&self, item: Outgoing) -> Result<(), Error> {
         let size = item.size();
         self.state.bytes.fetch_add(size, Ordering::Relaxed);
         if item.is_reply() {
@@ -310,10 +301,7 @@ impl Queue {
             self.state.reply_messages.fetch_add(1, Ordering::Relaxed);
         }
         self.state.messages.fetch_add(1, Ordering::Relaxed);
-        self.sender
-            .send(item)
-            .map(|_| true)
-            .map_err(|_| Error::new("recipient unavailable"))
+        self.sender.send(item).map_err(|_| Error::new("recipient unavailable"))
     }
 
     /// Sends `goodbye` in place of everything still queued and ends the session.
@@ -347,9 +335,9 @@ struct Client {
     attachment: Arc<()>,
     details: SessionDetails,
     codec: Codec,
-    outgoing: Queue,
+    outgoing: Arc<Mutex<Queue>>,
     /// Timeouts of pending calls, by request ID.
-    timeouts: HashMap<i64, CallTimer>,
+    timeouts: Mutex<HashMap<i64, CallTimer>>,
 }
 
 struct Realm {
@@ -360,7 +348,7 @@ struct Realm {
     leave_hook: Option<LeaveHook>,
     managed_name: Option<String>,
     broker: Broker,
-    dealer: Dealer,
+    dealer: ConcurrentDealer,
     clients: HashMap<i64, Client>,
     /// Token of the last call timeout armed, so a late timer never ends a newer call.
     next_timer: u64,
@@ -383,8 +371,7 @@ impl Realm {
     fn new(config: RealmConfig, managed_name: Option<String>) -> Self {
         let mut broker = Broker::new();
         broker.auto_disclose_publisher(config.disclose_publisher);
-        let mut dealer = Dealer::new();
-        dealer.auto_disclose_caller(config.disclose_caller);
+        let dealer = ConcurrentDealer::new(config.disclose_caller);
         Self {
             #[cfg(feature = "rpc-streams")]
             rpc_streams: Arc::new(super::rpc_streams::Registry::default()),
@@ -408,26 +395,26 @@ impl Realm {
     /// Queue a message for its recipient's writer task, which encodes it. A message the
     /// recipient's encoding can't hold fails here, so the writer never has to drop the session.
     fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, false).map(|_| ())
+        self.queue(recipient, message, false)
     }
 
     /// Queues a message the router sends on its own account, which is never refused.
     fn deliver_own(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, true).map(|_| ())
+        self.queue(recipient, message, true)
     }
 
     /// Queues `message` for `recipient`, as `Queue::push` does.
-    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<bool, Error> {
+    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<(), Error> {
         if let Some(client) = self.clients.get(&recipient) {
-            return client.outgoing.push(Outgoing::Message(message), own);
+            return client.outgoing.lock().unwrap().push(Outgoing::Message(message), own);
         }
 
-        Ok(true)
+        Ok(())
     }
 
     /// Answers invocation `request_id` with `wamp.error.unavailable` on behalf of `callee`,
     /// whose queue is full.
-    fn refuse_invocation(&mut self, callee: i64, request_id: i64) {
+    fn refuse_invocation(&self, callee: i64, request_id: i64) {
         #[cfg(feature = "rpc-streams")]
         self.rpc_streams.finish_invocation(callee, request_id);
         let error = ProtocolError {
@@ -445,7 +432,7 @@ impl Realm {
 
     /// Disarms the timeout of the call that `message` ends, if `message` is the final RESULT or
     /// an ERROR for a call of `caller`.
-    fn call_ended(&mut self, caller: i64, message: &dyn Message) {
+    fn call_ended(&self, caller: i64, message: &dyn Message) {
         let any = message.as_any();
         let request_id = if let Some(result) = any.downcast_ref::<wampproto::messages::result::Result_>() {
             if result.details.get("progress") == Some(&Value::Bool(true)) {
@@ -459,14 +446,14 @@ impl Realm {
         } else {
             return;
         };
-        if let Some(client) = self.clients.get_mut(&caller) {
-            client.timeouts.remove(&request_id);
+        if let Some(client) = self.clients.get(&caller) {
+            client.timeouts.lock().unwrap().remove(&request_id);
         }
     }
 
     /// Arms the timeout of call `request_id` of `caller`, unless the call has already ended or
     /// its timeout is armed already, as for a progressive call.
-    fn arm_timeout(&mut self, realm: &Arc<Mutex<Realm>>, caller: i64, request_id: i64, timeout: Duration) {
+    fn arm_timeout(&mut self, realm: &Arc<RwLock<Realm>>, caller: i64, request_id: i64, timeout: Duration) {
         self.next_timer += 1;
         let token = self.next_timer;
         if !self.dealer.has_call(caller, request_id) {
@@ -475,27 +462,28 @@ impl Realm {
         let Some(client) = self.clients.get_mut(&caller) else {
             return;
         };
-        if client.timeouts.contains_key(&request_id) {
+        if client.timeouts.get_mut().unwrap().contains_key(&request_id) {
             return;
         }
         let realm = realm.clone();
         let task = tokio::spawn(async move {
             tokio::time::sleep(timeout).await;
-            let mut realm = realm.lock().unwrap();
+            let mut realm = realm.write().unwrap();
             let Some(client) = realm.clients.get_mut(&caller) else {
                 return;
             };
-            if client.timeouts.get(&request_id).map(|timer| timer.token) != Some(token) {
+            let timeouts = client.timeouts.get_mut().unwrap();
+            if timeouts.get(&request_id).map(|timer| timer.token) != Some(token) {
                 return;
             }
-            if let Some(mut timer) = client.timeouts.remove(&request_id) {
+            if let Some(mut timer) = timeouts.remove(&request_id) {
                 timer.task = None;
             }
             if let Ok(messages) = realm.dealer.receive_timeout(caller, request_id) {
                 realm.routed(messages);
             }
         });
-        client.timeouts.insert(
+        client.timeouts.get_mut().unwrap().insert(
             request_id,
             CallTimer {
                 token,
@@ -543,7 +531,7 @@ impl Realm {
     /// Sends `goodbye` to client `id` in place of everything queued for it, then detaches it.
     fn close_client(&mut self, id: i64, goodbye: Arc<dyn Message>) {
         if let Some(client) = self.clients.get(&id) {
-            client.outgoing.close(goodbye);
+            client.outgoing.lock().unwrap().close(goodbye);
         }
         self.detach(id);
     }
@@ -577,14 +565,21 @@ impl Realm {
         }
     }
 
-    fn dispatch(&mut self, id: i64, msg: Box<dyn Message>, dynamic_authorized: bool) -> Result<bool, Error> {
-        let code = match msg.message_type() {
-            Value::Int(v) => v,
-            _ => return Err(Error::new("invalid message type")),
-        };
+    fn check_attachment(&self, id: i64, attachment: &Arc<()>) -> Result<(), Error> {
+        if self
+            .clients
+            .get(&id)
+            .is_some_and(|c| Arc::ptr_eq(&c.attachment, attachment))
+        {
+            Ok(())
+        } else {
+            Err(Error::new("session detached"))
+        }
+    }
 
+    fn authorize(&self, id: i64, code: i64, msg: &dyn Message, dynamic_authorized: bool) -> Result<bool, Error> {
         if matches!(code, 16 | 32 | 48 | 64) {
-            let (uri, request_id) = authorized_target(msg.as_ref()).ok_or_else(|| Error::new("missing URI"))?;
+            let (uri, request_id) = authorized_target(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
             let allowed = self
                 .config
@@ -611,15 +606,27 @@ impl Realm {
                     )?;
                 }
 
-                return Ok(true);
+                return Ok(false);
             }
         }
 
+        Ok(true)
+    }
+
+    fn dispatch(&mut self, id: i64, msg: Box<dyn Message>, dynamic_authorized: bool) -> Result<Dispatch, Error> {
+        let code = match msg.message_type() {
+            Value::Int(v) => v,
+            _ => return Err(Error::new("invalid message type")),
+        };
+
+        if !self.authorize(id, code, msg.as_ref(), dynamic_authorized)? {
+            return Ok(Dispatch::Continue);
+        }
         if self.config.meta_api && code == 48 {
             let call = msg.as_any().downcast_ref::<Call>().unwrap();
 
             if self.meta_call(id, call)? {
-                return Ok(true);
+                return Ok(Dispatch::Continue);
             }
         }
 
@@ -632,7 +639,7 @@ impl Realm {
                         reason: "wamp.close.goodbye_and_out".into(),
                     },
                 )?;
-                Ok(false)
+                Ok(Dispatch::Close)
             }
             16 => {
                 let publish = msg
@@ -653,12 +660,12 @@ impl Realm {
                     self.deliver_shared(ack.recipient, ack.message.into())?;
                 }
 
-                Ok(true)
+                Ok(Dispatch::Continue)
             }
             32 | 34 => {
                 let routed = self.broker.receive_message(id, msg.as_ref())?;
                 self.deliver_shared(routed.recipient, routed.message.into())?;
-                Ok(true)
+                Ok(Dispatch::Continue)
             }
             49 => {
                 let out = self.dealer.receive_cancel(
@@ -668,52 +675,127 @@ impl Realm {
                         .ok_or_else(|| Error::new("invalid CANCEL"))?,
                 )?;
                 self.routed(out);
-                Ok(true)
+                Ok(Dispatch::Continue)
             }
-            8 | 48 | 64 | 66 | 70 => {
-                #[cfg(feature = "rpc-streams")]
-                {
-                    if let Some(reply) = msg.as_any().downcast_ref::<wampproto::messages::yield_::Yield>() {
-                        if reply.options.get("progress") != Some(&Value::Bool(true)) {
-                            self.rpc_streams.finish_invocation(id, reply.request_id);
-                        }
-                    } else if let Some(error) = msg.as_any().downcast_ref::<ProtocolError>()
-                        && error.message_type == Value::Int(68)
-                    {
-                        self.rpc_streams.finish_invocation(id, error.request_id);
-                    }
-                }
-
-                if let Some(out) = self.dealer.receive_message(id, msg)? {
-                    #[cfg(feature = "rpc-streams")]
-                    self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
-                    let invocation = out
-                        .message
-                        .as_any()
-                        .downcast_ref::<wampproto::messages::invocation::Invocation>()
-                        .map(|invocation| invocation.request_id);
-                    self.call_ended(out.recipient, out.message.as_ref());
-                    match self.queue(out.recipient, out.message.into(), false) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            if let Some(request_id) = invocation {
-                                self.refuse_invocation(out.recipient, request_id);
-                            }
-                        }
-                        Err(err) => {
-                            self.detach(out.recipient);
-                            if out.recipient == id {
-                                return Err(err);
-                            }
-                        }
-                    }
-                }
-
-                Ok(true)
-            }
+            64 | 66 => Ok(Dispatch::Deliver(self.dealer.registration(id, msg)?)),
+            48 => self.rpc(id, msg),
             _ => Err(Error::new("unexpected router message")),
         }
     }
+
+    fn rpc(&self, id: i64, msg: Box<dyn Message>) -> Result<Dispatch, Error> {
+        #[cfg(feature = "rpc-streams")]
+        {
+            if let Some(reply) = msg.as_any().downcast_ref::<wampproto::messages::yield_::Yield>() {
+                if reply.options.get("progress") != Some(&Value::Bool(true)) {
+                    self.rpc_streams.finish_invocation(id, reply.request_id);
+                }
+            } else if let Some(error) = msg.as_any().downcast_ref::<ProtocolError>()
+                && error.message_type == Value::Int(68)
+            {
+                self.rpc_streams.finish_invocation(id, error.request_id);
+            }
+        }
+
+        if let Some(out) = self.dealer.receive_message(id, msg)? {
+            #[cfg(feature = "rpc-streams")]
+            self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
+            self.call_ended(out.recipient, out.message.as_ref());
+            return Ok(Dispatch::Deliver(out));
+        }
+
+        Ok(Dispatch::Continue)
+    }
+}
+
+enum Dispatch {
+    Continue,
+    Close,
+    Deliver(RoutedMessage),
+}
+
+// An ordinary RPC only needs shared access to the session registry. Calls
+// that arm timers or can change realm membership use the exclusive path.
+fn dispatch_message(
+    realm: &Arc<RwLock<Realm>>,
+    id: i64,
+    attachment: &Arc<()>,
+    code: i64,
+    msg: Box<dyn Message>,
+    dynamic_authorized: bool,
+) -> Result<bool, Error> {
+    let call = msg.as_any().downcast_ref::<Call>();
+    let timeout = call.and_then(call_timeout);
+    let shared =
+        matches!(code, 8 | 70) || call.is_some_and(|c| timeout.is_none() && !c.procedure.starts_with("wamp.session."));
+    if shared {
+        let guard = realm.read().unwrap();
+        guard.check_attachment(id, attachment)?;
+        if guard.authorize(id, code, msg.as_ref(), dynamic_authorized)?
+            && let Dispatch::Deliver(out) = guard.rpc(id, msg)?
+        {
+            deliver_rpc(realm, guard, id, out)?;
+        }
+        return Ok(true);
+    }
+    let mut guard = realm.write().unwrap();
+    guard.check_attachment(id, attachment)?;
+    let dispatch = guard.dispatch(id, msg, dynamic_authorized)?;
+    if let Some((request_id, timeout)) = timeout {
+        guard.arm_timeout(realm, id, request_id, timeout);
+    }
+    match dispatch {
+        Dispatch::Close => return Ok(false),
+        Dispatch::Deliver(out) => deliver_rpc(realm, guard, id, out)?,
+        Dispatch::Continue => {}
+    }
+    Ok(true)
+}
+
+// Take the queue lock in dispatch order so a later INTERRUPT cannot overtake
+// its INVOCATION. Never reacquire the realm while holding a queue lock.
+fn deliver_rpc(
+    realm: &RwLock<Realm>,
+    guard: impl std::ops::Deref<Target = Realm>,
+    sender: i64,
+    out: RoutedMessage,
+) -> Result<(), Error> {
+    let Some(client) = guard.clients.get(&out.recipient) else {
+        return Ok(());
+    };
+    let outgoing = client.outgoing.clone();
+    let queue = outgoing.lock().unwrap();
+    if queue.state.closing.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    // Refuse a full callee before another dispatch can change the pending call.
+    if queue.state.full()
+        && let Some(invocation) = out
+            .message
+            .as_any()
+            .downcast_ref::<wampproto::messages::invocation::Invocation>()
+    {
+        drop(queue);
+        guard.refuse_invocation(out.recipient, invocation.request_id);
+        return Ok(());
+    }
+    drop(guard);
+    let sent = queue.enqueue(Outgoing::Message(out.message.into()));
+    drop(queue);
+    if let Err(err) = sent {
+        let mut guard = realm.write().unwrap();
+        if guard
+            .clients
+            .get(&out.recipient)
+            .is_some_and(|c| Arc::ptr_eq(&c.outgoing, &outgoing))
+        {
+            guard.detach(out.recipient);
+        }
+        if out.recipient == sender {
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 /// The authentication method of the router's own sessions (`Router::connect_own`).
@@ -725,7 +807,7 @@ pub struct Router {
     slow_consumer_limits: SlowConsumerLimits,
     slow_consumers: Arc<AtomicU64>,
     authentication_override: Option<AuthenticationFactory>,
-    realms: Arc<Mutex<HashMap<String, Arc<Mutex<Realm>>>>>,
+    realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
 }
 
@@ -787,7 +869,7 @@ impl Router {
             .get(&identity.realm)
             .cloned()
             .ok_or_else(|| Error::new("stream realm no longer exists"))?;
-        let registry = realm.lock().unwrap().rpc_streams.clone();
+        let registry = realm.read().unwrap().rpc_streams.clone();
         registry.relay(identity.id, stream).await
     }
 
@@ -800,7 +882,7 @@ impl Router {
             .get(&details.realm())
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        let opener = realm.lock().unwrap().rpc_streams.memory_opener(details.id())?;
+        let opener = realm.read().unwrap().rpc_streams.memory_opener(details.id())?;
         Ok(super::peer::with_streams(peer, opener))
     }
 
@@ -815,7 +897,7 @@ impl Router {
             .get(&identity.realm)
             .cloned()
             .ok_or_else(|| Error::new("stream realm no longer exists"))?;
-        let realm = realm.lock().unwrap();
+        let realm = realm.read().unwrap();
         let client = realm
             .clients
             .get(&identity.id)
@@ -846,7 +928,7 @@ impl Router {
     pub fn set_async_authenticator(&self, name: &str, authenticator: Arc<dyn AsyncAuthenticator>) -> Result<(), Error> {
         let realms = self.realms.lock().unwrap();
         let realm = realms.get(name).ok_or_else(|| Error::new("no such realm"))?;
-        realm.lock().unwrap().async_authenticator = Some(authenticator);
+        realm.write().unwrap().async_authenticator = Some(authenticator);
         Ok(())
     }
 
@@ -859,7 +941,7 @@ impl Router {
     pub fn set_leave_hook(&self, name: &str, hook: LeaveHook) -> Result<(), Error> {
         let realms = self.realms.lock().unwrap();
         let realm = realms.get(name).ok_or_else(|| Error::new("no such realm"))?;
-        realm.lock().unwrap().leave_hook = Some(hook);
+        realm.write().unwrap().leave_hook = Some(hook);
         Ok(())
     }
 
@@ -887,7 +969,7 @@ impl Router {
         let managed_name = managed.then(|| name.clone());
         let mut realm = Realm::new(config, managed_name);
         realm.async_authenticator = authenticator;
-        realms.insert(name, Arc::new(Mutex::new(realm)));
+        realms.insert(name, Arc::new(RwLock::new(realm)));
         Ok(())
     }
 
@@ -917,7 +999,7 @@ impl Router {
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
         let result = realm
-            .lock()
+            .read()
             .unwrap()
             .clients
             .values()
@@ -999,7 +1081,7 @@ impl Router {
         let (factory, policy, meta_api): (AuthenticationFactory, Option<Arc<dyn AsyncAuthenticator>>, bool) =
             match (&realm, &resolver) {
                 (Some(realm), _) => {
-                    let realm = realm.lock().unwrap();
+                    let realm = realm.read().unwrap();
                     let factory = self
                         .authentication_override
                         .clone()
@@ -1034,7 +1116,7 @@ impl Router {
                             .unwrap_or_else(|_| Err(AuthenticationError::new("authentication timed out")))
                             .and_then(|response| match &realm {
                                 Some(realm)
-                                    if !realm.lock().unwrap().config.roles.contains_key(&response.auth_role) =>
+                                    if !realm.read().unwrap().config.roles.contains_key(&response.auth_role) =>
                                 {
                                     Err(AuthenticationError::new("unknown authentication role"))
                                 }
@@ -1085,7 +1167,7 @@ impl Router {
         &self,
         resolver: Option<Arc<dyn RealmResolver>>,
         details: &SessionDetails,
-    ) -> Result<Arc<Mutex<Realm>>, String> {
+    ) -> Result<Arc<RwLock<Realm>>, String> {
         let failed = "wamp.error.authentication_failed".to_owned();
         let resolver = resolver.ok_or_else(|| failed.clone())?;
         tokio::time::timeout(Duration::from_secs(10), resolver.resolve(details))
@@ -1094,13 +1176,13 @@ impl Router {
             .map_err(|error| error.reason.unwrap_or_else(|| failed.clone()))?;
         let realm = self.realms.lock().unwrap().get(&details.realm).cloned();
         realm
-            .filter(|realm| realm.lock().unwrap().config.roles.contains_key(&details.auth_role))
+            .filter(|realm| realm.read().unwrap().config.roles.contains_key(&details.auth_role))
             .ok_or_else(|| "wamp.error.no_such_realm".to_owned())
     }
 
     async fn run_established(
         &self,
-        realm: Arc<Mutex<Realm>>,
+        realm: Arc<RwLock<Realm>>,
         peer: Arc<dyn Peer>,
         serializer: Box<dyn Serializer>,
         details: SessionDetails,
@@ -1145,7 +1227,7 @@ impl Router {
                 .get(&details.realm)
                 .is_some_and(|current| Arc::ptr_eq(current, &realm))
             {
-                let mut realm = realm.lock().unwrap();
+                let mut realm = realm.write().unwrap();
                 if network_peer
                     && self.authentication_override.is_none()
                     && realm.async_authenticator.is_some()
@@ -1173,8 +1255,8 @@ impl Router {
                         attachment: attachment.clone(),
                         details,
                         codec: serializer.codec(),
-                        outgoing,
-                        timeouts: HashMap::new(),
+                        outgoing: Arc::new(Mutex::new(outgoing)),
+                        timeouts: Mutex::default(),
                     },
                 );
 
@@ -1321,7 +1403,7 @@ impl Router {
             Ok::<(), Error>(())
         }));
         let (version, mut snapshot) = {
-            let realm = realm.lock().unwrap();
+            let realm = realm.read().unwrap();
             (realm.version.clone(), realm.snapshot(serializer.codec()))
         };
         let mut handled: u32 = 0;
@@ -1347,7 +1429,7 @@ impl Router {
                 Err(err) => break Err(err),
             };
             if version.load(Ordering::Acquire) != snapshot.version {
-                snapshot = realm.lock().unwrap().snapshot(serializer.codec());
+                snapshot = realm.read().unwrap().snapshot(serializer.codec());
             }
             let code = match msg.message_type() {
                 Value::Int(code) => code,
@@ -1370,26 +1452,7 @@ impl Router {
                 break Err(err.into());
             }
             let dynamic_authorized = policy.is_some_and(|policy| policy(&session, msg.as_ref()));
-            let call_timeout = msg.as_any().downcast_ref::<Call>().and_then(call_timeout);
-            let realm_arc = &realm;
-            let result = {
-                let mut realm = realm.lock().unwrap();
-
-                if !realm
-                    .clients
-                    .get(&id)
-                    .is_some_and(|client| Arc::ptr_eq(&client.attachment, &attachment_guard.attachment))
-                {
-                    break Err(Error::new("session detached"));
-                }
-
-                let result = realm.dispatch(id, msg, dynamic_authorized);
-                if let (Ok(true), Some((request_id, timeout))) = (&result, call_timeout) {
-                    realm.arm_timeout(realm_arc, id, request_id, timeout);
-                }
-                result
-            };
-
+            let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
             match result {
                 Ok(true) => {}
                 Ok(false) => break Ok(()),
@@ -1435,7 +1498,7 @@ impl Router {
         let mut realms = self.realms.lock().unwrap();
 
         for realm in realms.values() {
-            let mut realm = realm.lock().unwrap();
+            let mut realm = realm.write().unwrap();
             let goodbye = Goodbye {
                 details: HashMap::new(),
                 reason: "wamp.close.system_shutdown".into(),
@@ -1691,7 +1754,7 @@ impl Router {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        Ok(realm.lock().unwrap().config.roles.contains_key(role))
+        Ok(realm.read().unwrap().config.roles.contains_key(role))
     }
 
     pub fn enable_meta_api(&self, name: &str) -> Result<(), Error> {
@@ -1702,7 +1765,7 @@ impl Router {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        realm.lock().unwrap().config.meta_api = true;
+        realm.write().unwrap().config.meta_api = true;
         Ok(())
     }
 
@@ -1714,7 +1777,7 @@ impl Router {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        let mut realm = realm.lock().unwrap();
+        let mut realm = realm.write().unwrap();
         realm.config.authorizer = Some(authorizer);
         realm.changed();
         Ok(())
@@ -1728,7 +1791,7 @@ impl Router {
             .get(realm)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        let mut realm = realm.lock().unwrap();
+        let mut realm = realm.write().unwrap();
 
         if realm.config.roles.contains_key(&name) {
             return Err(Error::new("role already exists"));
@@ -1747,7 +1810,7 @@ impl Router {
             .get(realm)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        let mut realm = realm.lock().unwrap();
+        let mut realm = realm.write().unwrap();
         realm
             .config
             .roles
@@ -1768,7 +1831,7 @@ impl Router {
     fn remove_realm_inner(&self, name: &str, managed_only: bool) -> Result<(), Error> {
         let mut realms = self.realms.lock().unwrap();
         let handle = realms.get(name).cloned().ok_or_else(|| Error::new("no such realm"))?;
-        let mut realm = handle.lock().unwrap();
+        let mut realm = handle.write().unwrap();
         let managed = realm.managed_name.as_deref() == Some(name);
         if managed_only && !managed {
             return Err(Error::new("no such managed realm"));
@@ -1797,14 +1860,14 @@ impl Router {
 
 struct Attachment {
     attachment: Arc<()>,
-    realm: Arc<Mutex<Realm>>,
+    realm: Arc<RwLock<Realm>>,
     id: i64,
     peer: Arc<dyn Peer>,
 }
 
 impl Attachment {
     fn detach(&self) {
-        let mut realm = self.realm.lock().unwrap();
+        let mut realm = self.realm.write().unwrap();
 
         if realm
             .clients
@@ -1983,7 +2046,7 @@ impl Router {
             .get(realm_name)
             .cloned()
             .ok_or_else(|| Error::new("no such realm"))?;
-        let mut realm = realm.lock().unwrap();
+        let mut realm = realm.write().unwrap();
 
         if !realm.clients.contains_key(&id) {
             return Err(Error::new("no such session"));
