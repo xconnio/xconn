@@ -5,7 +5,6 @@ use crate::websocket::WebSocketPeer;
 use futures_util::{StreamExt, TryFutureExt};
 use tokio_tungstenite::connect_async_tls_with_config;
 use tungstenite::ClientRequestBuilder;
-use tungstenite::protocol::WebSocketConfig;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
 use wampproto::joiner;
@@ -38,9 +37,10 @@ impl WebSocketJoiner {
                 .map_err(|error| Error::new(error.to_string()))?;
             let request = ClientRequestBuilder::new("ws://localhost/ws".parse().unwrap())
                 .with_sub_protocol(self.serializer.codec().subprotocol());
-            let (websocket, response) = tokio_tungstenite::client_async(request, stream)
-                .await
-                .map_err(|error| Error::new(error.to_string()))?;
+            let (websocket, response) =
+                tokio_tungstenite::client_async_with_config(request, stream, Some(crate::websocket::config()))
+                    .await
+                    .map_err(|error| Error::new(error.to_string()))?;
             if response
                 .headers()
                 .get("Sec-WebSocket-Protocol")
@@ -92,7 +92,7 @@ impl WebSocketJoiner {
     ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
         let uri = uri.parse().map_err(|e| Error::new(format!("invalid URI: {e}")))?;
         let request = ClientRequestBuilder::new(uri).with_sub_protocol(self.serializer.codec().subprotocol());
-        let config = Some(WebSocketConfig::default());
+        let config = Some(crate::websocket::config());
 
         // disable_nagle: WAMP messages are small; Nagle would hold back every pipelined request.
         let (ws, response) = connect_async_tls_with_config(request, config, true, connector)

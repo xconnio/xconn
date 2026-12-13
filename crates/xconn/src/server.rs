@@ -169,9 +169,10 @@ where
                         .unwrap())
                 }
             };
-            let ws = tokio_tungstenite::accept_hdr_async(stream, callback)
-                .await
-                .map_err(|e| Error::new(e.to_string()))?;
+            let ws =
+                tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(crate::websocket::config()))
+                    .await
+                    .map_err(|e| Error::new(e.to_string()))?;
             let id = selected
                 .lock()
                 .unwrap()
