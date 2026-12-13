@@ -2,8 +2,7 @@
 use super::types::{RegisterRequest, SubscribeRequest};
 use crate::session::Session as AsyncSession;
 use crate::{
-    CallRequest, Error, PublishRequest, PublishResponse, RegisterResponse, RpcResult, SessionDetails,
-    SubscribeResponse, WampError,
+    Error, OutgoingRequest, PublishResponse, RegisterResponse, RpcResult, SessionDetails, SubscribeResponse, WampError,
 };
 use std::sync::OnceLock;
 
@@ -49,7 +48,7 @@ impl Session {
     pub fn call(&self, procedure: &str) -> super::requests::CallBuilder<'_> {
         super::requests::CallBuilder {
             session: self,
-            request: crate::CallRequest::new(procedure),
+            request: OutgoingRequest::new(procedure),
         }
     }
 
@@ -57,7 +56,7 @@ impl Session {
     pub fn publish(&self, topic: &str) -> super::requests::PublishBuilder<'_> {
         super::requests::PublishBuilder {
             session: self,
-            request: crate::PublishRequest::new(topic),
+            request: OutgoingRequest::new(topic),
         }
     }
 
@@ -124,11 +123,11 @@ impl Session {
         })
     }
 
-    pub(crate) fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
+    pub(crate) fn execute_call(&self, request: OutgoingRequest) -> Result<RpcResult, Error> {
         block_on(self.inner.execute_call(request))
     }
 
-    pub(crate) fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
+    pub(crate) fn execute_publish(&self, request: OutgoingRequest) -> Result<Option<PublishResponse>, Error> {
         block_on(self.inner.execute_publish(request))
     }
 

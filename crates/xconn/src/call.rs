@@ -1,6 +1,6 @@
 //! Owned, bounded RPC streams. Sending inputs never requires the result receiver lock.
 use super::session::{CallStream, Session};
-use crate::{CallRequest, Error, Result as RpcResult, StreamOptions, Value};
+use crate::{Error, OutgoingRequest, Result as RpcResult, StreamOptions, Value};
 use std::{
     collections::HashMap,
     sync::{
@@ -51,7 +51,7 @@ pub struct Call {
 impl Call {
     pub(crate) async fn open(
         session: &Session,
-        request: CallRequest,
+        request: OutgoingRequest,
         options: StreamOptions,
     ) -> std::result::Result<Self, Error> {
         if options.buffer_size == 0 || options.buffer_size > 65_536 {

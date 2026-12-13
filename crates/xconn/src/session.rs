@@ -4,8 +4,8 @@ use super::{
     types::{EventFn, RegisterFn, RegisterRequest, SubscribeRequest},
 };
 use crate::{
-    CallRequest, Error, Event, Invocation, PublishRequest, PublishResponse, RegisterResponse, RpcResult,
-    SessionDetails, SubscribeResponse, WampError,
+    Error, Event, Invocation, OutgoingRequest, PublishResponse, RegisterResponse, RpcResult, SessionDetails,
+    SubscribeResponse, WampError,
 };
 use futures_util::FutureExt;
 use std::{
@@ -408,7 +408,7 @@ impl Session {
     pub fn call(&self, procedure: &str) -> super::requests::CallBuilder<'_> {
         super::requests::CallBuilder {
             session: self,
-            request: crate::CallRequest::new(procedure),
+            request: OutgoingRequest::new(procedure),
         }
     }
 
@@ -416,7 +416,7 @@ impl Session {
     pub fn publish(&self, topic: &str) -> super::requests::PublishBuilder<'_> {
         super::requests::PublishBuilder {
             session: self,
-            request: crate::PublishRequest::new(topic),
+            request: OutgoingRequest::new(topic),
         }
     }
 
@@ -869,7 +869,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn start_call(&self, request: CallRequest) -> Result<CallStream, Error> {
+    pub(super) async fn start_call(&self, request: OutgoingRequest) -> Result<CallStream, Error> {
         if !self.connected() {
             return Err(Error::new("session not established"));
         }
@@ -904,8 +904,8 @@ impl Session {
         Ok(stream)
     }
 
-    pub(crate) async fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
-        if request.request_options().get("progress") == Some(&Value::Bool(true)) {
+    pub(crate) async fn execute_call(&self, request: OutgoingRequest) -> Result<RpcResult, Error> {
+        if request.options.get("progress") == Some(&Value::Bool(true)) {
             return Err(Error::new("progressive input requires stream()"));
         }
 
@@ -920,7 +920,7 @@ impl Session {
         }
     }
 
-    pub(crate) async fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
+    pub(crate) async fn execute_publish(&self, request: OutgoingRequest) -> Result<Option<PublishResponse>, Error> {
         let id = self.idgen.next_id();
         let msg: Publish = request.into_publish(id);
 
@@ -1335,7 +1335,7 @@ mod tests {
             peer,
             Box::new(Codec::Json),
         );
-        let mut call = session.start_call(CallRequest::new("burst")).await.unwrap();
+        let mut call = session.start_call(OutgoingRequest::new("burst")).await.unwrap();
         let capacity = call.receiver.max_capacity();
 
         for _ in 0..=capacity {
