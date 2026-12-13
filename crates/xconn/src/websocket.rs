@@ -15,6 +15,11 @@ use tokio::{
 use tokio_tungstenite::WebSocketStream;
 use tungstenite::Message;
 
+// Tungstenite zero-fills the read buffer on each read, including for small RPCs.
+pub(crate) fn config() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default().read_buffer_size(8 * 1024)
+}
+
 pub struct WebSocketPeer<S> {
     reader: Mutex<SplitStream<WebSocketStream<S>>>,
     writer: Mutex<SplitSink<WebSocketStream<S>, Message>>,
