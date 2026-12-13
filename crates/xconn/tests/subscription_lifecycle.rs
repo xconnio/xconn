@@ -150,3 +150,32 @@ async fn an_abandoned_subscribe_is_unsubscribed_after_its_acknowledgement() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn abandoned_registration_is_removed_after_acknowledgement() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let fixture = Fixture::new();
+        let mut registering = Box::pin(
+            fixture
+                .session
+                .register("test", |_| async { xconn::Result::default() })
+                .send(),
+        );
+        assert!(futures_util::poll!(&mut registering).is_pending());
+        let (code, id) = fixture.request().await;
+        assert_eq!(code, 64);
+        drop(registering);
+        fixture.reply(format!("[65,{id},123]")).await;
+        let request = fixture.broker.read().await.unwrap();
+        let wire = Codec::Json.deserialize(request).unwrap().marshal().unwrap();
+        assert_eq!(wire[0], Value::Int(66));
+        assert_eq!(wire[2], Value::Int(123));
+        let Value::Int(id) = wire[1] else {
+            panic!("invalid request ID")
+        };
+        fixture.reply(format!("[67,{id}]")).await;
+        fixture.session.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
