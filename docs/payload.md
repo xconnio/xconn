@@ -81,3 +81,10 @@ Each language checks positional/keyword parsing, typed defaults, missing indices
 and keys, binary/container distinctions, 64-bit bounds and non-finite numbers.
 The JS suite runs in Node and Chromium. Rust aliases Invocation and Event to the
 same incoming payload type; one Payload trait also covers Result.
+
+## Binary values and JSON
+
+JSON can't carry binary values. The router fails a call whose arguments or
+result have them, when the receiving side uses JSON, with
+`wamp.error.invalid_argument` to the caller. Both sessions stay connected. A
+JSON subscriber doesn't receive events with binary values.

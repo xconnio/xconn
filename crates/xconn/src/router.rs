@@ -154,6 +154,7 @@ enum Outgoing {
 
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
+const INVALID_ARGUMENT: &str = "wamp.error.invalid_argument";
 /// Maximum number of messages queued for a client. Bounds messages built by the router, which
 /// have no encoded size to count.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
@@ -423,22 +424,69 @@ impl Realm {
         Ok(true)
     }
 
-    /// Answers invocation `request_id` with `wamp.error.unavailable` on behalf of `callee`,
-    /// whose queue is full.
-    fn refuse_invocation(&mut self, callee: i64, request_id: i64) {
+    /// Answers invocation `request_id` with error `uri` on behalf of `callee`, which can't take
+    /// it.
+    fn refuse_invocation(&mut self, callee: i64, request_id: i64, uri: &str) {
         #[cfg(feature = "rpc-streams")]
         self.rpc_streams.finish_invocation(callee, request_id);
         let error = ProtocolError {
             message_type: Value::Int(68),
             request_id,
             options: HashMap::new(),
-            uri: CALLEE_UNAVAILABLE.into(),
+            uri: uri.into(),
             payload: Payload::default(),
         };
         if let Ok(Some(reply)) = self.dealer.receive_message(callee, Box::new(error)) {
             self.call_ended(reply.recipient, reply.message.as_ref());
             let _ = self.deliver_own(reply.recipient, reply.message.into());
         }
+    }
+
+    /// Returns true if `recipient` uses JSON and `message` carries binary values.
+    fn json_cannot_carry(&self, recipient: i64, message: &dyn Message) -> bool {
+        self.clients
+            .get(&recipient)
+            .is_some_and(|client| client.codec == Codec::Json)
+            && message
+                .wire()
+                .iter()
+                .any(|field| field.contains_binary().unwrap_or(true))
+    }
+
+    /// Answers `caller` with `wamp.error.invalid_argument` in place of `reply`, a RESULT or ERROR
+    /// it can't receive. A progressive call is ended, and its callee interrupted.
+    fn undeliverable_reply(&mut self, caller: i64, reply: &dyn Message) {
+        let any = reply.as_any();
+        let (request_id, progress) = if let Some(result) = any.downcast_ref::<wampproto::messages::result::Result_>() {
+            (
+                result.request_id,
+                result.details.get("progress") == Some(&Value::Bool(true)),
+            )
+        } else if let Some(error) = any.downcast_ref::<ProtocolError>()
+            && error.message_type == Value::Int(48)
+        {
+            (error.request_id, false)
+        } else {
+            return;
+        };
+        if progress {
+            if let Ok(messages) = self.dealer.end_call(caller, request_id, INVALID_ARGUMENT) {
+                self.routed(messages);
+            }
+            return;
+        }
+        self.call_ended(caller, reply);
+        let error = ProtocolError {
+            message_type: Value::Int(48),
+            request_id,
+            options: HashMap::from([(
+                "message".into(),
+                Value::Str("the result has binary values, which JSON can't carry".into()),
+            )]),
+            uri: INVALID_ARGUMENT.into(),
+            payload: Payload::default(),
+        };
+        let _ = self.deliver_own(caller, Arc::new(error));
     }
 
     /// Disarms the timeout of the call that `message` ends, if `message` is the final RESULT or
@@ -690,12 +738,21 @@ impl Realm {
                         .as_any()
                         .downcast_ref::<wampproto::messages::invocation::Invocation>()
                         .map(|invocation| invocation.request_id);
+                    // Binary values a JSON recipient can't receive fail the one call, not the
+                    // recipient's session.
+                    if self.json_cannot_carry(out.recipient, out.message.as_ref()) {
+                        match invocation {
+                            Some(request_id) => self.refuse_invocation(out.recipient, request_id, INVALID_ARGUMENT),
+                            None => self.undeliverable_reply(out.recipient, out.message.as_ref()),
+                        }
+                        return Ok(true);
+                    }
                     self.call_ended(out.recipient, out.message.as_ref());
                     match self.queue(out.recipient, out.message.into(), false) {
                         Ok(true) => {}
                         Ok(false) => {
                             if let Some(request_id) = invocation {
-                                self.refuse_invocation(out.recipient, request_id);
+                                self.refuse_invocation(out.recipient, request_id, CALLEE_UNAVAILABLE);
                             }
                         }
                         Err(err) => {

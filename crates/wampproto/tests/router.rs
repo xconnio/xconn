@@ -208,6 +208,30 @@ fn timeout_ends_a_call_canceled_with_kill() {
 }
 
 #[test]
+fn end_call_interrupts_the_callee_and_fails_the_call() {
+    for kill_first in [false, true] {
+        let mut d = dealer();
+        let invocation = route(&mut d, 1, json!([48, 7, {"receive_progress": true}, "add"]));
+        let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
+        if kill_first {
+            let cancel = msg(json!([49, 7, {"mode": "kill"}]));
+            d.receive_cancel(1, cancel.as_any().downcast_ref::<Cancel>().unwrap())
+                .unwrap();
+        }
+
+        let out = d.end_call(1, 7, "wamp.error.invalid_argument").unwrap();
+        // A pending kill cancel has already interrupted the callee.
+        assert_eq!(out.len(), if kill_first { 1 } else { 2 });
+        let error = out.last().unwrap();
+        assert_eq!(error.recipient, 1);
+        assert_eq!(wire(error.message.as_ref())[4], "wamp.error.invalid_argument");
+        assert!(!d.has_call(1, 7));
+        assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
+        assert!(d.end_call(1, 7, "wamp.error.invalid_argument").unwrap().is_empty());
+    }
+}
+
+#[test]
 fn dealer_passes_forward_for_only_from_internal_callers() {
     let mut d = dealer();
     let internal = session(4).with_authentication("internal".into(), HashMap::new(), HashMap::new(), String::new());

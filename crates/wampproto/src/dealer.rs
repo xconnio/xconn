@@ -530,6 +530,26 @@ impl Dealer {
 }
 
 impl Dealer {
+    /// Ends call `request_id` of `session` with error `uri`: interrupts the callee, unless a
+    /// cancel has already, and returns the error to the caller. The callee's late reply is
+    /// discarded. Returns no messages if the call has already ended.
+    pub fn end_call(&mut self, session: i64, request_id: i64, uri: &str) -> Result<Vec<RoutedMessage>, Error> {
+        let Some(id) = self.calls.remove(&(session, request_id)) else {
+            return Ok(vec![]);
+        };
+        let mut out = Vec::new();
+        if let Some(pending) = self.pending.get_mut(&id) {
+            let interrupt = pending.cancel_mode.is_none();
+            pending.cancel_mode = Some(CancelMode::KillNoWait);
+            if interrupt {
+                let callee = pending.callee_id;
+                out.push(self.interrupt(id, callee, "killnowait")?);
+            }
+        }
+        out.push(routing::error(session, 48, request_id, uri)?);
+        Ok(out)
+    }
+
     /// Returns true if call `request_id` of `session` is still pending.
     pub fn has_call(&self, session: i64, request_id: i64) -> bool {
         self.calls.contains_key(&(session, request_id))
