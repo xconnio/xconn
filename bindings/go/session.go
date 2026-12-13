@@ -8,11 +8,22 @@ import (
 	"sync/atomic"
 )
 
+// InvocationHandler runs concurrently with other calls' handlers. A call's
+// progressive invocations run one at a time, in the order they arrive, so a
+// handler must not wait for a later invocation of its own call.
 type InvocationHandler func(context.Context, *Invocation) *Result
 type nativeInvocationHandler func(context.Context, *Result) (*Result, error)
 
+// EventHandler receives one subscription's events one at a time, in the order
+// they arrive, so a handler that blocks holds back its subscription's later
+// events. Handlers of different subscriptions run concurrently.
 type EventHandler func(*Event)
 type nativeEventHandler func(*Result)
+
+type pendingInvocation struct {
+	request int64
+	cancel  context.CancelFunc
+}
 
 type handler struct {
 	invocation nativeInvocationHandler
@@ -32,7 +43,8 @@ type Session struct {
 	details          *SessionDetails
 	mu               sync.Mutex
 	callbacks        map[uint64]handler
-	invocations      map[uint64]context.CancelFunc
+	invocations      map[uint64]pendingInvocation
+	handlers         ordered
 	tokens           atomic.Uint64
 	closeOnce        sync.Once
 	done             chan struct{}
@@ -53,7 +65,7 @@ func newSession(ctx context.Context, fields map[string]any, callbacks ...*foreig
 			nativeFields(fields["authextra"]),
 		),
 		callbacks:   map[uint64]handler{},
-		invocations: map[uint64]context.CancelFunc{},
+		invocations: map[uint64]pendingInvocation{},
 		done:        make(chan struct{}),
 	}
 
@@ -89,8 +101,8 @@ func (s *Session) events(ctx context.Context) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
-		for _, cancel := range s.invocations {
-			cancel()
+		for _, pending := range s.invocations {
+			pending.cancel()
 		}
 	}()
 
@@ -102,13 +114,17 @@ func (s *Session) events(ctx context.Context) {
 
 		event := nativeFields(value)
 		if event["kind"] == "interrupt" {
+			// An interrupt ends the whole call, including progressive invocations
+			// still queued, whose own interrupts may arrive after they start.
 			s.mu.Lock()
-			cancel := s.invocations[nativeUint64(event["id"])]
-			s.mu.Unlock()
-
-			if cancel != nil {
-				cancel()
+			if interrupted, ok := s.invocations[nativeUint64(event["id"])]; ok {
+				for _, pending := range s.invocations {
+					if pending.request == interrupted.request {
+						pending.cancel()
+					}
+				}
 			}
+			s.mu.Unlock()
 
 			continue
 		}
@@ -130,16 +146,20 @@ func (s *Session) events(ctx context.Context) {
 		}
 
 		if event["kind"] == "event" {
-			go h.event(decodeResult(value))
+			s.handlers.run(orderKey{event: true, id: nativeInt64(event["token"])}, func() {
+				h.event(decodeResult(value))
+			})
 			continue
 		}
 
 		id := nativeUint64(event["id"])
+		request := nativeInt64(event["request"])
 		ctx, cancel := context.WithCancel(ctx)
 		s.mu.Lock()
-		s.invocations[id] = cancel
+		s.invocations[id] = pendingInvocation{request: request, cancel: cancel}
 		s.mu.Unlock()
-		go func() {
+		// A call's progressive invocations share its request ID.
+		s.handlers.run(orderKey{id: request}, func() {
 			var outgoing *streamTransfer
 			defer func() {
 				if outgoing == nil {
@@ -156,6 +176,13 @@ func (s *Session) events(ctx context.Context) {
 				delete(s.invocations, id)
 				s.mu.Unlock()
 			}()
+			// An interrupt can arrive while the invocation waits behind earlier chunks.
+			if ctx.Err() != nil {
+				_, _ = s.request(context.WithoutCancel(ctx), "reply",
+					map[string]any{"id": id, "error": map[string]any{"uri": "wamp.error.canceled"}})
+				return
+			}
+
 			invocation := decodeResult(value)
 			invocation.streams = &streamPayload{session: s, ctx: ctx}
 			response, err := h.invocation(ctx, invocation)
@@ -184,7 +211,7 @@ func (s *Session) events(ctx context.Context) {
 			}
 
 			_, _ = s.request(ctx, "reply", fields)
-		}()
+		})
 	}
 }
 

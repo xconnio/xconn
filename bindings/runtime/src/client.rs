@@ -335,6 +335,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                                     ("kind", Value::Str("invocation".into())),
                                     ("token", Value::UInt(token)),
                                     ("id", Value::UInt(inv_id)),
+                                    ("request", Value::Int(context.request_id)),
                                     (
                                         "args",
                                         context.payload_args().clone().map(Value::List).unwrap_or(Value::Null),
