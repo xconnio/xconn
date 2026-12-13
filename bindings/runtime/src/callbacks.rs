@@ -296,6 +296,10 @@ impl xconn::peer::Peer for SharedPeer {
         self.0.stream_opener()
     }
 
+    fn try_read(&self) -> Option<std::result::Result<Vec<u8>, xconn::Error>> {
+        self.0.try_read()
+    }
+
     fn try_write(&self, data: Vec<u8>) -> std::result::Result<bool, xconn::Error> {
         self.0.try_write(data)
     }

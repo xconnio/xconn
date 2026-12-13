@@ -1325,27 +1325,9 @@ impl Router {
             (realm.version.clone(), realm.snapshot(serializer.codec()))
         };
         let mut handled: u32 = 0;
-        let result = loop {
-            // A client whose replies are piling up is not read from until they drain.
-            let paused = queue_state.paused();
-            if paused {
-                queue_state.pauses.fetch_add(1, Ordering::Relaxed);
-            }
-            let data = tokio::select! {
-                data = peer.read(), if !paused => data,
-                _ = queue_state.drained.notified(), if paused => continue,
-                _ = &mut writer.0 => {
-                    break Err(Error::new("writer stopped"));
-                }
-                _ = queue_state.closed.notified() => {
-                    break Err(Error::new("session closed by the router"));
-                }
-            };
-            queue_state.reads.fetch_add(1, Ordering::Relaxed);
-            let msg = match data.and_then(|v| serializer.deserialize(v).map_err(Error::from)) {
-                Ok(msg) => msg,
-                Err(err) => break Err(err),
-            };
+        // Decodes and checks a message outside the realm lock.
+        let mut prepare = |data: Result<Vec<u8>, Error>| -> Result<Prepared, Error> {
+            let msg = data.and_then(|v| serializer.deserialize(v).map_err(Error::from))?;
             if version.load(Ordering::Acquire) != snapshot.version {
                 snapshot = realm.lock().unwrap().snapshot(serializer.codec());
             }
@@ -1363,14 +1345,55 @@ impl Router {
             } else {
                 None
             };
-            let payload_codec = snapshot.payload_codec;
             // Check a received payload before anything routes it, and outside the realm lock, so a
             // malformed one disconnects its sender. The result is kept for delivery.
-            if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
-                break Err(err.into());
+            if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(snapshot.payload_codec)) {
+                return Err(err.into());
             }
             let dynamic_authorized = policy.is_some_and(|policy| policy(&session, msg.as_ref()));
             let call_timeout = msg.as_any().downcast_ref::<Call>().and_then(call_timeout);
+            Ok(Prepared {
+                msg,
+                dynamic_authorized,
+                call_timeout,
+            })
+        };
+        let result = loop {
+            // A client whose replies are piling up is not read from until they drain.
+            let paused = queue_state.paused();
+            if paused {
+                queue_state.pauses.fetch_add(1, Ordering::Relaxed);
+            }
+            let data = tokio::select! {
+                data = peer.read(), if !paused => data,
+                _ = queue_state.drained.notified(), if paused => continue,
+                _ = &mut writer.0 => {
+                    break Err(Error::new("writer stopped"));
+                }
+                _ = queue_state.closed.notified() => {
+                    break Err(Error::new("session closed by the router"));
+                }
+            };
+            // Messages already received are taken with this one and dispatched under one lock,
+            // which other sessions then wait for less often.
+            let mut batch = Vec::new();
+            let mut failed = None;
+            let mut next = Some(data);
+            while let Some(data) = next.take() {
+                queue_state.reads.fetch_add(1, Ordering::Relaxed);
+                match prepare(data) {
+                    Ok(prepared) => batch.push(prepared),
+                    // The messages before a bad one are still dispatched.
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+                if batch.len() < READ_TURN as usize && !queue_state.paused() {
+                    next = peer.try_read();
+                }
+            }
+            let count = batch.len() as u32;
             let realm_arc = &realm;
             let result = {
                 let mut realm = realm.lock().unwrap();
@@ -1383,21 +1406,28 @@ impl Router {
                     break Err(Error::new("session detached"));
                 }
 
-                let result = realm.dispatch(id, msg, dynamic_authorized);
-                if let (Ok(true), Some((request_id, timeout))) = (&result, call_timeout) {
-                    realm.arm_timeout(realm_arc, id, request_id, timeout);
+                let mut result = Ok(true);
+                for prepared in batch {
+                    result = realm.dispatch(id, prepared.msg, prepared.dynamic_authorized);
+                    if let (Ok(true), Some((request_id, timeout))) = (&result, prepared.call_timeout) {
+                        realm.arm_timeout(realm_arc, id, request_id, timeout);
+                    }
+                    if !matches!(result, Ok(true)) {
+                        break;
+                    }
                 }
                 result
             };
 
-            match result {
-                Ok(true) => {}
-                Ok(false) => break Ok(()),
-                Err(err) => break Err(err),
+            match (result, failed) {
+                (Ok(true), None) => {}
+                (Ok(true), Some(err)) => break Err(err),
+                (Ok(false), _) => break Ok(()),
+                (Err(err), _) => break Err(err),
             }
 
-            handled += 1;
-            if handled == READ_TURN {
+            handled += count;
+            if handled >= READ_TURN {
                 handled = 0;
                 tokio::task::yield_now().await;
             }
@@ -1831,6 +1861,13 @@ impl Drop for Attachment {
 
 /// Returns the request ID and the `timeout` option of `call`, if it has a positive timeout in
 /// milliseconds.
+/// A received message, decoded and checked outside the realm lock.
+struct Prepared {
+    msg: Box<dyn Message>,
+    dynamic_authorized: bool,
+    call_timeout: Option<(i64, Duration)>,
+}
+
 fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     let millis = match call.options.get("timeout")? {
         Value::Int(millis) => u64::try_from(*millis).ok()?,

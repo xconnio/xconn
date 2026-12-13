@@ -49,7 +49,9 @@ is disconnected, whatever its role. Calls pending on it end with an error.
 A session handles at most 32 messages in a row before the router lets other
 sessions run. A client that sends as fast as it can therefore takes its share
 of the router's threads, not all of them, and other clients' calls aren't held
-up behind its backlog.
+up behind its backlog. Messages a client has already sent, up to those 32, are
+dispatched together under one realm lock, so busy clients take that lock less
+often.
 
 ## Vanished clients
 

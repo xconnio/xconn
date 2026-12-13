@@ -136,6 +136,10 @@ impl Peer for SessionPeer {
         self.peer.write(data).await
     }
 
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        self.peer.try_read()
+    }
+
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
         self.peer.write_batch(messages).await
     }

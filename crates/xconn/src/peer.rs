@@ -47,6 +47,11 @@ pub trait Peer: Debug + Send + Sync {
         Ok(())
     }
 
+    /// Returns the next message if it is already received, without waiting for one.
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        None
+    }
+
     fn try_write(&self, _data: Vec<u8>) -> Result<bool, Error> {
         Ok(false)
     }
@@ -182,6 +187,10 @@ impl Peer for StreamPeer {
 
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
         self.peer.write_batch(messages).await
+    }
+
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        self.peer.try_read()
     }
 
     fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {

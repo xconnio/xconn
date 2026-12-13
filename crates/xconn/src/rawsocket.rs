@@ -140,6 +140,20 @@ impl Peer for RawSocketPeer {
         self.write_batch(vec![data]).await
     }
 
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        use tokio::io::AsyncBufRead;
+        let mut reader = self.reader.try_lock().ok()?;
+        let buffered = reader.buffer();
+        let header = rs::receive_message_header(buffered.get(..4)?).ok()?;
+        // Anything else, a ping or a message over the limit, is left to `read`.
+        if !matches!(header.kind(), rs::Message::Wamp) || header.length() > self.receive_limit {
+            return None;
+        }
+        let payload = buffered.get(4..4 + header.length())?.to_vec();
+        std::pin::Pin::new(&mut *reader).consume(4 + header.length());
+        Some(Ok(payload))
+    }
+
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
