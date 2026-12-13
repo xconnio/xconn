@@ -45,23 +45,24 @@ impl Client {
         if uri.starts_with("unix+yamux://") || uri.starts_with("yamux://") || uri.starts_with("yamuxs://") {
             return super::yamux::connect_uri(uri, realm, self.serializer, self.authenticator).await;
         }
-        if uri.starts_with("ws://") || uri.starts_with("wss://") || uri.starts_with("unix+ws://") {
-            let serializer = self.serializer.clone();
-            let joiner = WebSocketJoiner::new(self.serializer, self.authenticator);
-            let (peer, details) = joiner.join(uri, realm).await.map_err(|e| Error::new(e.to_string()))?;
-            Ok(Session::new(details, peer, serializer))
+        let (peer, details) = if uri.starts_with("ws://") || uri.starts_with("wss://") || uri.starts_with("unix+ws://")
+        {
+            WebSocketJoiner::new(self.serializer.clone(), self.authenticator)
+                .join(uri, realm)
+                .await?
         } else if uri.starts_with("rs://")
             || uri.starts_with("unix://")
             || uri.starts_with("unix+rs://")
             || uri.starts_with("tcp://")
         {
-            let serializer = self.serializer.clone();
-            let joiner = RawSocketJoiner::new(self.serializer, self.authenticator);
-            let (peer, details) = joiner.join(uri, realm).await.map_err(|e| Error::new(e.to_string()))?;
-            Ok(Session::new(details, peer, serializer))
+            RawSocketJoiner::new(self.serializer.clone(), self.authenticator)
+                .join(uri, realm)
+                .await?
         } else {
-            Err(Error::new("Invalid URI scheme".to_string()))
-        }
+            return Err(Error::new("Invalid URI scheme"));
+        };
+
+        Ok(Session::new(details, peer, self.serializer))
     }
 }
 

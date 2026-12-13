@@ -120,7 +120,7 @@ pub async fn join(
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
-    let mut proto = joiner::Joiner::new(realm, serializer.clone(), authenticator);
+    let mut proto = joiner::Joiner::new(realm, serializer, authenticator);
 
     let hello_raw = proto
         .send_hello()
@@ -129,10 +129,10 @@ pub async fn join(
     peer.write(hello_raw).await?;
 
     loop {
-        let reply = peer
-            .read()
-            .await
-            .map_err(|e| Error::new(format!("failed to read: {e}")))?;
+        let reply = peer.read().await.map_err(|e| Error {
+            message: format!("failed to read: {e}"),
+            ..e
+        })?;
 
         match proto.receive(reply) {
             Ok(Some(to_send)) => peer.write(to_send).await?,
