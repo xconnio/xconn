@@ -3,9 +3,6 @@ use crate::sync::session::Session;
 
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
-use wampproto::authenticators::cryptosign::CryptoSignAuthenticator;
-use wampproto::authenticators::ticket::TicketAuthenticator;
-use wampproto::authenticators::wampcra::WAMPCRAAuthenticator;
 
 pub struct Client {
     serializer: Box<dyn Serializer>,
@@ -41,26 +38,14 @@ pub fn connect_anonymous(uri: &str, realm: &str) -> Result<Session, Error> {
 }
 
 pub fn connect_ticket(uri: &str, realm: &str, authid: &str, ticket: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
-    let authenticator = Box::new(TicketAuthenticator::new(authid, ticket, Default::default()));
-
-    let client = Client::new(serializer, authenticator);
-    client.connect(uri, realm)
+    super::session::block_on(crate::client::connect_ticket(uri, realm, authid, ticket)).map(Session::from_async)
 }
 
 pub fn connect_wampcra(uri: &str, realm: &str, authid: &str, secret: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
-    let authenticator = Box::new(WAMPCRAAuthenticator::new(authid, secret, Default::default()));
-
-    let client = Client::new(serializer, authenticator);
-    client.connect(uri, realm)
+    super::session::block_on(crate::client::connect_wampcra(uri, realm, authid, secret)).map(Session::from_async)
 }
 
 pub fn connect_cryptosign(uri: &str, realm: &str, authid: &str, private_key_hex: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
-    let authenticator = CryptoSignAuthenticator::try_new(authid, private_key_hex, Default::default())
-        .map_err(|e| Error::new(e.to_string()))?;
-
-    let client = Client::new(serializer, Box::new(authenticator));
-    client.connect(uri, realm)
+    super::session::block_on(crate::client::connect_cryptosign(uri, realm, authid, private_key_hex))
+        .map(Session::from_async)
 }
