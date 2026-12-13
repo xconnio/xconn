@@ -12,18 +12,21 @@ use xconn_iam::{
 };
 
 struct Stores {
-    stores: Vec<(&'static str, Arc<dyn Store>)>,
-    files: Vec<std::path::PathBuf>,
-    #[allow(dead_code)]
+    backends: Vec<(&'static str, Arc<dyn Store>)>,
+    #[cfg(feature = "sqlite")]
+    sqlite_path: std::path::PathBuf,
+    #[cfg(feature = "postgres")]
     postgres_schema: Option<(String, String)>,
 }
 
+#[cfg(feature = "sqlite")]
 impl Drop for Stores {
     fn drop(&mut self) {
-        for file in &self.files {
-            for suffix in ["", "-wal", "-shm"] {
-                let _ = std::fs::remove_file(format!("{}{suffix}", file.display()));
-            }
+        self.backends.clear();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = self.sqlite_path.as_os_str().to_owned();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -43,22 +46,27 @@ impl Stores {
     }
 
     fn iter(&self) -> impl Iterator<Item = (&'static str, Arc<dyn Store>)> + '_ {
-        self.stores.iter().map(|(name, store)| (*name, store.clone()))
+        self.backends.iter().cloned()
     }
 }
 
 async fn stores() -> Stores {
-    #[allow(unused_mut)]
-    let (mut files, mut postgres_schema) = (Vec::new(), None);
-    let mut stores: Vec<(&'static str, Arc<dyn Store>)> = vec![("memory", Arc::new(MemoryStore::new()))];
+    let mut stores = Stores {
+        backends: Vec::new(),
+        #[cfg(feature = "sqlite")]
+        sqlite_path: std::env::temp_dir().join(format!("xconn-iam-{}.db", Uuid::new_v4())),
+        #[cfg(feature = "postgres")]
+        postgres_schema: None,
+    };
+    stores.backends.push(("memory", Arc::new(MemoryStore::new())));
     #[cfg(feature = "sqlite")]
     {
         use xconn_iam::store::SqliteStore;
-        let path = std::env::temp_dir().join(format!("xconn-iam-{}.db", Uuid::new_v4()));
-        let url = format!("sqlite://{}", path.display());
-        files.push(path);
-        stores.push(("sqlite file", Arc::new(SqliteStore::connect(&url).await.unwrap())));
-        stores.push((
+        stores.backends.push((
+            "sqlite file",
+            Arc::new(SqliteStore::open_file(&stores.sqlite_path).await.unwrap()),
+        ));
+        stores.backends.push((
             "sqlite memory",
             Arc::new(SqliteStore::connect("sqlite::memory:").await.unwrap()),
         ));
@@ -67,17 +75,13 @@ async fn stores() -> Stores {
     if let Ok(url) = std::env::var("XCONN_IAM_POSTGRES_URL") {
         use xconn_iam::store::PgStore;
         let schema = format!("iam_test_{}", Uuid::new_v4().simple());
-        stores.push((
+        stores.backends.push((
             "postgres",
             Arc::new(PgStore::connect(&url, Some(&schema)).await.unwrap()),
         ));
-        postgres_schema = Some((url, schema));
+        stores.postgres_schema = Some((url, schema));
     }
-    Stores {
-        stores,
-        files,
-        postgres_schema,
-    }
+    stores
 }
 
 fn account(email: &str) -> Account {
