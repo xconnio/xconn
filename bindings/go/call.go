@@ -31,6 +31,7 @@ type StreamOptions struct {
 type Call struct {
 	handle    uint64
 	ctx       context.Context
+	parent    context.Context
 	cancel    context.CancelFunc
 	mu        sync.Mutex
 	closed    bool
@@ -108,6 +109,7 @@ func (r *CallRequest) StreamContext(ctx context.Context, options ...StreamOption
 	call := &Call{
 		handle: nativeUint64(nativeFields(value)["handle"]),
 		ctx:    lifetime,
+		parent: ctx,
 		cancel: cancel,
 	}
 
@@ -187,7 +189,12 @@ func (c *Call) Receive(ctx context.Context) (*Result, error) {
 }
 
 func (c *Call) receiveWaitError(err error) error {
-	if cause := c.ctx.Err(); cause != nil {
+	// A cancelled parent closes its Done channel before it cancels the call's own context.
+	cause := c.ctx.Err()
+	if cause == nil {
+		cause = c.parent.Err()
+	}
+	if cause != nil {
 		c.terminate(cause, true)
 		c.mu.Lock()
 		err = c.terminal
