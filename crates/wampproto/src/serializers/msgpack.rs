@@ -1,4 +1,3 @@
-//! MessagePack.
 use super::frame::{self, Check, Format, Header, Kind};
 use crate::messages::types::{Error, Value};
 use serde::{

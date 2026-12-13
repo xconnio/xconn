@@ -64,7 +64,7 @@ async fn a_client_that_stops_answering_pings_is_disconnected() {
 async fn a_client_that_keeps_sending_is_not_pinged() {
     let (router, server) = router().await;
 
-    // The client never reads, so it can't answer pings, but its messages show it is alive.
+    // The client never reads, so it cannot answer pings, but its messages show it is alive.
     let stream = TcpStream::connect(server.local_addr).await.unwrap();
     let client = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
     client

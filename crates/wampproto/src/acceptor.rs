@@ -127,7 +127,7 @@ impl Acceptor {
         let roles = crate::roles::router_roles(self.session_meta_api);
         let mut extra = response.extra.clone();
         extra.extend(peer_extra);
-        // Inserted last, so a client's own authextra can't stand in for the key it proved.
+        // Inserted last, so a client's own authextra cannot stand in for the key it proved.
         if let ("cryptosign", Some(key)) = (request.method.as_str(), &request.public_key) {
             extra.insert("pubkey".into(), Value::Str(key.clone()));
         }

@@ -1,8 +1,8 @@
 version: '1'
 loglevel: info
 
-# The certificate every TCP and UDP listener uses for TLS: wss://, rss://, yamuxs://, QUIC and WebTransport.
-# router init generated this one: self-signed, valid for a year.
+# Default TLS certificate for secure listeners. Router initialization generates a self-signed
+# certificate valid for one year.
 # tls:
 #   cert: tls-cert.pem
 #   key: tls-key.pem
@@ -40,11 +40,10 @@ realms:
     #     authorized_keys:
     #       - <public key from: xconn keygen>
 
-# Limits per client, so the worst case is about clients x 16 MiB. A client with more queued is a
-# slow consumer: a subscriber is disconnected, a caller is read from more slowly, and calls to a
-# callee fail. A client whose writes block for longer than the deadline is disconnected. A client
-# silent for the ping interval is pinged, and disconnected if it doesn't answer within the timeout;
-# a ping interval of 0 turns pings off. These are the defaults.
+# Each client can queue 16 MiB by default. When the queue fills, the router disconnects
+# subscribers, pauses reads from callers and rejects calls to busy callees.
+# The router disconnects clients that exceed the write deadline or fail to answer a ping
+# within the timeout. Set ping_interval_secs to 0 to disable idle probes.
 # clients:
 #   max_queued_bytes: 16777216
 #   write_deadline_secs: 10

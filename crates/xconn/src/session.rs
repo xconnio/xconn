@@ -455,7 +455,7 @@ impl Session {
                     };
                     handled += 1;
                 }
-                // A flush that has to wait, behind a large write or a full socket, mustn't stop reading.
+                // Continue reading while a flush waits for socket capacity.
                 let peer = task_peer.clone();
                 let mut flush = Box::pin(async move {
                     if peer.flush().await.is_err() {

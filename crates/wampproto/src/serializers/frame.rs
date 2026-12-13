@@ -1,5 +1,5 @@
-//! Messages whose args and kwargs stay encoded: read without decoding the payload, written back
-//! unchanged. The code here is shared; each format implements `Format` in its own file.
+//! Read and forward messages without decoding or rewriting positional and keyword arguments.
+//! Each codec implements `Format` for its wire representation.
 use super::{codec::Codec, helpers::to_message};
 use crate::messages::{
     message::{Field, Message},

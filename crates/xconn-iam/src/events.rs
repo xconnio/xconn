@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use xconn::{Value, session::Session};
 
-/// Called after a change is stored. Implementations shouldn't fail the change, so
+/// Called after a change is stored. Implementations should not fail the change, so
 /// nothing is returned.
 #[async_trait]
 pub trait Events: Send + Sync {

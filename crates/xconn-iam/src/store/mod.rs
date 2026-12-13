@@ -35,15 +35,15 @@ pub trait AccountStore: Send + Sync {
     async fn delete_account(&self, id: Uuid) -> Result<(), StoreError>;
 
     async fn otp_state(&self, account_id: Uuid, purpose: OtpPurpose) -> Result<Option<OtpState>, StoreError>;
-    /// Version 0 inserts the state: Conflict if it exists. NotFound if the account doesn't
-    /// exist, or a later version names a state that doesn't.
+    /// Version zero inserts a new state and returns `Conflict` if one exists. Return `NotFound`
+    /// for a missing account or an update to a missing state.
     async fn update_otp_state(&self, state: &OtpState) -> Result<(), StoreError>;
 }
 
 #[async_trait]
 pub trait PrincipalStore: Send + Sync {
     /// Conflict if the public key is taken, or the device ID within the account. NotFound if
-    /// the account doesn't exist.
+    /// the account does not exist.
     async fn insert_principal(&self, principal: &Principal) -> Result<(), StoreError>;
     async fn principal_by_key(&self, public_key: &str) -> Result<Option<Principal>, StoreError>;
     async fn principals(&self, account_id: Uuid) -> Result<Vec<Principal>, StoreError>;
@@ -56,21 +56,21 @@ pub trait PrincipalStore: Send + Sync {
 #[async_trait]
 pub trait ResourceStore: Send + Sync {
     /// Stores `resource` and its owner's `access` in one step. Conflict if its authid, key or
-    /// realm is taken, or its name among the owner's resources. NotFound if the owner doesn't exist.
+    /// realm is taken, or its name among the owner's resources. NotFound if the owner does not exist.
     async fn insert_resource(&self, resource: &Resource, owner: &Access) -> Result<(), StoreError>;
     async fn resource_by_id(&self, id: Uuid) -> Result<Option<Resource>, StoreError>;
     async fn resource_by_realm(&self, realm: &str) -> Result<Option<Resource>, StoreError>;
     async fn resource_by_authid(&self, authid: &str) -> Result<Option<Resource>, StoreError>;
     /// The resources `account_id` has access to, with its role, oldest first.
     async fn resources_for(&self, account_id: Uuid) -> Result<Vec<(Resource, Role)>, StoreError>;
-    /// Conflict as for insert.
+    /// Apply the same uniqueness checks as `insert_resource`.
     async fn update_resource(&self, resource: &Resource) -> Result<(), StoreError>;
     async fn delete_resource(&self, id: Uuid) -> Result<(), StoreError>;
 
     async fn access(&self, resource_id: Uuid, account_id: Uuid) -> Result<Option<Access>, StoreError>;
     /// Oldest first.
     async fn accesses(&self, resource_id: Uuid) -> Result<Vec<Access>, StoreError>;
-    /// Inserts or replaces. NotFound if the resource or account doesn't exist.
+    /// Inserts or replaces. NotFound if the resource or account does not exist.
     async fn put_access(&self, access: &Access) -> Result<(), StoreError>;
     async fn delete_access(&self, resource_id: Uuid, account_id: Uuid) -> Result<(), StoreError>;
 }
@@ -78,7 +78,7 @@ pub trait ResourceStore: Send + Sync {
 #[async_trait]
 pub trait InviteStore: Send + Sync {
     /// Conflict if the email is already invited to the resource. NotFound if the resource or
-    /// inviter doesn't exist.
+    /// inviter does not exist.
     async fn insert_invite(&self, invite: &Invite) -> Result<(), StoreError>;
     async fn invite(&self, id: Uuid) -> Result<Option<Invite>, StoreError>;
     /// Oldest first.
@@ -91,7 +91,7 @@ pub trait InviteStore: Send + Sync {
     async fn accept_invite(&self, id: Uuid, access: &Access) -> Result<(), StoreError>;
 }
 
-/// Everything the service stores.
+/// Storage interfaces required by the IAM service.
 pub trait Store: AccountStore + PrincipalStore + ResourceStore + InviteStore {}
 
 impl<T: AccountStore + PrincipalStore + ResourceStore + InviteStore> Store for T {}

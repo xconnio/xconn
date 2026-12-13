@@ -100,7 +100,7 @@ impl Principal {
     }
 }
 
-/// One per purpose, so requesting a reset code can't replace a verification code.
+/// One per purpose, so requesting a reset code cannot replace a verification code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtpState {
     pub account_id: Uuid,
@@ -182,7 +182,7 @@ pub struct Access {
     pub created_at: Timestamp,
 }
 
-/// An offer of a role on a resource to an email, which needn't have an account yet.
+/// An offer of a role on a resource to an email, which need not have an account yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
     pub id: Uuid,

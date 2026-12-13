@@ -131,7 +131,7 @@ impl Iam {
         Ok(invites)
     }
 
-    /// For the inviter.
+    /// Only the inviter may cancel an invitation.
     pub async fn cancel_invite(&self, email: &str, invite_id: Uuid) -> Result<(), IamError> {
         let account = self.verified_account(email).await?;
         let invite = self.store.invite(invite_id).await?.ok_or_else(not_found)?;

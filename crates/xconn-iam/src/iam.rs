@@ -268,7 +268,7 @@ impl Iam {
     }
 
     /// Adds a key that never expires, so it needs a fresh login code (see [`Self::request_login`]):
-    /// a session alone can't mint a lasting credential.
+    /// a session alone cannot mint a lasting credential.
     pub async fn add_principal(
         &self,
         email: &str,
@@ -396,7 +396,7 @@ impl Iam {
     pub async fn reset_password(&self, email: &str, code: &str, password: String) -> Result<Account, IamError> {
         self.config.password.check_strength(&password)?;
         let account = self.account(email).await?;
-        // Hashed first, so a slow or failed hash doesn't hold a consumed code.
+        // Hashed first, so a slow or failed hash does not hold a consumed code.
         let password = self.config.password.hash(password).await?;
         let spent = self.check_code(&account, code, OtpPurpose::PasswordReset).await?;
         let now = self.now();

@@ -1,4 +1,3 @@
-//! CBOR.
 use super::frame::{self, Checked, Format, Header, Kind};
 use crate::messages::types::{Error, Value};
 use serde::{Serialize, de::DeserializeOwned};

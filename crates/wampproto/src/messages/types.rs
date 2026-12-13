@@ -263,7 +263,6 @@ impl Value {
     }
 }
 
-// Implement From for types
 impl From<i64> for Value {
     fn from(val: i64) -> Self {
         Value::Int(val)
@@ -341,12 +340,10 @@ impl Error {
     }
 }
 
-// Implement Display so errors print nicely
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "MyError: {}", self.message)
     }
 }
 
-// Implement the std::error::Error trait
 impl std::error::Error for Error {}

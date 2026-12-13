@@ -20,11 +20,8 @@ impl Default for WebSocketJoiner {
     }
 }
 
-/// This function opens a tcp stream, and upgrades that to websocket.
-/// It then returns the tcp socket itself so that it can be used for doing
-/// multithreaded IO.
+/// Complete the WebSocket handshake and return the TCP stream for concurrent I/O.
 fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error> {
-    // Parse URI and extract host/port
     let uri = addr
         .parse::<Url>()
         .map_err(|e| Error::new(format!("Invalid URI: {e}")))?;
@@ -37,7 +34,6 @@ fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error
         .port_or_known_default()
         .ok_or_else(|| Error::new("Missing or invalid port".to_string()))?;
 
-    // Connect to the socket
     let socket_addr = (host, port)
         .to_socket_addrs()
         .map_err(|e| Error::new(format!("Failed to resolve address: {e}")))?
@@ -47,7 +43,6 @@ fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error
     let stream = TcpStream::connect(socket_addr).map_err(|e| Error::new(format!("Connection failed: {e}")))?;
     stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
 
-    // Perform WebSocket handshake
     let request = ClientRequestBuilder::new(uri.as_str().parse().unwrap()).with_sub_protocol(subprotocol);
 
     let handshake = ClientHandshake::start(

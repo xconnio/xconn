@@ -11,8 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-// The router frees routed messages on other threads than it allocated them on, which glibc's
-// allocator handles slowly.
+// Freeing messages on a different thread from the allocating thread is slow with glibc.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

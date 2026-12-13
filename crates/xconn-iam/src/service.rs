@@ -167,9 +167,9 @@ pub struct IamService {
 }
 
 impl IamService {
-    /// Registers under `prefix`, or [`DEFAULT_PREFIX`] if None. Override it only to
-    /// run more than one service on a realm. With `roles`, only callers with those roles act
-    /// on an account, so another identity whose authid is an account's email can't.
+    /// Register under `prefix` or [`DEFAULT_PREFIX`]. Use distinct prefixes for services on the same realm.
+    /// Set `roles` to restrict account operations to callers with those roles, even if another caller's
+    /// authid matches the account email.
     pub async fn start(
         session: Session,
         iam: Arc<Iam>,

@@ -1,4 +1,3 @@
-//! JSON.
 use super::frame::{self, Check, Format, Header, Kind};
 use crate::messages::{
     schema::WireValue,

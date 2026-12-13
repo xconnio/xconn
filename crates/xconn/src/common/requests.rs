@@ -1,7 +1,6 @@
-// Session-bound request builders share configuration and execution semantics.
 macro_rules! session_request_builders {
     (($($asyncness:tt)*) ($($wait:tt)*)) => {
-        /// A configured call operation.
+        /// Prepare a procedure call. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct CallBuilder<'a> {
             pub(super) session: &'a super::session::Session,
@@ -44,7 +43,7 @@ macro_rules! session_request_builders {
             }
         }
 
-        /// A configured publish operation.
+        /// Prepare a publication. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct PublishBuilder<'a> {
             pub(super) session: &'a super::session::Session,
@@ -87,7 +86,7 @@ macro_rules! session_request_builders {
             }
         }
 
-        /// A configured register operation.
+        /// Prepare a registration. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct RegisterBuilder<'a> {
             pub(super) session: &'a super::session::Session,
@@ -110,7 +109,7 @@ macro_rules! session_request_builders {
             }
         }
 
-        /// A configured subscribe operation.
+        /// Prepare a subscription. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct SubscribeBuilder<'a> {
             pub(super) session: &'a super::session::Session,

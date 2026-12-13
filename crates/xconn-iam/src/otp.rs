@@ -86,7 +86,7 @@ pub(crate) fn issue(
     Ok(code)
 }
 
-/// The send counters survive a valid code, so using one doesn't reset the send limit.
+/// The send counters survive a valid code, so using one does not reset the send limit.
 pub(crate) fn check(state: &mut OtpState, policy: &OtpPolicy, code: &str, now: Timestamp) -> Check {
     if state.verify_attempts >= policy.max_attempts {
         return Check::Locked;

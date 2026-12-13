@@ -147,7 +147,7 @@ fn print_text(server: SocketAddr, report: Option<&Report>, verdict: Verdict) {
     println!();
     let reason = match (report.nat, report.second) {
         (Nat::None, _) => "This host is reachable at its own address if its firewall allows inbound UDP.",
-        // RFC 5780 tests mapping against a second IP; one IP can't see a NAT that maps per destination IP.
+        // RFC 5780 tests mapping against a second IP; one IP cannot see a NAT that maps per destination IP.
         (Nat::EndpointIndependent, Some(alternate)) if alternate.ip() == server.ip() => {
             "UDP hole punching should work. Both answers came from one IP, so a rarer NAT that maps per destination IP would look the same."
         }

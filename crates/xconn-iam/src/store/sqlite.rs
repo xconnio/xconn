@@ -17,7 +17,7 @@ impl SqliteStore {
         Self::open(options, url.contains(":memory:") || url.contains("mode=memory")).await
     }
 
-    /// Opens the database file at `path`, which needn't be valid in a URL.
+    /// Opens the database file at `path`, which need not be valid in a URL.
     pub async fn open_file(path: &std::path::Path) -> Result<Self, StoreError> {
         Self::open(SqliteConnectOptions::new().filename(path), false).await
     }

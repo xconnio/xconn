@@ -1,4 +1,4 @@
-//! UDP sockets for QUIC, with buffers large enough that the kernel doesn't drop packets under load.
+//! Large UDP buffers reduce packet loss under load on QUIC connections.
 use std::{io, net::SocketAddr};
 
 pub(crate) const BUFFER: usize = 4 << 20;

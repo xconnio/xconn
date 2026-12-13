@@ -157,7 +157,7 @@ impl SignIn {
                 let (account, password) = account
                     .and_then(|account| account.password.clone().map(|password| (account, password)))
                     .ok_or_else(denied)?;
-                // Counted only for real accounts, so made-up emails can't fill the table and
+                // Counted only for real accounts, so made-up emails cannot fill the table and
                 // lock everyone out. A locked account can still sign in with a key.
                 if !self.attempts.lock().unwrap().admit(&account.email) {
                     return Err(Error::new("too many authentication attempts"));
@@ -266,8 +266,7 @@ struct ResourceRealms {
     deleted: DeletedRealms,
 }
 
-/// Deleted resources' realms, and when: their machines retrying to connect don't ask the store
-/// each time. Realm names are never reused.
+/// Cache realm deletion times to avoid repeated lookups on reconnect. Realm names are never reused.
 #[derive(Clone, Default)]
 struct DeletedRealms(Arc<Mutex<HashMap<String, Instant>>>);
 
@@ -372,7 +371,7 @@ impl ResourceRealms {
     /// Forgets a realm's gate, unless another open or close is waiting on it.
     fn drop_gate(&self, realm: &str, gate: Arc<tokio::sync::Mutex<Instant>>) {
         let mut gates = self.gates.lock().unwrap();
-        // The map's and this one.
+        // Only the map and this function hold references when no other operation needs the gate.
         if Arc::strong_count(&gate) == 2 {
             gates.remove(realm);
         }
@@ -426,7 +425,7 @@ impl ResourceRealms {
             return;
         };
         let joined_at = gate.lock().await;
-        // A later join checks back itself.
+        // Each later join schedules its own idle check.
         if joined_at.elapsed() < self.grace {
             return;
         }
@@ -522,7 +521,7 @@ impl ResourceRealms {
         else {
             return Err(denied());
         };
-        // A ticket can't make its holder the resource, or an account's role on it.
+        // Tickets grant guest roles only.
         let guest = !matches!(role.as_str(), RESOURCE_ROLE | IAM_ROLE | "owner" | "admin" | "member");
         if *authid != request.authid || !guest || !self.roles.contains_key(role) {
             return Err(denied());
@@ -663,7 +662,7 @@ impl RealmResolver for ResourceRealms {
         if resource.authid != details.authid {
             return Err(denied());
         }
-        // Spawned so the router's timeout can't stop it halfway through opening the realm.
+        // Finish opening the realm even if the router times out.
         let me = self.me.upgrade().ok_or_else(denied)?;
         tokio::spawn(me.open(details.realm.clone()))
             .await

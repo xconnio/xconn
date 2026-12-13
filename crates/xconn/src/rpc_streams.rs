@@ -340,7 +340,7 @@ fn quinn_halves(stream: &mut BoxStream) -> Option<QuinnHalves<'_>> {
     let stream = crate::rawsocket::concrete(stream);
     if stream.is::<BufReader<BoxStream>>() {
         let reader = stream.downcast_mut::<BufReader<BoxStream>>()?;
-        // Copy instead of consuming: if the other stream isn't QUIC, the copy path
+        // Copy instead of consuming: if the other stream is not QUIC, the copy path
         // still reads these bytes through the reader.
         let buffered = reader.buffer().to_vec();
         let mut halves = quinn_halves(reader.get_mut())?;
