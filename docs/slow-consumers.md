@@ -5,7 +5,8 @@ disconnects anyone else. The router queues each client's messages without
 waiting for it.
 
 A client's queue is full when more than 16 MiB, or 65,536 messages, wait to be
-sent to it. A single message larger than the limit is still accepted.
+sent to it. A single message larger than the limit is still accepted. The
+limits don't apply to in-process sessions, which are part of the application.
 
 ```rust
 let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration::from_secs(10))?;
@@ -21,7 +22,8 @@ let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration:
 
 - A subscriber is disconnected rather than silently missing events, and can
   reconnect. Publishers and other subscribers are never slowed.
-- A caller that doesn't read its results only slows itself down.
+- A caller that doesn't read its results only slows itself down. If it is also
+  a callee, its results for other callers wait too while it is not read from.
 - Messages the router sends on its own account, such as errors for calls that
   ended and meta events, are never dropped or refused.
 - A callee whose queue fills with invocations is still read from, so its
@@ -40,7 +42,6 @@ configuration.
 
 A client whose writes block for more than 10 seconds has stopped reading, and
 is disconnected, whatever its role. Calls pending on it end with an error.
-In-process sessions have no write deadline.
 
 ## Call timeouts
 

@@ -539,8 +539,17 @@ impl Dealer {
     /// returns `wamp.error.canceled` to the caller. Returns no messages if the call has already
     /// ended.
     pub fn receive_timeout(&mut self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
-        if !self.calls.contains_key(&(session, request_id)) {
+        let Some(id) = self.calls.get(&(session, request_id)).copied() else {
             return Ok(vec![]);
+        };
+        // A call canceled with mode `kill` waits for its callee; the timeout ends it regardless,
+        // and the callee's late reply is then discarded.
+        if let Some(pending) = self.pending.get_mut(&id)
+            && pending.cancel_mode.is_some()
+        {
+            pending.cancel_mode = Some(CancelMode::KillNoWait);
+            self.calls.remove(&(session, request_id));
+            return Ok(vec![routing::error(session, 48, request_id, "wamp.error.canceled")?]);
         }
         self.receive_cancel(
             session,

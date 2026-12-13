@@ -30,6 +30,8 @@ pub(crate) type PartsRef<'a> = (Option<&'a [Value]>, Option<&'a HashMap<String, 
 pub struct Payload {
     repr: Repr,
     serializer: Option<u8>,
+    /// The estimated size of a payload built from values, once asked for.
+    values_size: OnceLock<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,7 @@ impl Payload {
         Self {
             repr: Repr::Values { args, kwargs },
             serializer: None,
+            values_size: OnceLock::new(),
         }
     }
 
@@ -124,6 +127,7 @@ impl Payload {
                 checked: OnceLock::new(),
             })),
             serializer: None,
+            values_size: OnceLock::new(),
         }
     }
 
@@ -230,11 +234,16 @@ impl Payload {
         }
     }
 
-    /// Returns the size of the payload as received, or 0 if it was built from values.
-    pub fn encoded_len(&self) -> usize {
+    /// Returns the approximate encoded size of the payload: its size as received, or an estimate
+    /// for one built from values.
+    pub fn size_hint(&self) -> usize {
         match &self.repr {
             Repr::Encoded(encoded) => encoded.bytes().len(),
-            Repr::Values { .. } => 0,
+            Repr::Values { args, kwargs } => *self.values_size.get_or_init(|| {
+                let args: usize = args.iter().flatten().map(Value::size_hint).sum();
+                let kwargs: usize = kwargs.iter().flatten().map(|(k, v)| k.len() + v.size_hint()).sum();
+                args + kwargs
+            }),
         }
     }
 
