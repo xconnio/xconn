@@ -77,6 +77,12 @@ async fn client_router_matrix() {
                 assert!(registration.error.is_none());
                 let reply = caller.call("echo").arg("hello").send().await.unwrap();
                 assert_eq!(reply.args.unwrap(), vec![Value::Str("hello".into())]);
+                if transport == "ws" {
+                    // A single frame can span several reads of the WebSocket buffer.
+                    let payload = "x".repeat(64 * 1024);
+                    let reply = caller.call("echo").arg(payload.clone()).await.unwrap();
+                    assert_eq!(reply.args.unwrap(), vec![Value::Str(payload)]);
+                }
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                 let sub = callee
                     .subscribe("test", move |event| {
@@ -1078,4 +1084,32 @@ async fn binary_events_reach_a_json_subscriber() {
         router.close();
     })
     .await;
+}
+
+#[tokio::test]
+async fn memory_writes_wait_for_capacity_and_wake_on_close() {
+    use futures_util::FutureExt;
+    use xconn::peer::MemoryPeer;
+
+    let (sender, receiver) = MemoryPeer::pair(1);
+    sender.write(vec![1]).await.unwrap();
+    let mut next = sender.write(vec![2]);
+    assert!(next.as_mut().now_or_never().is_none());
+    assert_eq!(receiver.read().await.unwrap(), [1]);
+    bounded(next).await.unwrap();
+    assert_eq!(receiver.read().await.unwrap(), [2]);
+
+    for local in [true, false] {
+        let (sender, receiver) = MemoryPeer::pair(1);
+        sender.write(vec![1]).await.unwrap();
+        let mut blocked = sender.write(vec![2]);
+        assert!(blocked.as_mut().now_or_never().is_none());
+        if local {
+            sender.close().await.unwrap();
+        } else {
+            receiver.close().await.unwrap();
+        }
+        assert!(bounded(blocked).await.is_err());
+        assert!(sender.write(vec![3]).await.is_err());
+    }
 }

@@ -85,6 +85,19 @@ impl MemoryPeer {
             }),
         )
     }
+
+    /// Returns the unsent frame only when the channel is full.
+    fn send_if_ready(&self, data: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
+        if *self.closed.borrow() || *self.remote_closed.borrow() {
+            return Err(Error::new("connection closed"));
+        }
+
+        match self.outgoing.try_send(data) {
+            Ok(()) => Ok(None),
+            Err(mpsc::error::TrySendError::Full(data)) => Ok(Some(data)),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Error::new("connection closed")),
+        }
+    }
 }
 
 #[async_trait]
@@ -110,21 +123,15 @@ impl Peer for MemoryPeer {
     }
 
     fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {
-        if *self.closed.borrow() || *self.remote_closed.borrow() {
-            return Err(Error::new("connection closed"));
-        }
-
-        match self.outgoing.try_send(data) {
-            Ok(()) => Ok(true),
-            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(Error::new("connection closed")),
-        }
+        Ok(self.send_if_ready(data)?.is_none())
     }
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
-        if *self.closed.borrow() || *self.remote_closed.borrow() {
-            return Err(Error::new("connection closed"));
-        }
+        // Keep Tokio's cooperative scheduling when try_send skips the async send.
+        tokio::task::consume_budget().await;
+        let Some(data) = self.send_if_ready(data)? else {
+            return Ok(());
+        };
 
         let mut local = self.closed.subscribe();
         let mut remote = self.remote_closed.clone();
