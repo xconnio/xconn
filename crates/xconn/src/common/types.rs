@@ -3,6 +3,7 @@ use std::fmt;
 use std::fmt::Debug;
 #[cfg(feature = "async")]
 use wampproto::messages::call::Call;
+#[cfg(feature = "async")]
 use wampproto::messages::payload::Payload;
 #[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
