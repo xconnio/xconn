@@ -14,7 +14,8 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
 | `xconn` on pub.dev | `dart-release.yaml`, called by the SDK workflow | SDK publication |
 | Go submodule tag | SDK workflow | SDK publication |
 
-`xconn-webrtc` is not added to crates.io by this flow.
+`xconn-webrtc` is not added to crates.io by this flow. Its native builds include
+the workspace's pinned `rtc` patch; see [rtc patch](rtc-patch.md).
 
 ## Prepare and release
 

@@ -34,3 +34,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Send the packets rtc queues while handling events at once; see docs/rtc-patch.md.
+[patch.crates-io]
+rtc = { git = "https://github.com/xconnio/rtc", rev = "7739ab5aba04610445563b3a5fd4e45c1a3bd641" }
