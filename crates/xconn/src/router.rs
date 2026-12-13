@@ -138,6 +138,11 @@ impl Default for RealmConfig {
     }
 }
 
+/// Most messages a session handles before letting other tasks run. Messages a client sends
+/// quickly arrive buffered, so reading them never waits, and without this one busy client would
+/// keep a worker thread from every other client's session for thousands of messages.
+const READ_TURN: u32 = 32;
+
 /// Most queued messages a client's writer task sends in one batch.
 const WRITE_BATCH: usize = 32;
 /// Most bytes a client's writer task sends in one batch, unless a single message is larger.
@@ -1327,6 +1332,7 @@ impl Router {
             let realm = realm.lock().unwrap();
             (realm.version.clone(), realm.snapshot(serializer.codec()))
         };
+        let mut handled: u32 = 0;
         let result = loop {
             // A client whose replies are piling up is not read from until they drain.
             let paused = queue_state.paused();
@@ -1396,6 +1402,12 @@ impl Router {
                 Ok(true) => {}
                 Ok(false) => break Ok(()),
                 Err(err) => break Err(err),
+            }
+
+            handled += 1;
+            if handled == READ_TURN {
+                handled = 0;
+                tokio::task::yield_now().await;
             }
         };
         attachment_guard.detach();
