@@ -2,7 +2,7 @@ use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use wampproto::{
     broker::Broker,
-    dealer::Dealer,
+    dealer::{ConcurrentDealer, Dealer},
     messages::{cancel::Cancel, message::Message, publish::Publish, types::Value},
     serializers::{codec::Codec, serializer::Serializer},
     types::SessionDetails,
@@ -99,6 +99,70 @@ fn broker_distinguishes_policies_and_discloses_publisher() {
     assert!(b.receive_publish(1, p()).is_err());
 }
 
+#[test]
+fn concurrent_calls_with_the_same_request_id_reach_their_own_callers() {
+    let mut dealer = ConcurrentDealer::new(false);
+    for id in 1..=34 {
+        dealer.add_session(session(id)).unwrap();
+    }
+    for id in [33, 34] {
+        dealer
+            .registration(id, msg(json!([64,1,{"invoke":"roundrobin"},"echo"])))
+            .unwrap();
+    }
+    let calls = std::thread::scope(|scope| {
+        let dealer = &dealer;
+        let handles: Vec<_> = (1..=32)
+            .map(|caller| {
+                scope.spawn(move || {
+                    let out = dealer
+                        .receive_message(caller, msg(json!([48, 1, {}, "echo"])))
+                        .unwrap()
+                        .unwrap();
+                    (caller, out.recipient, wire(out.message.as_ref())[1].as_i64().unwrap())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(calls.iter().filter(|(_, callee, _)| *callee == 33).count(), 16);
+    for (caller, callee, invocation) in calls.into_iter().rev() {
+        let reply = dealer
+            .receive_message(callee, msg(json!([70, invocation, {}])))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.recipient, caller);
+        assert!(!dealer.has_call(caller, 1));
+    }
+}
+
+#[test]
+fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
+    let mut dealer = ConcurrentDealer::new(false);
+    for id in 1..=4 {
+        dealer.add_session(session(id)).unwrap();
+    }
+    dealer.registration(4, msg(json!([64, 1, {}, "echo"]))).unwrap();
+    for caller in 1..=3 {
+        dealer
+            .receive_message(caller, msg(json!([48, 1, {}, "echo"])))
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(dealer.receive_timeout(2, 1).unwrap().len(), 2);
+    let mut recipients: Vec<_> = dealer
+        .remove_session(4)
+        .unwrap()
+        .into_iter()
+        .map(|out| out.recipient)
+        .collect();
+    recipients.sort();
+    assert_eq!(recipients, [1, 3]);
+    for caller in 1..=3 {
+        assert!(!dealer.has_call(caller, 1));
+    }
+}
+
 fn dealer() -> Dealer {
     let mut d = Dealer::new();
     for id in 1..=3 {
@@ -145,6 +209,8 @@ fn dealer_shared_selection_progressive_identity_and_unregister_cleanup() {
     let first = route(&mut d, 1, json!([48,5,{"progress":true},"add",[1]]));
     let inv = wire(first.message.as_ref())[1].as_i64().unwrap();
     assert_eq!(first.recipient, 2);
+    let mismatch = route(&mut d, 1, json!([48,5,{"progress":true},"other"]));
+    assert_eq!(wire(mismatch.message.as_ref())[4], "wamp.error.invalid_argument");
     for progress in [true, true, false] {
         let part = route(&mut d, 1, json!([48,5,{"progress":progress},"add",[2]]));
         assert_eq!(part.recipient, 2);
