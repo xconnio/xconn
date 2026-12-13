@@ -6,10 +6,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    sync::{Mutex as AsyncMutex, watch},
-    task::JoinHandle,
-};
+use tokio::sync::watch;
 
 /// An independently authenticated direct session and its owned transport.
 #[async_trait::async_trait]
@@ -66,7 +63,6 @@ pub struct Peer<C: DirectConnection> {
     last_error: Arc<Mutex<Option<String>>>,
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
-    task: AsyncMutex<Option<JoinHandle<()>>>,
 }
 
 impl<C: DirectConnection> Peer<C> {
@@ -84,7 +80,7 @@ impl<C: DirectConnection> Peer<C> {
         let upstream = hub.clone();
         let (stop, mut stopping) = watch::channel(false);
         let (finished, done) = watch::channel(false);
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             let mut delay = policy.initial;
             loop {
                 let attempt = tokio::select! {
@@ -142,7 +138,6 @@ impl<C: DirectConnection> Peer<C> {
             last_error,
             stop,
             done,
-            task: AsyncMutex::new(Some(task)),
         })
     }
 
@@ -213,9 +208,7 @@ impl<C: DirectConnection> Peer<C> {
 
     pub async fn close(&self) {
         self.stop.send_replace(true);
-        if let Some(task) = self.task.lock().await.take() {
-            let _ = task.await;
-        }
+        self.wait_closed().await;
     }
 }
 
@@ -233,7 +226,7 @@ mod tests {
         router::{RealmConfig, Router},
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::mpsc;
+    use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
     struct Direct {
         session: Session,
@@ -486,9 +479,13 @@ mod tests {
         )
         .unwrap();
         until(|| attempts.load(Ordering::SeqCst) >= 2).await;
+        let mut closing = Box::pin(peer.close());
+        assert!(futures_util::poll!(&mut closing).is_pending());
+        drop(closing);
         tokio::time::timeout(Duration::from_secs(1), peer.close())
             .await
             .unwrap();
+        assert!(*peer.closed().borrow());
         assert!(hub.connected());
         hub.close().await.unwrap();
         backend.close().await.unwrap();

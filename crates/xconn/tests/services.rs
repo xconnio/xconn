@@ -504,3 +504,54 @@ async fn bridge_replaces_a_caller_session_that_ended() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn cancelled_close_releases_all_bridge_routes() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let router = Router::new();
+        router.add_realm("source", RealmConfig::default()).unwrap();
+        let session = router
+            .connect_internal("source", "test", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        let start = || {
+            Bridge::new(
+                session.clone(),
+                session.clone(),
+                vec![BridgeRoute::exact("first"), BridgeRoute::exact("second")],
+                None,
+            )
+        };
+        let bridge = start().await.unwrap();
+        let mut closing = Box::pin(bridge.close());
+        assert!(futures_util::poll!(&mut closing).is_pending());
+        drop(closing);
+        bridge.close().await.unwrap();
+        start().await.unwrap().close().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_close_releases_all_discovery_procedures() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let router = Router::new();
+        router.add_realm("lab", RealmConfig::default()).unwrap();
+        let session = router
+            .connect_internal("lab", "test", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        let start = || DiscoveryService::start(session.clone(), "lab.registry", Arc::new(|_, _, _| true));
+        let service = start().await.unwrap();
+        let mut closing = Box::pin(service.close());
+        assert!(futures_util::poll!(&mut closing).is_pending());
+        drop(closing);
+        service.close().await.unwrap();
+        start().await.unwrap().close().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}

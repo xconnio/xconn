@@ -538,7 +538,11 @@ impl Bridge {
     }
 
     pub async fn close(&self) -> Result<(), Error> {
-        self.inner.close().await
+        let inner = self.inner.clone();
+        self.executor
+            .spawn(async move { inner.close().await })
+            .await
+            .map_err(|_| Error::new("bridge cleanup stopped"))?
     }
 }
 

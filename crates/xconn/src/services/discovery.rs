@@ -182,12 +182,17 @@ impl Directory {
     }
 }
 
+#[derive(Default)]
+struct Resources {
+    registrations: Vec<i64>,
+    subscription: Option<Subscription>,
+}
+
 /// Hosts discovery under an application-selected URI prefix. Explicit closure
 /// unregisters its procedures; dropping it also schedules cleanup.
 pub struct DiscoveryService {
     session: Session,
-    registrations: AsyncMutex<Vec<i64>>,
-    subscription: AsyncMutex<Option<Subscription>>,
+    resources: Arc<AsyncMutex<Resources>>,
     executor: tokio::runtime::Handle,
 }
 
@@ -200,8 +205,7 @@ impl DiscoveryService {
         });
         let service = Self {
             session: session.clone(),
-            registrations: AsyncMutex::new(Vec::new()),
-            subscription: AsyncMutex::new(None),
+            resources: Arc::default(),
             executor: tokio::runtime::Handle::current(),
         };
         for method in ["advertise", "withdraw", "get", "list"] {
@@ -222,7 +226,12 @@ impl DiscoveryService {
             if let Some(error) = response.error {
                 return Err(Error::application(error));
             }
-            service.registrations.lock().await.push(response.registration_id);
+            service
+                .resources
+                .lock()
+                .await
+                .registrations
+                .push(response.registration_id);
         }
         let cleanup = directory.clone();
         let subscription = session
@@ -240,54 +249,45 @@ impl DiscoveryService {
             })
             .send_handle()
             .await?;
-        *service.subscription.lock().await = Some(subscription);
+        service.resources.lock().await.subscription = Some(subscription);
         Ok(service)
     }
 
-    pub async fn close(&self) -> Result<(), Error> {
-        let mut failure = None;
-        for id in self.registrations.lock().await.drain(..) {
-            match self.session.unregister(id).await {
-                Ok(Some(error)) => {
-                    failure.get_or_insert(Error::application(error));
-                }
-                Err(error) => {
+    fn start_close(&self) -> tokio::task::JoinHandle<Result<(), Error>> {
+        let session = self.session.clone();
+        let resources = self.resources.clone();
+        self.executor.spawn(async move {
+            // Keep concurrent close calls waiting until cleanup finishes.
+            let mut resources = resources.lock().await;
+            let mut failure = None;
+            for id in resources.registrations.drain(..) {
+                if let Err(error) = session.unregister(id).await.and_then(check_reply) {
                     failure.get_or_insert(error);
                 }
-                _ => {}
             }
-        }
-        if let Some(subscription) = self.subscription.lock().await.take() {
-            match subscription.unsubscribe().await {
-                Ok(Some(error)) => {
-                    failure.get_or_insert(Error::application(error));
-                }
-                Err(error) => {
-                    failure.get_or_insert(error);
-                }
-                _ => {}
+            if let Some(subscription) = resources.subscription.take()
+                && let Err(error) = subscription.unsubscribe().await.and_then(check_reply)
+            {
+                failure.get_or_insert(error);
             }
-        }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+            failure.map_or(Ok(()), Err)
+        })
     }
+
+    pub async fn close(&self) -> Result<(), Error> {
+        self.start_close()
+            .await
+            .map_err(|_| Error::new("discovery cleanup stopped"))?
+    }
+}
+
+fn check_reply(error: Option<crate::WampError>) -> Result<(), Error> {
+    error.map_or(Ok(()), |error| Err(Error::application(error)))
 }
 
 impl Drop for DiscoveryService {
     fn drop(&mut self) {
-        let session = self.session.clone();
-        let registrations = std::mem::take(self.registrations.get_mut());
-        let subscription = self.subscription.get_mut().take();
-        self.executor.spawn(async move {
-            for id in registrations {
-                let _ = session.unregister(id).await;
-            }
-            if let Some(subscription) = subscription {
-                let _ = subscription.unsubscribe().await;
-            }
-        });
+        self.start_close();
     }
 }
 

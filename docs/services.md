@@ -19,6 +19,11 @@ need either feature.
 Core services impose no product-specific procedure prefix, identity format,
 credential files, enrollment server, or local socket architecture.
 
+Closing a bridge, discovery service or managed peer starts cleanup on its
+original Tokio runtime. Dropping the pending `close()` future stops waiting
+for cleanup. The cleanup continues while the runtime is alive. Await
+`close()` again to wait for completion.
+
 ## RPC bridges
 
 `services::bridge::Bridge` owns forwarding registrations. It can forward
