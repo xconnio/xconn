@@ -436,6 +436,86 @@ async fn unix_listener_routes_and_removes_its_socket() {
 }
 
 #[tokio::test]
+async fn calls_in_flight_are_shared_by_every_register_of_a_procedure() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let files = Files::new();
+        let path = files.config("rawsocket", "json");
+        let (mut router, address) = start(&path).await;
+        let url = format!("rs://{address}");
+        let xconn = || tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
+
+        // Two commands, one with two sessions: all three sessions share the procedure.
+        let mut callees = Vec::new();
+        for sessions in ["1", "2"] {
+            let mut callee = xconn()
+                .args([
+                    "register",
+                    "echo",
+                    "--sessions",
+                    sessions,
+                    "--realm",
+                    "realm",
+                    "--url",
+                    &url,
+                ])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(callee.stderr.take().unwrap()).lines();
+            for _ in 0..sessions.parse().unwrap() {
+                let line = lines.next_line().await.unwrap().unwrap();
+                assert!(line.starts_with("Registered procedure 'echo'"), "{line}");
+            }
+            callees.push(callee);
+        }
+
+        let output = xconn()
+            .args([
+                "call",
+                "echo",
+                "7",
+                "--in-flight",
+                "8",
+                "--repeat",
+                "30",
+                "--sessions",
+                "2",
+            ])
+            .args([
+                "--max-concurrent-sessions",
+                "2",
+                "--quiet",
+                "--realm",
+                "realm",
+                "--url",
+                &url,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+        // In turn, the single-session command gets about one call in three.
+        let mut invoked = Vec::new();
+        for mut callee in callees {
+            callee.kill().await.unwrap();
+            let mut printed = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut callee.stdout.take().unwrap(), &mut printed)
+                .await
+                .unwrap();
+            invoked.push(printed.matches("\"args\"").count());
+        }
+        assert_eq!(invoked.iter().sum::<usize>(), 60, "{invoked:?}");
+        assert!((15..=25).contains(&invoked[0]), "{invoked:?}");
+        router.kill().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn client_names_the_tls_scheme_for_a_plaintext_url_to_a_tls_listener() {
     let files = Files::new();
     let path = files.config("websocket", "json");

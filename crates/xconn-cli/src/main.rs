@@ -38,6 +38,9 @@ enum Command {
         /// Number of calls per session.
         #[arg(long, default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
         repeat: u32,
+        /// Calls each session keeps in progress. Results may then print out of order.
+        #[arg(long, default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
+        in_flight: u32,
         /// Don't print results.
         #[arg(short, long)]
         quiet: bool,
@@ -48,6 +51,10 @@ enum Command {
     Register {
         #[command(flatten)]
         connection: Connection,
+        /// Number of sessions to register from. Calls go to each registered session in turn,
+        /// including those of other `register` commands.
+        #[arg(long, alias = "parallel", default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
+        sessions: u32,
         /// Procedure URI.
         procedure: String,
         /// Don't print invocation arguments.
@@ -147,17 +154,23 @@ fn main() {
             procedure,
             args,
             repeat,
+            in_flight,
             quiet,
         } => client::run(
             connection,
-            Operation::Call(&procedure, &args, repeat, quiet),
+            Operation::Call(procedure, args, repeat, in_flight, quiet),
             Some(sessions),
         ),
         Command::Register {
             connection,
+            sessions,
             procedure,
             quiet,
-        } => client::run(connection, Operation::Register(&procedure, quiet), None),
+        } => client::run(
+            connection,
+            Operation::Register(procedure, quiet),
+            Some(Sessions::all_at_once(sessions)),
+        ),
         Command::Publish {
             connection,
             sessions,
@@ -176,7 +189,7 @@ fn main() {
             }
             client::run(
                 connection,
-                Operation::Publish(&topic, &args, repeat, no_ack),
+                Operation::Publish(topic, args, repeat, no_ack),
                 Some(sessions),
             )
         }
@@ -185,7 +198,7 @@ fn main() {
             sessions,
             topic,
             quiet,
-        } => client::run(connection, Operation::Subscribe(&topic, quiet), Some(sessions)),
+        } => client::run(connection, Operation::Subscribe(topic, quiet), Some(sessions)),
         Command::Doctor { stun, json } => {
             match doctor::run(&stun, json) {
                 Ok(true) => {}
