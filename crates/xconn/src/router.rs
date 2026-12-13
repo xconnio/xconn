@@ -419,14 +419,6 @@ impl Realm {
     /// Queues `message` for `recipient`, as `Queue::push` does.
     fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<bool, Error> {
         if let Some(client) = self.clients.get(&recipient) {
-            if client.codec == Codec::Json {
-                for field in message.wire() {
-                    if field.contains_binary()? {
-                        return Err(Error::new("JSON does not support binary values"));
-                    }
-                }
-            }
-
             return client.outgoing.push(Outgoing::Message(message), own);
         }
 

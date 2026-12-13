@@ -53,6 +53,44 @@ impl Value {
     }
 }
 
+thread_local! {
+    static JSON_BINARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `decode` with strings that start with NUL read as binary, the WAMP convention for binary
+/// values in JSON: a NUL followed by the bytes in base64.
+pub(crate) fn decoding_json<R>(decode: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            JSON_BINARY.set(self.0);
+        }
+    }
+    let _reset = Reset(JSON_BINARY.replace(true));
+    decode()
+}
+
+/// Returns the bytes a JSON string carries, if it is binary by the WAMP convention.
+fn json_binary(text: &str) -> Option<Vec<u8>> {
+    use base64::{
+        Engine as _,
+        alphabet::STANDARD,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+    };
+    // Other peers may leave out the padding.
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let encoded = text.strip_prefix('\0')?;
+    if !JSON_BINARY.get() {
+        return None;
+    }
+    LENIENT.decode(encoded).ok()
+}
+
 // Match the deserializer's actual value kind. Untagged enum trial decoding can
 // coerce valid-UTF-8 MessagePack bytes into strings and formats large errors for
 // every unsuccessful variant; neither behavior belongs at the value boundary.
@@ -127,11 +165,17 @@ fn deserialize_value<'de, D: serde::Deserializer<'de>>(
         }
 
         fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
-            Ok(Value::Str(value.into()))
+            Ok(match json_binary(value) {
+                Some(bytes) => Value::Bytes(ByteArray(bytes)),
+                None => Value::Str(value.into()),
+            })
         }
 
         fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Value, E> {
-            Ok(Value::Str(value))
+            Ok(match json_binary(&value) {
+                Some(bytes) => Value::Bytes(ByteArray(bytes)),
+                None => Value::Str(value),
+            })
         }
 
         fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Value, E> {

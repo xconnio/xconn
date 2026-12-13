@@ -31,6 +31,31 @@ fn binary_codecs_preserve_bytes_unsigned_integers_and_float_types() {
 }
 
 #[test]
+fn json_carries_bytes_as_nul_and_base64() {
+    // The example in the WAMP spec's "Binary support in JSON".
+    let bytes = Value::Bytes(ByteArray(hex::decode("10e3ff9053075c526f5fc06d4fe37cdb").unwrap()));
+    let wire = br#"["\u0000EOP/kFMHXFJvX8BtT+N82w==","text"]"#;
+    let values = vec![bytes, Value::Str("text".into())];
+    assert_eq!(Codec::Json.encode(&values).unwrap(), wire);
+    assert_eq!(Codec::Json.decode::<Vec<Value>>(wire).unwrap(), values);
+    let unpadded = br#""\u0000AAEC/w""#;
+    assert_eq!(
+        Codec::Json.decode::<Value>(unpadded).unwrap(),
+        Value::Bytes(ByteArray(vec![0, 1, 2, 255]))
+    );
+
+    // A NUL string that isn't base64 stays a string, and so does any string in other formats.
+    let text = Value::Str("\0not base64!".into());
+    let encoded = Codec::Json.encode(&text).unwrap();
+    assert_eq!(Codec::Json.decode::<Value>(&encoded).unwrap(), text);
+    let encoded = Codec::Cbor.encode(&Value::Str("\0AA==".into())).unwrap();
+    assert_eq!(
+        Codec::Cbor.decode::<Value>(&encoded).unwrap(),
+        Value::Str("\0AA==".into())
+    );
+}
+
+#[test]
 fn codecs_reject_truncated_and_trailing_data() {
     for (codec, valid) in [
         (Codec::Json, b"[17,1,2]".to_vec()),

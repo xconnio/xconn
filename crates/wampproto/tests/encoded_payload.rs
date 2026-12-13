@@ -61,15 +61,6 @@ fn call(payload: Payload) -> Call {
     }
 }
 
-fn binary(payload: &Payload) -> bool {
-    let (args, kwargs) = payload.to_parts().unwrap();
-    args.iter().flatten().any(|v| matches!(v, Value::Bytes(_)))
-        || kwargs
-            .iter()
-            .flat_map(HashMap::values)
-            .any(|v| matches!(v, Value::Bytes(_)))
-}
-
 /// Route one CALL received in `from` and serialize the INVOCATION in `to`; also return the
 /// INVOCATION's bytes with the payload built from values.
 fn routed(from: Codec, to: Codec, payload: Payload) -> (Payload, Result<Vec<u8>, String>, Vec<u8>) {
@@ -111,10 +102,6 @@ fn routed_payloads_are_written_like_decoded_ones() {
     for from in Codec::ALL {
         for to in Codec::ALL {
             for payload in payloads() {
-                if (from == Codec::Json || to == Codec::Json) && binary(&payload) {
-                    continue;
-                }
-
                 let (forwarded, bytes, expected) = routed(from, to, payload.clone());
                 assert_eq!(forwarded.codec(), Some(from), "{from:?} -> {to:?}");
                 // Kwargs alone go on the wire after empty args, which decode as such.
@@ -128,12 +115,12 @@ fn routed_payloads_are_written_like_decoded_ones() {
 }
 
 #[test]
-fn binary_payloads_are_refused_for_json() {
+fn binary_payloads_reach_json_as_nul_and_base64() {
     for from in [Codec::MsgPack, Codec::Cbor] {
         let payload = payloads().pop().unwrap();
-        let (forwarded, bytes, _) = routed(from, Codec::Json, payload);
-        assert!(forwarded.prepare(Codec::Json).is_ok());
-        assert!(bytes.unwrap_err().contains("JSON does not support binary"));
+        let (_, bytes, _) = routed(from, Codec::Json, payload);
+        let bytes = String::from_utf8(bytes.unwrap()).unwrap();
+        assert!(bytes.contains(r#""\u0000AAEC/w==""#), "{from:?}: {bytes}");
     }
 }
 

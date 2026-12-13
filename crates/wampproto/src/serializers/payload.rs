@@ -13,15 +13,6 @@ fn codec(id: u8) -> Result<Codec, Error> {
     Codec::from_id(id).ok_or_else(|| Error::new("unknown payload serializer"))
 }
 
-pub fn contains_binary(value: &Value) -> bool {
-    match value {
-        Value::Bytes(_) => true,
-        Value::List(v) => v.iter().any(contains_binary),
-        Value::Dict(v) => v.values().any(contains_binary),
-        _ => false,
-    }
-}
-
 pub fn encode(id: u8, payload: &Payload) -> Result<Option<Vec<u8>>, Error> {
     let args = payload.args.as_deref().unwrap_or_default();
     let kwargs = payload.kwargs.as_ref();
@@ -43,13 +34,7 @@ pub fn encode(id: u8, payload: &Payload) -> Result<Option<Vec<u8>>, Error> {
         fields.push(Value::Dict(kwargs.clone()));
     }
 
-    let value = Value::List(fields);
-
-    if id == 1 && contains_binary(&value) {
-        return Err(Error::new("JSON does not support binary values"));
-    }
-
-    Ok(Some(codec(id)?.encode(&value)?))
+    Ok(Some(codec(id)?.encode(&Value::List(fields))?))
 }
 
 pub fn decode(id: u8, data: &[u8]) -> Result<Payload, Error> {
