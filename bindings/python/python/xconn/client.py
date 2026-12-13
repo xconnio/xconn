@@ -1,5 +1,6 @@
 """Blocking Python API. Callbacks run in a Python worker pool, outside Rust."""
 
+import collections
 import itertools
 import logging
 import threading
@@ -62,6 +63,7 @@ class Session:
         self._callbacks, self._invocations = {}, {}
         self._tokens = itertools.count(1)
         self._executor = ThreadPoolExecutor(thread_name_prefix="xconn-handler")
+        self._queues, self._queues_lock = {}, threading.Lock()
         self._stopped = threading.Event()
         self._reader = threading.Thread(target=self._events, daemon=True, name="xconn-events")
         self._reader.start()
@@ -78,10 +80,14 @@ class Session:
                     break
 
                 if event["kind"] == "interrupt":
-                    invocation = self._invocations.get(event["id"])
+                    # An interrupt ends the whole call, including progressive invocations
+                    # still queued, whose own interrupts may arrive after they start.
+                    interrupted = self._invocations.get(event["id"])
 
-                    if invocation is not None:
-                        invocation._cancelled = True
+                    if interrupted is not None:
+                        for invocation in list(self._invocations.values()):
+                            if invocation._request == interrupted._request:
+                                invocation._cancelled = True
 
                     continue
 
@@ -99,12 +105,18 @@ class Session:
                         inv._send_progress_fn = lambda a, kw, invocation_id=event["id"]: self._request(
                             "invocation_progress", id=invocation_id, args=a, kwargs=kw
                         )
+                        inv._request = event["request"]
                         self._invocations[event["id"]] = inv
 
-                    self._executor.submit(self._dispatch, event, callback)
+                    self._submit(event, callback)
         except RuntimeError:
             pass
         finally:
+            # Drop handlers not yet started, as shutting down the pool does for its own queue.
+            with self._queues_lock:
+                for queue in self._queues.values():
+                    queue.clear()
+
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._stopped.set()
 
@@ -113,6 +125,46 @@ class Session:
                     callback()
                 except Exception:
                     logging.getLogger(__name__).exception("XConn disconnect handler failed")
+
+    def _submit(self, event, callback):
+        # One subscription's events, and one call's progressive invocations, run
+        # one at a time in arrival order; other work runs concurrently.
+        key = ("event", event["token"]) if event["kind"] == "event" else ("call", event["request"])
+        with self._queues_lock:
+            # A key stays queued while its drain runs, even with nothing left in it.
+            queue = self._queues.get(key)
+            if queue is not None:
+                queue.append((event, callback))
+                return
+
+            self._queues[key] = collections.deque([(event, callback)])
+
+        self._executor.submit(self._drain, key)
+
+    def _drain(self, key):
+        finished = False
+        try:
+            while True:
+                with self._queues_lock:
+                    queue = self._queues[key]
+                    if not queue:
+                        del self._queues[key]
+                        finished = True
+                        return
+
+                    event, callback = queue.popleft()
+
+                try:
+                    self._dispatch(event, callback)
+                except Exception:
+                    logging.getLogger(__name__).exception("XConn handler dispatch failed")
+        finally:
+            # A BaseException such as SystemExit must not strand the rest of the queue.
+            if not finished:
+                try:
+                    self._executor.submit(self._drain, key)
+                except RuntimeError:
+                    pass  # The session ended and its pool shut down.
 
     def _dispatch(self, event, callback):
         if event["kind"] == "event":
