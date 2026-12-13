@@ -1,8 +1,8 @@
 //! Pending jobs, completion notification and cancellation ownership.
 use crate::{
-    Result, Value, dispatch, id,
+    Result, Value, dispatch, id, is_server_method,
     resources::Output,
-    runtime,
+    runtime, server_runtime,
     values::{dictionary, string_field},
 };
 use futures_util::FutureExt;
@@ -45,11 +45,14 @@ pub fn submit(request: Value) -> u64 {
 }
 
 pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u64 {
+    let method = dictionary(&request).ok().and_then(|f| string_field(&f, "method").ok());
+    // Tasks a job spawns run where the job does, so a listener's sessions stay off the client runtime.
+    let runtime = match method.as_deref() {
+        Some(method) if is_server_method(method) => server_runtime(),
+        _ => runtime(),
+    };
     let abortable = !matches!(
-        dictionary(&request)
-            .ok()
-            .and_then(|f| string_field(&f, "method").ok())
-            .as_deref(),
+        method.as_deref(),
         Some(
             "connect"
                 | "connect_local"
@@ -74,7 +77,7 @@ pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u6
     });
     jobs().lock().unwrap().insert(handle, job.clone());
     let task_job = job.clone();
-    let task = runtime().spawn(async move {
+    let task = runtime.spawn(async move {
         let result = std::panic::AssertUnwindSafe(dispatch(request))
             .catch_unwind()
             .await

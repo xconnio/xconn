@@ -68,11 +68,11 @@ impl Router {
     }
 
     pub fn websocket(&self, addr: std::net::SocketAddr) -> Result<Server, Error> {
-        block_on(crate::server::Server::websocket(self.inner.clone(), addr)).map(Server)
+        super::session::server_block_on(crate::server::Server::websocket(self.inner.clone(), addr)).map(Server)
     }
 
     pub fn rawsocket(&self, addr: std::net::SocketAddr) -> Result<Server, Error> {
-        block_on(crate::server::Server::rawsocket(self.inner.clone(), addr)).map(Server)
+        super::session::server_block_on(crate::server::Server::rawsocket(self.inner.clone(), addr)).map(Server)
     }
 }
 

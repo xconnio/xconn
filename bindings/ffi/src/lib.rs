@@ -81,7 +81,8 @@ pub unsafe extern "C" fn xc_process(operation: u32, handle: u64, input: *const u
 /// isolate callback. A closed host port returns false and cancels the job.
 /// # Safety
 /// `message` must remain valid until `release` is called. `post` must copy any
-/// data it needs before returning. Both function pointers must remain callable
+/// data it needs before returning, and must not block: it runs on the worker that
+/// drives every client session. Both function pointers must remain callable
 /// for the process lifetime. Ownership of `message` transfers to this function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xc_notify(

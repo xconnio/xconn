@@ -7,11 +7,13 @@ use crate::{
 };
 use std::sync::OnceLock;
 
+/// Runs sessions. One worker keeps each message's task handoffs on one thread: waking a second
+/// costs more per round trip than it adds for a client's few sessions.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
             .enable_all()
             .build()
             .expect("create xconn runtime")
@@ -20,6 +22,21 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 
 pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     runtime().block_on(future)
+}
+
+/// Runs servers and listeners, and the sessions they accept, on a runtime of their own that is
+/// built on first use. A session opened to a router in this process is a client, so
+/// `Router::connect` stays on [`runtime`].
+pub(crate) fn server_block_on<F: std::future::Future>(future: F) -> F::Output {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("create xconn server runtime")
+        })
+        .block_on(future)
 }
 
 #[derive(Clone, Debug)]

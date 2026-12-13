@@ -41,7 +41,8 @@ pub struct Listener {
 
 impl Listener {
     pub fn bind(router: &super::router::Router, addr: std::net::SocketAddr) -> Result<Self, Error> {
-        block_on(crate::quic::Listener::bind(router.as_async().clone(), addr)).map(|inner| Self { inner })
+        super::session::server_block_on(crate::quic::Listener::bind(router.as_async().clone(), addr))
+            .map(|inner| Self { inner })
     }
 
     pub fn local_addr(&self) -> std::net::SocketAddr {

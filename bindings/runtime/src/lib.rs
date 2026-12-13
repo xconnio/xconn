@@ -31,15 +31,58 @@ pub use xconn::{Value, wampproto::messages::types::ByteArray};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+static CLIENT_WORKERS: OnceLock<usize> = OnceLock::new();
+
+/// Sets how many workers run client operations, before the first one starts; the default is
+/// one. A host whose callbacks can block a worker, like Python's on the GIL, needs more.
+pub fn set_client_workers(workers: usize) {
+    let _ = CLIENT_WORKERS.set(workers.max(1));
+}
+
+/// Runs client operations and the sessions they open.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
+        // One worker keeps each message's task handoffs on one thread: waking a second costs
+        // more per round trip than it adds for a client's few sessions.
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(*CLIENT_WORKERS.get_or_init(|| 1))
             .enable_all()
             .build()
             .expect("binding runtime")
     })
+}
+
+/// Runs routers and listeners, and the sessions they accept. Built on first use.
+fn server_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("binding server runtime")
+    })
+}
+
+/// Whether `method` starts or manages a router or listener, or attaches an accepted connection
+/// to a router. A session the host opens to its own router (`connect_local`) is a client.
+fn is_server_method(method: &str) -> bool {
+    matches!(
+        method,
+        "connect_base"
+            | "listen"
+            | "quic_listen"
+            | "webtransport_listen"
+            | "realm_add"
+            | "realm_alias"
+            | "realm_authorizer"
+            | "realm_remove"
+            | "role_add"
+            | "role_remove"
+            | "router_detach"
+            | "router_new"
+            | "router_stop"
+    )
 }
 
 fn id() -> u64 {
