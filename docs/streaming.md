@@ -12,7 +12,9 @@ let call = session.call("process").arg("first").stream_with(StreamOptions {
     progressive_results: true,
     ..Default::default()
 }).await?;
+
 call.end(vec!["last".into()], Default::default()).await?;
+
 while let Some(result) = call.receive().await? {
     println!("{:?}: progressive={}", result.args, result.is_progress());
 }
@@ -25,7 +27,7 @@ in `crates/xconn/examples`.
 
 ## Independent directions
 
-Progressive input defaults to disabled; progressive results default to enabled.
+By default, callers send one input and can receive multiple results.
 Set `progressive_input: true` to send multiple input chunks. Set
 `progressive_results: false` to request only the final response. The stream
 options override conflicting `progress` and `receive_progress` request options.
@@ -74,10 +76,10 @@ Progressive RPCs are separate from multiplexed transport byte streams.
 
 ## Language bindings
 
-All bindings use `stream()` as the execution terminal, with independent input
-and result controls. Do not append `send()`. Progressive input is off by
-default; progressive results are on. Final-only streams still receive a terminal
-success or application error.
+Start the call with `stream()` (`Stream()` in Go). Each binding lets you
+configure input and results independently. The default is one input with
+progressive results. A final-only call still reports success or an application
+error.
 
 | Binding | Default stream | Progressive input with final result only |
 | --- | --- | --- |

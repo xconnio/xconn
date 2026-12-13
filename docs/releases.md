@@ -1,7 +1,7 @@
 # Releases
 
 Use one version and one root Git tag for the native SDK, public Rust crates and
-language bindings. For example, `v0.6.0` releases version `0.1.6` everywhere.
+language bindings. For example, `v0.6.0` releases version `0.6.0` everywhere.
 The only additional tag is `bindings/go/v0.6.0`, required by Go for the module in
 `bindings/go`; CI creates it automatically after the SDK is published.
 
@@ -20,7 +20,7 @@ the workspace's pinned `rtc` patch; see [rtc patch](rtc-patch.md).
 ## Prepare and release
 
 1. Open **Actions → Prepare release → Run workflow**, select `main`, and enter
-   the new version without `v` (for example `0.1.6`). It opens a
+   the new version without `v` (for example `0.6.0`). It opens a
    `release/v0.6.0` branch and PR with package versions, local Rust dependency
    requirements, lockfiles, the installer default and changelog headings updated.
    It rejects versions that are not newer and never overwrites an existing branch.
@@ -30,14 +30,14 @@ the workspace's pinned `rtc` patch; see [rtc patch](rtc-patch.md).
    Verify with `python3 ci/release_version.py vVERSION`.
 3. Land the release preparation on main and wait for its checks.
 4. Open **Actions → Create release tag → Run workflow**, select `main`, and
-   enter the version without `v` (for example `0.1.6`). The workflow checks all
+   enter the version without `v` (for example `0.6.0`). The workflow checks all
    package versions and requires the latest main CI run for that commit to
    have succeeded. It creates a new tag and starts the release workflows.
 
    Alternatively, tag the reviewed main commit locally and push it:
 
    ```sh
-   git tag -a v0.6.0 -m 'XConn 0.1.6'
+   git tag -a v0.6.0 -m 'XConn 0.6.0'
    git push origin v0.6.0
    ```
 

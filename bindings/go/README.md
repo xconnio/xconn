@@ -10,6 +10,7 @@ Install Go, a C compiler and `pkg-config`, then run the native SDK installer onc
 ```sh
 curl -fL https://raw.githubusercontent.com/xconnio/xconn/main/scripts/install-xconn-sdk.sh -o install-xconn-sdk.sh
 sh install-xconn-sdk.sh
+
 go get github.com/xconnio/xconn/bindings/go
 go build ./...
 ```
@@ -28,8 +29,8 @@ installation paths and manual setups.
 
 ## Quick start
 
-Connect to an existing router that allows anonymous authentication and already
-has the procedure registered.
+This example requires a router that accepts anonymous connections to `realm1`
+and a callee registered for `example.echo`.
 
 ```go
 import (
@@ -50,6 +51,7 @@ func callEcho(ctx context.Context) error {
     if result.Err != nil {
         return result.Err
     }
+
     fmt.Println(result.ArgStringOr(0, ""))
     return nil
 }
@@ -61,11 +63,12 @@ transport options. Network clients default to CBOR. Set
 
 ## Source development
 
-
 ```sh
 cargo build --locked -p xconn-ffi --release
 python3 scripts/package-native.py --stage-only target/native
+
 export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
 cd bindings/go
 go test -race -count=1 -timeout=90s ./...
 ```
@@ -77,22 +80,39 @@ subpackages; no standalone Wampproto Go module is required.
 
 ## Embedded router
 
+Run this example inside a function that accepts a context `ctx` and returns an error.
+
 ```go
 router, err := xconn.NewRouter(nil)
-if err != nil { return err }
+if err != nil {
+    return err
+}
 defer router.Close()
-if err := router.AddRealm("realm1", nil); err != nil { return err }
+
+if err := router.AddRealm("realm1", nil); err != nil {
+    return err
+}
+
 session, err := xconn.ConnectInMemory(router, "realm1")
-if err != nil { return err }
+if err != nil {
+    return err
+}
 defer session.Close()
 
 registration := session.Register("example.echo", func(ctx context.Context, inv *xconn.Invocation) *xconn.Result {
     return xconn.NewResult(inv.Args()...)
 }).Send()
-if registration.Err != nil { return registration.Err }
+if registration.Err != nil {
+    return registration.Err
+}
+
 result := session.Call("example.echo").Arg("hello").SendContext(ctx)
-if result.Err != nil { return result.Err }
+if result.Err != nil {
+    return result.Err
+}
+
 fmt.Println(result.ArgStringOr(0, ""))
+return nil
 ```
 
 `NewServer(router, authenticator, nil)` exposes
@@ -240,6 +260,7 @@ The native crate also produces `libxconn_ffi.a`. To stage a static SDK:
 ```sh
 cargo build --locked --profile native -p xconn-ffi
 python3 scripts/package-native.py --stage-only --static --profile native target/native
+
 export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig"
 CGO_ENABLED=1 go build -tags xconn_static,netgo,osusergo \
   -ldflags "-linkmode external -extldflags '-static -Wl,--gc-sections'" ./path/to/application

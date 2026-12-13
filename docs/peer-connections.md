@@ -1,9 +1,8 @@
 # Managed direct connections
 
-A peer manager selects a path for new calls to one edge in a realm. The hub WAMP
-session stays connected; a separately authenticated WebRTC session is established
-in the background. Go clients manage this automatically; the public object remains
-a `Session`. No additional connection wrapper is required.
+The peer manager keeps a WAMP session open to the hub while it establishes
+a separately authenticated WebRTC session to the edge. It selects a path for
+each new call. Go clients use the same `Session` for both paths.
 
 ## Go
 
@@ -30,6 +29,7 @@ edgeClient := &xconn.Client{
     Authenticator: edgeAuthenticator,
     RoutedOnly: true,
 }
+
 upstream, err := edgeClient.Connect(ctx, hubURL, "office-pc")
 if err != nil {
     return err
@@ -157,16 +157,16 @@ that token and a new offer, and returns the answer. Registering it is optional: 
 edge that cannot register it still accepts connections, which then do not survive
 network changes.
 
-Candidates use the existing connection-ID-correlated signaling protocol:
+Peers use the connection ID to match ICE candidates to a connection.
 
 ```text
 io.xconn.peer.offerer_candidates      client -> edge
 io.xconn.peer.answerer_candidates     edge -> client
 ```
 
-`resolve` is registered after the provider starts and is unregistered on endpoint
-closure or signaling-session loss. Registration ownership supplies presence, so
-this slice does not need a directory service or changes to WAMP HELLO.
+The edge registers `resolve` when the provider starts. Closing the endpoint
+or losing the signaling session removes the registration. Clients can use
+this registration to discover the edge without a separate directory service.
 
 Applications must restrict registration of these procedures to their edge and
 configure permissions for discovery, offers, ICE restarts, and candidate
@@ -195,8 +195,10 @@ let managed = peer::connect(
     || Ok(Box::new(Codec::Cbor)),
     || Ok(Box::new(AnonymousAuthenticator::default())),
 )?;
+
 let session = managed.session_for("app.echo")?;
 let result = session.call("app.echo").arg("hello").send().await?;
+
 managed.close().await; // hub remains open
 endpoint.close().await;
 ```

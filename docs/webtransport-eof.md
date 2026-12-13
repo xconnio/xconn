@@ -1,22 +1,24 @@
 # WebTransport graceful EOF dependency issue
 
-This was found with the earlier Quion 0.2.2 / webtrans-quion 0.6.0 backend and
-has not yet been rechecked in a browser against the current wtransport/quinn
-backend. Quinn sends no STOP_SENDING for a stream that was read to its end, so
-the race is expected to be gone. Under Quion, the native server path had a race: a browser can receive its complete reply but have `writeEof()` reject
-with `WebTransportError: Received STOP_SENDING` during graceful stream shutdown.
-The receiver's drop path sends STOP_SENDING even after EOF. Waiting for the
-server's outgoing FIN acknowledgement did not reliably eliminate the failure,
-so Core does not carry that workaround or suppress transport errors.
+With Quion 0.2.2 and webtrans-quion 0.6.0, a browser could receive the
+complete reply and still see `writeEof()` fail with
+`WebTransportError: Received STOP_SENDING`. Dropping the receiver sent
+`STOP_SENDING` even after EOF. Waiting for the server's FIN acknowledgement
+did not reliably prevent the error.
 
-With a connected browser `WebTransportConnection` and a native raw echo server,
-this ordering reproduces the failure:
+The current wtransport/Quinn backend does not send `STOP_SENDING` after a
+complete read. Browser verification is still pending.
+
+To reproduce the original failure, connect a browser `WebTransportConnection`
+to a native raw echo server and run these operations in order.
 
 ```js
 const stream = await connection.openStream();
+
 try {
     await stream.write(new Uint8Array([0, 255, 42]));
     await stream.read();
+
     await stream.writeEof(); // May reject after the server reads EOF and drops its stream.
     await stream.read();
 } finally {

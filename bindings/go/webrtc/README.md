@@ -10,6 +10,7 @@ For source development, run the local router/provider/client example:
 ```sh
 cargo build --locked -p xconn-ffi --release
 python3 scripts/package-native.py --stage-only target/native
+
 export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 go -C bindings/go run ./examples/webrtc
 ```
@@ -27,21 +28,34 @@ import (
     rtc "github.com/xconnio/xconn/bindings/go/webrtc"
 )
 
-ctx := context.Background()
-signaling, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080/ws", "realm1")
-// Check err and arrange to close signaling.
-session, err := rtc.ConnectWAMPContext(ctx, &rtc.ClientConfig{
-    Session: signaling,
-    Realm: "realm1",
-    Serializer: xconn.CBORSerializerSpec,
-    ProcedureWebRTCOffer: "io.xconn.webrtc.offer",
-    TopicAnswererOnCandidate: "io.xconn.webrtc.to_provider",
-    TopicOffererOnCandidate: "io.xconn.webrtc.to_client",
-    ConnectTimeout: 15 * time.Second,
-    OpenTimeout: 10 * time.Second,
-})
-// Check err. Existing WAMP request builders are available directly:
-result := session.Call("com.example.echo").Arg("hello").SendContext(ctx)
+func callEcho() error {
+    ctx := context.Background()
+    signaling, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080/ws", "realm1")
+    if err != nil {
+        return err
+    }
+    defer signaling.Close()
+
+    session, err := rtc.ConnectWAMPContext(ctx, &rtc.ClientConfig{
+        Session: signaling,
+        Realm: "realm1",
+        Serializer: xconn.CBORSerializerSpec,
+        ProcedureWebRTCOffer: "io.xconn.webrtc.offer",
+        TopicAnswererOnCandidate: "io.xconn.webrtc.to_provider",
+        TopicOffererOnCandidate: "io.xconn.webrtc.to_client",
+        ConnectTimeout: 15 * time.Second,
+        OpenTimeout: 10 * time.Second,
+    })
+    if err != nil {
+        return err
+    }
+
+    defer session.Connection().CloseContext(ctx)
+    defer session.CloseContext(ctx)
+
+    result := session.Call("com.example.echo").Arg("hello").SendContext(ctx)
+    return result.Err
+}
 ```
 
 Create the provider with `NewWebRTCHandler()` and `SetupContext(ctx, &ProviderConfig{...})`.

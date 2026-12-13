@@ -1,84 +1,99 @@
 # Result payloads
 
-Every client language uses `Result` for a successful RPC payload, both as the
-handler's reply and as the caller's received value. Streams yield the same
-`Result` type for intermediate and final replies.
-
-A Result exposes positional arguments, keyword arguments, received details and
-[typed payload accessors](payload.md). Constructors follow native language
-conventions; optional list/map fields preserve omission where the language runtime
-already supports that distinction.
+A handler returns a `Result` to the caller. Progressive calls use the same
+type for intermediate and final replies. Each result exposes positional
+arguments, keyword arguments, protocol details and [typed accessors](payload.md).
+Where the language distinguishes an omitted collection from an empty one,
+the constructor preserves that distinction.
 
 ## Handler replies
 
-Python:
+The first example in each language returns a positional greeting and a
+keyword argument named `count`. The second shows an alternative constructor.
+Choose one form per reply.
+
+### Python
 
 ```python
 from xconn import Result
 
 return Result(args=["hello"], kwargs={"count": 1})
-# Variadic convenience constructor:
+```
+
+```python
 return Result.create("hello", count=1)
 ```
 
-JavaScript / TypeScript:
+### JavaScript and TypeScript
 
 ```js
 return new Result(["hello"], { count: 1 });
-// Positional convenience constructor:
+```
+
+```js
 return Result.create("hello");
 ```
 
-Dart:
+### Dart
 
 ```dart
 return Result(args: ['hello'], kwargs: {'count': 1});
-// Positional-list convenience constructor:
+```
+
+```dart
 return Result.create(['hello'], {'count': 1});
 ```
 
-Go:
+### Go
 
 ```go
-return &xconn.Result{Args: []any{"hello"}, Kwargs: map[string]any{"count": 1}}
-// Variadic positional constructor:
+return &xconn.Result{
+    Args:   []any{"hello"},
+    Kwargs: map[string]any{"count": 1},
+}
+```
+
+```go
 return xconn.NewResult("hello")
 ```
 
-Rust:
+### Rust
+
+Use the alias `RpcResult` to distinguish `xconn::Result` from `std::result::Result`.
 
 ```rust
 use xconn::Result as RpcResult;
-RpcResult::arg("hello")
-// Positional and keyword arguments:
-RpcResult::new(vec!["hello".into()], std::collections::HashMap::from([("count".into(), 1.into())]))
+
+RpcResult::new(
+    vec!["hello".into()],
+    std::collections::HashMap::from([("count".into(), 1.into())]),
+)
 ```
 
-Rust also offers Result::args, Result::kwarg, Result::kwargs and Default.
-The local RpcResult alias avoids confusing this payload with std::result::Result;
-the public payload type is xconn::Result.
+```rust
+RpcResult::arg("hello")
+```
+
+Rust also provides `Result::args`, `Result::kwarg`, `Result::kwargs` and `Default`.
 
 ## Received values and errors
 
-The naming cleanup preserves the existing error channels:
-
-| Language | Call execution | Application errors |
+| Language | Call result | Application errors |
 | --- | --- | --- |
-| Python | Result or awaitable Result | ApplicationError exception |
-| JS / TS | Promise<Result> | Rejected Promise with ApplicationError |
-| Dart | Future<Result> | ApplicationError exception |
-| Go | *Result | Result.Err is an error; WAMP errors retain *xconn.Error |
-| Rust | std::result::Result<xconn::Result, xconn::Error> | Payload.error holds WampError; transport/runtime errors use Err |
+| Python | `Result` or awaitable `Result` | Raises `ApplicationError` |
+| JavaScript and TypeScript | `Promise<Result>` | Rejects with `ApplicationError` |
+| Dart | `Future<Result>` | Throws `ApplicationError` |
+| Go | `*Result` | `Result.Err` holds a `*xconn.Error` for WAMP errors |
+| Rust | `std::result::Result<xconn::Result, xconn::Error>` | The payload's `error` field holds a `WampError`. Transport and runtime failures return `Err`. |
 
-In Go, NewResultError(uri, args...) constructs an error reply with a native
-*xconn.Error stored in Result.Err. Rust Result::error(uri) constructs a WAMP error
-reply; Result::no_result() retains the existing progressive-input sentinel.
-These error helpers are explicit; a successful payload has no error.
+In Go, use `NewResultError(uri, args...)` to return an error reply. In Rust,
+use `Result::error(uri)` for a WAMP error or `Result::no_result()` to keep a
+progressive invocation open without replying.
 
-Result details describe received protocol metadata. Use the dedicated progress
-APIs for progress replies; metadata is not a portable mechanism for sending
-arbitrary application fields. Use kwargs for application data.
+Use keyword arguments for application data. The `details` field describes
+received protocol metadata. Use the [progress APIs](streaming.md) to send
+intermediate replies.
 
-A handler can forward a nested call's received Result directly, including the
-existing error representation in Go/Rust. Python/JS/Dart naturally propagate
-application exceptions when awaiting nested calls.
+A handler can return the result of a nested call directly. Go and Rust retain
+the error in the result. In Python, JavaScript and Dart, awaiting the nested
+call propagates application exceptions.

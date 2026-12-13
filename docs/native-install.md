@@ -9,6 +9,7 @@ It installs the SDK only; it does not install prerequisite packages.
 ```sh
 curl -fL https://raw.githubusercontent.com/xconnio/xconn/main/scripts/install-xconn-sdk.sh -o install-xconn-sdk.sh
 sh install-xconn-sdk.sh
+
 go get github.com/xconnio/xconn/bindings/go
 go build ./...
 ```
@@ -99,6 +100,7 @@ For source development from the repository root:
 ```sh
 cargo build --locked --release -p xconn-ffi
 python3 scripts/package-native.py --stage-only target/native
+
 export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 go -C bindings/go test -race ./...
 ```
@@ -120,6 +122,7 @@ The native crate also produces `libxconn_ffi.a`. To stage a static SDK:
 ```sh
 cargo build --locked --profile native -p xconn-ffi
 python3 scripts/package-native.py --stage-only --static --profile native target/native
+
 export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig"
 CGO_ENABLED=1 go build -tags xconn_static,netgo,osusergo \
   -ldflags "-linkmode external -extldflags '-static -Wl,--gc-sections'" ./path/to/application
@@ -156,6 +159,7 @@ MINGW64 shell, replacing `/c/path/to/sdk` with the extracted SDK directory:
 export CGO_ENABLED=1
 export CC=gcc
 export PKG_CONFIG_PATH="$(cygpath -m /c/path/to/sdk/lib/pkgconfig)"
+
 go build -tags xconn_static ./...
 ```
 
@@ -181,6 +185,7 @@ To build and validate the archive on a Linux x86-64 host with that NDK installed
 ```sh
 rustup target add aarch64-linux-android
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+
 ci/build-android-sdk.sh target/android-native-dist
 ci/test-android-sdk.sh target/android-native-dist
 ```

@@ -1,6 +1,6 @@
 # Dart client binding
 
-The package provides Future-based WAMP clients over Rust networking.
+The Dart client uses `Future` for asynchronous WAMP operations and Rust for networking.
 
 Install with `dart pub add xconn` or `flutter pub add xconn`.
 The first build downloads the native library automatically; see the supported
@@ -13,6 +13,7 @@ import "package:xconn/xconn.dart";
 
 Future<void> main() async {
   final session = await connectAnonymous("ws://127.0.0.1:8080", "realm1");
+
   try {
     print((await session.call("example.echo").arg("hello").send()).args);
   } finally {
@@ -52,6 +53,7 @@ adapters and concurrent isolates are tested against the original Go router.
 ```sh
 cd bindings/dart
 dart pub get --enforce-lockfile
+
 dart format --output=none --set-exit-if-changed --line-length 120 .
 dart analyze --fatal-infos
 XCONN_REFERENCE_GO_BIN=/path/to/original-go-reference dart test
@@ -122,6 +124,7 @@ See the [cross-language streaming API](https://github.com/xconnio/xconn/blob/mai
 ```dart
 final call = await session.call("example.process").arg("input")
     .stream(timeout: const Duration(seconds: 30));
+
 try {
   await for (final result in call.results()) {
     print(result.args);
@@ -144,8 +147,10 @@ result before processing the next one.
 import 'package:xconn/quic.dart';
 
 final connection = await QUICConnection.connect('host:443', serverName: 'host');
+
 try {
   final session = await connection.openSession('realm');
+
   try {
     print((await session.call('echo').arg('hello').send()).args);
   } finally {
@@ -174,19 +179,24 @@ the server identity using system roots or an explicit DER `certificate`.
 
 ```dart
 import 'dart:typed_data';
+
 import 'package:xconn/webrtc.dart';
 import 'package:xconn/xconn.dart';
 
 final signaling = await Client().connect('wss://router/ws', 'realm');
+
 try {
   final peer = await WebRTCConnection.connect(signaling, 'realm', const WebRTCOptions(
     offerProcedure: 'offer',
     remoteCandidatesTopic: 'to-client',
     localCandidatesTopic: 'to-provider',
   ));
+
   try {
     print((await peer.call('echo').arg('hello').send()).args);
+
     final channel = await peer.connection.openChannel('files');
+
     try {
       await channel.writeMessage(Uint8List.fromList([1, 2, 3]));
     } finally {

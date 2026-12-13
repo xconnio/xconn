@@ -1,6 +1,8 @@
 # RPC throughput
 
-`crates/xconn/examples/rpc_throughput.rs` measures calls per second through one router: 64 callers, callees that echo, round-robin over the callees of each realm.
+`crates/xconn/examples/rpc_throughput.rs` measures calls per second through one
+router. It starts 64 callers and distributes calls among echo handlers in each
+realm in round-robin order.
 
 ```sh
 cargo build --release --locked -p xconn --example rpc_throughput
@@ -19,12 +21,18 @@ $bench ws 8 1 64 1024 2000 cbor
 
 Output is one CSV row: `transport,workers,realms,callees,payload,codec,in_flight,total_calls,seconds,rpcs_per_second`.
 
-Compare 1 realm with 64 realms to see realm contention. Pick one logical CPU per physical core (`lscpu -e=CPU,CORE`), and compare medians of several runs.
+Compare runs with one realm and 64 realms to measure contention. Use
+`lscpu -e=CPU,CORE` to select one logical CPU per physical core. Compare the
+median throughput over several runs.
 
 ## Router in its own process
 
+Run the commands in separate terminals. Set `bench` in both shells and replace
+`PORT` with the port printed by the server.
+
 ```sh
 taskset -c 0,2,4,6 $bench serve rs 4 1     # transport workers realms; prints its URL
+
 taskset -c 8,10,12,14 $bench rs://127.0.0.1:PORT 4 1 64 int 2048 msgpack 8
 ```
 

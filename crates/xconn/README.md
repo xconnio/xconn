@@ -1,8 +1,7 @@
 # XConn for Rust
 
-Async and blocking WAMP clients and routers using the sans-I/O `wampproto`
-engine. Network I/O and execution live here; protocol state and serialization
-remain in `wampproto`.
+XConn provides asynchronous and blocking WAMP clients and routers. It handles
+network I/O and scheduling. The `wampproto` crate manages protocol state and serialization.
 
 ## Client
 
@@ -12,8 +11,10 @@ use xconn::client::connect_anonymous;
 #[tokio::main]
 async fn main() -> Result<(), xconn::Error> {
     let session = connect_anonymous("ws://localhost:8080/ws", "realm1").await?;
+
     let result = session.call("example.echo").arg("hello").await?;
     println!("{:?}", result.args);
+
     session.leave().await
 }
 ```
@@ -27,14 +28,18 @@ use xconn::router::{RealmConfig, Router};
 # async fn example() -> Result<(), xconn::Error> {
 let router = Router::new();
 router.add_realm("realm1", RealmConfig::default())?;
+
 let session = router.connect_internal(
     "realm1", "backend", "trusted", Box::new(Codec::Json),
 ).await?;
+
 session.register("example.echo", |invocation| async move {
     RpcResult::new(invocation.args, invocation.kwargs)
 }).send().await?;
+
 let result = session.call("example.echo").arg("hello").send().await?;
 assert!(result.error.is_none());
+
 session.leave().await?;
 router.close();
 # Ok(())

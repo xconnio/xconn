@@ -8,9 +8,10 @@ Reusable native Rust WebRTC data transport with optional WAMP integration.
   independent WAMP sessions on one connection, signaling provider/client using
   the existing xconn-webrtc-go offer/candidate wire format.
 
-The transport layer does not depend on WAMP or xconn when built using
-`cargo check -p xconn-webrtc --no-default-features`. Language bindings can share this implementation. Binding adapters will be
-introduced in later milestones.
+Disable the default `wamp` feature to use the raw transport without XConn or
+WAMP. Applications that use only the `xconn` crate do not need the WebRTC stack.
+
+Run these checks from the workspace root.
 
 ```sh
 cargo test -p xconn-webrtc --all-features
@@ -18,12 +19,10 @@ cargo clippy -p xconn-webrtc --all-features --all-targets -- -D warnings
 cargo check -p xconn-webrtc --no-default-features
 ```
 
-Run these commands from the xconn workspace root. The WAMP engine is included under `crates/wampproto`. Normal xconn package builds do not depend
-on this crate or the WebRTC stack. Consumers can depend on xconn-webrtc separately
-and disable its default `wamp` feature for raw transport use. Tests establish real
-local WebRTC connections, exchange multi-chunk payloads and raw packets, open two
-WAMP sessions using different serializers on one connection, close those sessions
-independently, and run the complete WAMP offer/answer signaling flow.
+The tests establish local WebRTC connections, exchange raw packets and
+multi-chunk payloads, and exercise WAMP offer and answer signaling. They also
+verify that two WAMP sessions can share a connection, use different serializers
+and close independently.
 
 This initial native adapter uses the Tokio-based webrtc 0.14 API. WebRTC backend
 upgrades can be made behind this library's API. WAMP signaling uses trickle ICE in both directions and buffers early remote
@@ -50,6 +49,7 @@ cargo run -p xconn-webrtc --example wamp
 
 ```rust
 use std::time::Duration;
+
 use xconn_webrtc::wamp::Timeouts;
 
 let timeouts = Timeouts {

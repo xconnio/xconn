@@ -15,7 +15,9 @@ their respective types. Raw argument containers are still available.
 | List | `list` | `List` | `List` | `List` | `list` |
 | String-keyed dictionary | `dict` | `Dict` | `Map` | `Dict` | `dict` |
 
-Use `arg`/`kwarg` prefixes with the language's casing. Examples:
+Use `arg` to read a positional argument and `kwarg` to read a keyword argument.
+The examples read the first argument as a string and use zero as the default
+for `count`.
 
 ```python
 name = invocation.arg_str(0)
@@ -39,18 +41,19 @@ count := event.KwargInt64Or("count", 0)
 
 ```rust
 use xconn::Payload;
+
 let name = invocation.arg_str(0)?;
 let count = event.kwarg_int_or("count", 0);
 ```
 
 ## Binary values in JSON
 
-JSON carries binary values as the WAMP spec's "Binary support in JSON" describes: a
-string of a NUL character followed by the bytes in base64. Bytes `[0, 1, 2, 255]`
-travel as `"\u0000AAEC/w=="`, and such a string decodes back to bytes. A JSON client
-can call a CBOR client with binary values, and the reverse. The spec reserves the
-NUL prefix for binary: a string that starts with NUL followed by valid base64 reaches
-a JSON client, and comes back from it, as bytes. Other NUL strings stay strings.
+WAMP encodes binary values in JSON as a NUL character followed by base64 data.
+For example, the bytes `[0, 1, 2, 255]` travel as `"\u0000AAEC/w=="`.
+This lets JSON and CBOR clients exchange bytes in either direction.
+
+The NUL prefix is reserved. A JSON string with this prefix and valid base64
+decodes to bytes. Other strings that start with NUL remain strings.
 
 ## Conversion rules
 
