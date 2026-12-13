@@ -9,11 +9,11 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use wampproto::messages::payload::Payload;
 use wampproto::serializers::codec::Codec;
 use wampproto::{
@@ -148,13 +148,109 @@ const WRITE_BATCH_BYTES: usize = 64 * 1024;
 enum Outgoing {
     Frame(Vec<u8>),
     Message(Arc<dyn Message>),
+    /// Replaces everything still queued. The writer stops after sending it.
+    Goodbye(Arc<dyn Message>),
+}
+
+const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
+/// Maximum number of messages queued for a client. Bounds messages built by the router, which
+/// have no encoded size to count.
+const MAX_QUEUED_MESSAGES: usize = 65_536;
+
+impl Outgoing {
+    /// Returns the approximate encoded size: the received payload plus a fixed allowance.
+    fn size(&self) -> usize {
+        match self {
+            Outgoing::Frame(data) => data.len(),
+            Outgoing::Message(message) | Outgoing::Goodbye(message) => {
+                64 + message.payload().map_or(0, Payload::encoded_len)
+            }
+        }
+    }
+}
+
+/// Limits beyond which a client is a slow consumer. A slow consumer receives GOODBYE and is
+/// disconnected, so no other client waits for it and no message is lost unnoticed.
+#[derive(Clone, Copy)]
+struct SlowConsumerLimits {
+    max_queued_bytes: usize,
+    write_deadline: Duration,
+}
+
+impl Default for SlowConsumerLimits {
+    fn default() -> Self {
+        Self {
+            max_queued_bytes: 16 * 1024 * 1024,
+            write_deadline: Duration::from_secs(10),
+        }
+    }
+}
+
+struct QueueState {
+    bytes: AtomicUsize,
+    messages: AtomicUsize,
+    max_bytes: usize,
+    closing: AtomicBool,
+    closed: Notify,
+}
+
+impl QueueState {
+    fn full(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) >= self.max_bytes
+            || self.messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES
+    }
+}
+
+/// Outgoing messages of one client. Queuing never waits for the client.
+struct Queue {
+    sender: mpsc::UnboundedSender<Outgoing>,
+    state: Arc<QueueState>,
+}
+
+impl Queue {
+    /// Queues `item`. Items the router sends on its own account (`own`) are always queued.
+    /// Otherwise, when the queue is full, the session is closed with GOODBYE
+    /// `xconn.close.slow_consumer` instead. Only the queued total is compared, so a single
+    /// large message is always accepted.
+    fn push(&self, item: Outgoing, own: bool) -> Result<(), Error> {
+        if self.state.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !own && self.state.full() {
+            self.close(Arc::new(Goodbye {
+                details: HashMap::from([(
+                    "message".into(),
+                    Value::Str("too many messages were waiting to be sent".into()),
+                )]),
+                reason: SLOW_CONSUMER.into(),
+            }));
+            return Ok(());
+        }
+
+        let size = item.size();
+        self.state.bytes.fetch_add(size, Ordering::Relaxed);
+        self.state.messages.fetch_add(1, Ordering::Relaxed);
+        self.sender.send(item).map_err(|_| Error::new("recipient unavailable"))
+    }
+
+    /// Sends `goodbye` in place of everything still queued and ends the session.
+    fn close(&self, goodbye: Arc<dyn Message>) {
+        if self.state.closing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let goodbye = Outgoing::Goodbye(goodbye);
+        self.state.bytes.fetch_add(goodbye.size(), Ordering::Relaxed);
+        self.state.messages.fetch_add(1, Ordering::Relaxed);
+        let _ = self.sender.send(goodbye);
+        self.state.closed.notify_one();
+    }
 }
 
 struct Client {
     attachment: Arc<()>,
     details: SessionDetails,
     codec: Codec,
-    outgoing: mpsc::Sender<Outgoing>,
+    outgoing: Queue,
 }
 
 struct Realm {
@@ -210,6 +306,16 @@ impl Realm {
     /// Queue a message for its recipient's writer task, which encodes it. A message the
     /// recipient's encoding can't hold fails here, so the writer never has to drop the session.
     fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
+        self.queue(recipient, message, false)
+    }
+
+    /// Queues a message the router sends on its own account, which is never refused.
+    fn deliver_own(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
+        self.queue(recipient, message, true)
+    }
+
+    /// Queues `message` for `recipient`, as `Queue::push` does.
+    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<(), Error> {
         if let Some(client) = self.clients.get(&recipient) {
             if client.codec == Codec::Json {
                 for field in message.wire() {
@@ -219,10 +325,7 @@ impl Realm {
                 }
             }
 
-            client
-                .outgoing
-                .try_send(Outgoing::Message(message))
-                .map_err(|_| Error::new("recipient unavailable or queue full"))?;
+            return client.outgoing.push(Outgoing::Message(message), own);
         }
 
         Ok(())
@@ -259,8 +362,16 @@ impl Realm {
                     .finish_invocation(routed.recipient, interrupt.request_id);
             }
 
-            let _ = self.deliver_shared(routed.recipient, routed.message.into());
+            let _ = self.deliver_own(routed.recipient, routed.message.into());
         }
+    }
+
+    /// Sends `goodbye` to client `id` in place of everything queued for it, then detaches it.
+    fn close_client(&mut self, id: i64, goodbye: Arc<dyn Message>) {
+        if let Some(client) = self.clients.get(&id) {
+            client.outgoing.close(goodbye);
+        }
+        self.detach(id);
     }
 
     fn detach(&mut self, id: i64) {
@@ -423,6 +534,7 @@ pub const ROUTER_AUTH_METHOD: &str = "router";
 #[derive(Clone, Default)]
 pub struct Router {
     keepalive: Option<(Duration, Duration)>,
+    slow_consumer_limits: SlowConsumerLimits,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<Mutex<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -440,6 +552,25 @@ impl Router {
             return Err(Error::new("keepalive interval and timeout must be positive"));
         }
         self.keepalive = Some((interval, timeout));
+        Ok(self)
+    }
+
+    /// Sets the limits beyond which a client is disconnected as a slow consumer: more than
+    /// `max_queued_bytes` waiting to be sent to it, or a single write blocking for longer than
+    /// `write_deadline`. The defaults are 16 MiB and 10 seconds. In-process sessions have no
+    /// write deadline.
+    pub fn with_slow_consumer_limits(
+        mut self,
+        max_queued_bytes: usize,
+        write_deadline: Duration,
+    ) -> Result<Self, Error> {
+        if max_queued_bytes == 0 || write_deadline.is_zero() {
+            return Err(Error::new("slow consumer limits must be positive"));
+        }
+        self.slow_consumer_limits = SlowConsumerLimits {
+            max_queued_bytes,
+            write_deadline,
+        };
         Ok(self)
     }
 
@@ -783,13 +914,23 @@ impl Router {
         let metadata = details.clone();
         let session = details.clone();
         let attachment = Arc::new(());
-        let (outgoing, mut incoming) = mpsc::channel::<Outgoing>(256);
+        let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
+        let limits = self.slow_consumer_limits;
+        let queue_state = Arc::new(QueueState {
+            bytes: AtomicUsize::new(0),
+            messages: AtomicUsize::new(0),
+            max_bytes: limits.max_queued_bytes,
+            closing: AtomicBool::new(false),
+            closed: Notify::new(),
+        });
+        let outgoing = Queue {
+            sender,
+            state: queue_state.clone(),
+        };
         let network_peer = welcome.is_some();
         if let Some(welcome) = welcome {
             // Queue WELCOME first. It will only be sent if the session attaches.
-            outgoing
-                .try_send(Outgoing::Frame(welcome))
-                .map_err(|error| Error::new(error.to_string()))?;
+            outgoing.push(Outgoing::Frame(welcome), true)?;
         }
         let attached = {
             // A realm may have been removed while this peer was authenticating.
@@ -878,22 +1019,34 @@ impl Router {
 
         let output_peer = peer.clone();
         let output_serializer = serializer.clone();
+        let writer_state = queue_state.clone();
+        // An in-process peer is part of the application and may block without a deadline.
+        let write_deadline = network_peer.then_some(limits.write_deadline);
         let mut writer = AbortTask(tokio::spawn(async move {
             // Messages queued while the last batch was written go out together.
             let mut queued = Vec::with_capacity(WRITE_BATCH);
 
             while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
+                // Messages count against the limits until they have been written.
+                let size: usize = queued.iter().map(Outgoing::size).sum();
+                let count = queued.len();
                 let mut batch = Vec::with_capacity(queued.len());
                 let mut bytes = 0;
 
                 for outgoing in queued.drain(..) {
                     let data = match outgoing {
+                        Outgoing::Goodbye(goodbye) => {
+                            let goodbye = output_serializer.serialize(goodbye.as_ref())?;
+                            write_within(output_peer.as_ref(), vec![goodbye], write_deadline).await?;
+                            return Ok(());
+                        }
+                        _ if writer_state.closing.load(Ordering::Acquire) => continue,
                         Outgoing::Frame(data) => data,
                         Outgoing::Message(message) => match output_serializer.serialize(message.as_ref()) {
                             Ok(data) => data,
                             Err(e) => {
                                 // Messages queued before this one still reach the client.
-                                output_peer.write_batch(batch).await?;
+                                write_within(output_peer.as_ref(), batch, write_deadline).await?;
                                 return Err::<(), Error>(e.into());
                             }
                         },
@@ -904,14 +1057,17 @@ impl Router {
                     // A transport holds its writer for a whole batch, so keep pings from waiting
                     // behind many large messages.
                     if bytes >= WRITE_BATCH_BYTES {
-                        output_peer.write_batch(std::mem::take(&mut batch)).await?;
+                        let batch = std::mem::take(&mut batch);
+                        write_within(output_peer.as_ref(), batch, write_deadline).await?;
                         bytes = 0;
                     }
                 }
 
                 if !batch.is_empty() {
-                    output_peer.write_batch(batch).await?;
+                    write_within(output_peer.as_ref(), batch, write_deadline).await?;
                 }
+                writer_state.bytes.fetch_sub(size, Ordering::Relaxed);
+                writer_state.messages.fetch_sub(count, Ordering::Relaxed);
             }
 
             Ok::<(), Error>(())
@@ -925,6 +1081,9 @@ impl Router {
                 data = peer.read() => data,
                 _ = &mut writer.0 => {
                     break Err(Error::new("writer stopped"));
+                }
+                _ = queue_state.closed.notified() => {
+                    break Err(Error::new("session closed by the router"));
                 }
             };
             let msg = match data.and_then(|v| serializer.deserialize(v).map_err(Error::from)) {
@@ -1001,8 +1160,7 @@ impl Router {
             let goodbye: Arc<dyn Message> = Arc::new(goodbye);
 
             for id in ids {
-                let _ = realm.deliver_shared(id, goodbye.clone());
-                realm.detach(id);
+                realm.close_client(id, goodbye.clone());
             }
         }
 
@@ -1069,7 +1227,7 @@ impl Realm {
                 let event: Arc<dyn Message> = delivery.event.into();
 
                 for recipient in delivery.recipients {
-                    let _ = self.deliver_shared(recipient, event.clone());
+                    let _ = self.deliver_own(recipient, event.clone());
                 }
             }
         }
@@ -1195,15 +1353,9 @@ impl Realm {
                         details.insert("message".into(), value.clone());
                     }
 
+                    let goodbye: Arc<dyn Message> = Arc::new(Goodbye { details, reason });
                     for id in &targets {
-                        let _ = self.deliver(
-                            *id,
-                            Goodbye {
-                                details: details.clone(),
-                                reason: reason.clone(),
-                            },
-                        );
-                        self.detach(*id);
+                        self.close_client(*id, goodbye.clone());
                     }
 
                     if call.procedure == "wamp.session.kill" {
@@ -1346,14 +1498,13 @@ impl Router {
         let ids: Vec<_> = realm.clients.keys().copied().collect();
 
         for id in ids {
-            let _ = realm.deliver(
+            realm.close_client(
                 id,
-                Goodbye {
+                Arc::new(Goodbye {
                     details: HashMap::new(),
                     reason: "wamp.close.close_realm".into(),
-                },
+                }),
             );
-            realm.detach(id);
         }
 
         Ok(())
@@ -1392,6 +1543,17 @@ impl Drop for Attachment {
             });
         }
     }
+}
+
+/// Writes `batch` to `peer`. Fails if the write takes longer than `deadline`, so a client that
+/// has stopped reading cannot hold its session open.
+async fn write_within(peer: &dyn Peer, batch: Vec<Vec<u8>>, deadline: Option<Duration>) -> Result<(), Error> {
+    let Some(deadline) = deadline else {
+        return peer.write_batch(batch).await;
+    };
+    tokio::time::timeout(deadline, peer.write_batch(batch))
+        .await
+        .map_err(|_| Error::new("write deadline exceeded"))?
 }
 
 struct AbortTask(tokio::task::JoinHandle<Result<(), Error>>);
@@ -1524,14 +1686,13 @@ impl Router {
             return Err(Error::new("no such session"));
         }
 
-        realm.deliver(
+        realm.close_client(
             id,
-            Goodbye {
+            Arc::new(Goodbye {
                 details: HashMap::new(),
                 reason: reason.into(),
-            },
-        )?;
-        realm.detach(id);
+            }),
+        );
         Ok(())
     }
 }
