@@ -79,6 +79,26 @@ struct State {
     closing: bool,
 }
 
+// Dropping the last session aborts the receive task before it can report a disconnect.
+struct ReceiveGuard<'a>(&'a Mutex<State>);
+
+impl Drop for ReceiveGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        // Release captured application resources outside the session lock.
+        let pending = std::mem::take(&mut state.pending);
+        let registrations = std::mem::take(&mut state.registrations);
+        let subscriptions = std::mem::take(&mut state.subscriptions);
+        let invocations = std::mem::take(&mut state.invocations);
+        drop(state);
+
+        for cancel in invocations.into_values() {
+            cancel.cancel(false);
+        }
+        drop((pending, registrations, subscriptions));
+    }
+}
+
 struct Task(tokio::task::JoinHandle<()>, Arc<dyn Peer>, tokio::runtime::Handle);
 
 impl Drop for Task {
@@ -433,6 +453,7 @@ impl Session {
         let (done, disconnected) = watch::channel(false);
         let (task_peer, task_serializer, task_state) = (peer.clone(), serializer.clone(), state.clone());
         let task = tokio::spawn(async move {
+            let guard = ReceiveGuard(&task_state);
             loop {
                 let msg = match task_peer
                     .read()
@@ -470,17 +491,7 @@ impl Session {
                 }
             }
 
-            {
-                let mut state = task_state.lock().unwrap();
-                state.pending.clear();
-                state.registrations.clear();
-                state.subscriptions.clear();
-
-                for (_, cancel) in state.invocations.drain() {
-                    cancel.cancel(false);
-                }
-            }
-
+            drop(guard);
             done.send_replace(true);
             let _ = task_peer.close().await;
         });
