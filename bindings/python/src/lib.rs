@@ -138,6 +138,8 @@ fn protocol(py: Python<'_>, name: &str, args: &Bound<'_, PyAny>) -> PyResult<Py<
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Resolving an asyncio future takes the GIL on a worker, which must not stall all I/O.
+    bridge::set_client_workers(2);
     let _ = pyo3_async_runtimes::tokio::init_with_runtime(bridge::runtime());
     m.add_function(wrap_pyfunction!(protocol, m)?)?;
     m.add_function(wrap_pyfunction!(submit, m)?)?;

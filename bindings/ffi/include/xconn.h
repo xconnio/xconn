@@ -10,7 +10,8 @@ uint32_t xc_abi_version(void);
  * 7 submit without the global completion queue (use xc_notify instead).
  * Input is borrowed only during the call; results must be freed exactly once. */
 XcResult *xc_process(uint32_t operation,uint64_t handle,const uint8_t *input,size_t len);
-/* Process-scoped host message posting; post copies the opaque message.
+/* Process-scoped host message posting; post copies the opaque message and must
+ * not block, as it runs on the worker that drives client sessions.
  * Transfers message ownership, calls release once, cancels job if post fails. */
 typedef int8_t (*XcPost)(int64_t port, void *message);
 typedef void (*XcFree)(void *message);
