@@ -25,10 +25,14 @@ xconn call example.echo --payload '{"args":["42"],"kwargs":{"ready":true}}'
 ```
 
 `--quiet` stops `call`, `register` and `subscribe` from printing payloads, so
-printing doesn't slow a throughput test:
+printing doesn't slow a throughput test. A throughput test needs many calls in
+progress: `--in-flight` per session, and `--sessions`. `register` takes calls
+in turn with every other `register` of the procedure, and `--sessions` adds
+callee sessions:
 
 ```sh
-time xconn call example.echo --repeat 25000 --quiet
+xconn register example.echo --sessions 8 --quiet
+time xconn call example.echo --sessions 64 --max-concurrent-sessions 64 --in-flight 16 --repeat 25000 --quiet
 ```
 
 `xconn keygen` prints a cryptosign key pair. Use `xconn keygen --output-file my-key`

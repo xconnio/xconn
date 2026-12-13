@@ -211,9 +211,9 @@ async fn speaks_tls(url: &Url) -> bool {
 
 fn connection_error(
     url: &Url,
-    error: Box<dyn std::error::Error>,
+    error: Box<dyn std::error::Error + Send + Sync>,
     certificate_error: Option<rustls::Error>,
-) -> Box<dyn std::error::Error> {
+) -> Box<dyn std::error::Error + Send + Sync> {
     let address = &url[Position::BeforeHost..Position::AfterPort];
     match certificate_error {
         Some(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) => {

@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     future::ready,
     io::{self, Write},
+    sync::Arc,
 };
 use tokio::{
     signal,
@@ -20,7 +21,7 @@ use xconn::wampproto::authenticators::{
 use xconn::{Codec, Serializer, Value};
 use xconn::{Result as RpcResult, session::Session};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Args)]
 pub struct Connection {
@@ -113,6 +114,16 @@ pub struct Arguments {
     payload: Option<Payload>,
 }
 
+impl Sessions {
+    /// `count` sessions, all active at once.
+    pub fn all_at_once(count: u32) -> Self {
+        Self {
+            sessions: count,
+            max_concurrent_sessions: count,
+        }
+    }
+}
+
 impl Arguments {
     pub(super) fn has_option(&self, name: &str) -> bool {
         self.options.iter().any(|(key, _)| key == name)
@@ -142,25 +153,35 @@ fn parse_payload(input: &str) -> std::result::Result<Payload, String> {
     serde_json::from_str(input).map_err(|error| error.to_string())
 }
 
-pub enum Operation<'a> {
-    Call(&'a str, &'a Arguments, u32, bool),
-    Register(&'a str, bool),
-    Publish(&'a str, &'a Arguments, u32, bool),
-    Subscribe(&'a str, bool),
+pub enum Operation {
+    Call(String, Arguments, u32, u32, bool),
+    Register(String, bool),
+    Publish(String, Arguments, u32, bool),
+    Subscribe(String, bool),
 }
 
 #[tokio::main]
-pub async fn run(connection: Connection, operation: Operation<'_>, sessions: Option<Sessions>) -> Result<()> {
+pub async fn run(
+    connection: Connection,
+    operation: Operation,
+    sessions: Option<Sessions>,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let sessions = sessions.unwrap_or(Sessions {
         sessions: 1,
         max_concurrent_sessions: 1,
     });
     let listening = matches!(operation, Operation::Register(..) | Operation::Subscribe(..));
     let (shutdown, stop) = watch::channel(false);
+    let (connection, operation) = (Arc::new(connection), Arc::new(operation));
+    // Each session is a task of its own, so sessions run on all worker threads.
     let mut tasks = stream::iter(0..sessions.sessions)
         .take_while(|_| ready(!*stop.borrow()))
-        .map(|_| run_session(&connection, &operation, stop.clone()))
-        .buffer_unordered(sessions.max_concurrent_sessions as usize);
+        .map(|_| {
+            let (connection, operation, stop) = (connection.clone(), operation.clone(), stop.clone());
+            tokio::spawn(async move { run_session(&connection, &operation, stop).await })
+        })
+        .buffer_unordered(sessions.max_concurrent_sessions as usize)
+        .map(|joined| joined.unwrap_or_else(|error| Err(error.into())));
     let interrupt = signal::ctrl_c();
     tokio::pin!(interrupt);
 
@@ -187,14 +208,10 @@ pub async fn run(connection: Connection, operation: Operation<'_>, sessions: Opt
             }
         }
     }
-    result
+    result.map_err(|error| error as Box<dyn std::error::Error>)
 }
 
-async fn run_session(
-    connection: &Connection,
-    operation: &Operation<'_>,
-    mut stop: watch::Receiver<bool>,
-) -> Result<()> {
+async fn run_session(connection: &Connection, operation: &Operation, mut stop: watch::Receiver<bool>) -> Result<()> {
     if *stop.borrow() {
         return Ok(());
     }
@@ -214,18 +231,23 @@ async fn run_session(
     Ok(())
 }
 
-async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mpsc::Sender<io::Error>) -> Result<()> {
+async fn execute(session: &Session, operation: &Operation, output_error: &mpsc::Sender<io::Error>) -> Result<()> {
     match *operation {
-        Operation::Call(procedure, args, repeat, quiet) => {
-            for _ in 0..repeat {
-                let payload = args.payload();
-                let response = session
-                    .call(procedure)
-                    .args(payload.args)
-                    .kwargs(payload.kwargs)
-                    .options(args.options.iter().cloned().collect())
-                    .send()
-                    .await?;
+        Operation::Call(ref procedure, ref args, repeat, in_flight, quiet) => {
+            let payload = args.payload();
+            let options: HashMap<String, Value> = args.options.iter().cloned().collect();
+            let mut calls = stream::iter(0..repeat)
+                .map(|_| {
+                    session
+                        .call(procedure)
+                        .args(payload.args.clone())
+                        .kwargs(payload.kwargs.clone())
+                        .options(options.clone())
+                        .send()
+                })
+                .buffer_unordered(in_flight as usize);
+            while let Some(response) = calls.next().await {
+                let response = response?;
                 if let Some(error) = response.error {
                     return Err(error.uri.into());
                 }
@@ -234,7 +256,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                 }
             }
         }
-        Operation::Publish(topic, args, repeat, no_ack) => {
+        Operation::Publish(ref topic, ref args, repeat, no_ack) => {
             for _ in 0..repeat {
                 let payload = args.payload();
                 let request = session
@@ -250,17 +272,15 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
                 }
             }
         }
-        Operation::Register(procedure, quiet) => {
+        Operation::Register(ref procedure, quiet) => {
             let output_error = output_error.clone();
-            let response = session
-                .register(procedure, move |invocation| {
-                    if !quiet && let Err(error) = print_payload(&invocation.args, &invocation.kwargs) {
-                        let _ = output_error.try_send(error);
-                    }
-                    async move { RpcResult::new(invocation.args, invocation.kwargs) }
-                })
-                .send()
-                .await?;
+            let request = session.register(procedure, move |invocation| {
+                if !quiet && let Err(error) = print_payload(&invocation.args, &invocation.kwargs) {
+                    let _ = output_error.try_send(error);
+                }
+                async move { RpcResult::new(invocation.args, invocation.kwargs) }
+            });
+            let response = request.option("invoke", "roundrobin").send().await?;
             if let Some(error) = response.error {
                 return Err(error.uri.into());
             }
@@ -271,7 +291,7 @@ async fn execute(session: &Session, operation: &Operation<'_>, output_error: &mp
             session.wait_disconnect().await;
             return Err("Lost connection to the router.".into());
         }
-        Operation::Subscribe(topic, quiet) => {
+        Operation::Subscribe(ref topic, quiet) => {
             let output_error = output_error.clone();
             let response = session
                 .subscribe(topic, move |event| {
