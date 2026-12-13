@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 use tungstenite::protocol::Role;
-use tungstenite::{Bytes, Message, Utf8Bytes, WebSocket};
+use tungstenite::{Message, WebSocket};
 
 const CLIENT: Token = Token(0);
 
@@ -60,18 +60,15 @@ impl Peer for WebSocketPeer {
             return Err(Error::new("transport closed"));
         }
 
-        if self.binary {
-            self.writer
-                .send(Message::Binary(Bytes::copy_from_slice(&data)))
-                .map_err(|e| Error::new(format!("write error: {e}")))?;
-            Ok(())
+        let message = if self.binary {
+            Message::Binary(data.into())
         } else {
-            let as_string = String::from_utf8(data).map_err(|e| Error::new(format!("Not valid UTF-8: {e}")))?;
-            self.writer
-                .send(Message::Text(Utf8Bytes::from(as_string)))
-                .map_err(|e| Error::new(format!("write error: {e}")))?;
-            Ok(())
-        }
+            let text = String::from_utf8(data).map_err(|e| Error::new(format!("Not valid UTF-8: {e}")))?;
+            Message::Text(text.into())
+        };
+        self.writer
+            .send(message)
+            .map_err(|e| Error::new(format!("write error: {e}")))
     }
 }
 
