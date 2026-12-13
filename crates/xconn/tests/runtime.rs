@@ -1175,3 +1175,25 @@ async fn join_preserves_peer_error_details() {
     assert_eq!(application.uri, "example.closed");
     assert_eq!(application.args, Some(vec![Value::Int(42)]));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_unix_listener_preserves_its_replacement() {
+    use xconn::server::UnixServer;
+
+    let dir = std::env::temp_dir().join(format!("xconn-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("listener.sock");
+    let listen = || UnixServer::listen(Router::new(), path.to_str().unwrap(), false);
+    let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(stale);
+    let original = listen().await.unwrap();
+    assert!(listen().await.is_err());
+    std::fs::remove_file(&path).unwrap();
+    let replacement = listen().await.unwrap();
+    drop(original);
+    let reachable = tokio::net::UnixStream::connect(&path).await;
+    drop(replacement);
+    std::fs::remove_dir(dir).unwrap();
+    reachable.unwrap();
+}
