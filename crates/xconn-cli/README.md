@@ -1,8 +1,8 @@
 # XConn command-line tools
 
-The `xconn` executable: client commands for calling, registering, publishing
-and subscribing, and a configurable router with TLS listeners. It is built on
-the [`xconn`](../xconn) library; every listener and service it runs is a library API.
+Use `xconn` to call or register procedures, publish or subscribe to events,
+and run a router with TLS support. The [Rust library](../xconn) also exposes
+the listeners and services used by the executable.
 
 ## Client commands
 
@@ -24,14 +24,14 @@ and `--kwarg`.
 xconn call example.echo --payload '{"args":["42"],"kwargs":{"ready":true}}'
 ```
 
-`--quiet` stops `call`, `register` and `subscribe` from printing payloads, so
-printing doesn't slow a throughput test. A throughput test needs many calls in
-progress: `--in-flight` per session, and `--sessions`. `register` takes calls
-in turn with every other `register` of the procedure, and `--sessions` adds
-callee sessions:
+For throughput tests, use `--quiet` to suppress payload output. Set `--sessions`
+to control the number of sessions and `--in-flight` to control concurrent calls
+per caller session. The router distributes calls among registered callees in
+round-robin order. Run the following commands in separate terminals.
 
 ```sh
 xconn register example.echo --sessions 8 --quiet
+
 time xconn call example.echo --sessions 64 --max-concurrent-sessions 64 --in-flight 16 --repeat 25000 --quiet
 ```
 
@@ -89,6 +89,7 @@ To install the CLI on your PATH:
 
 ```sh
 cargo install --locked --path crates/xconn-cli
+
 xconn router init
 xconn router validate
 xconn router start
@@ -123,17 +124,21 @@ listen:
 realms:
   realm1:
     anonymous_role: guest     # the role of anonymous logins; leave out to refuse them
+
     roles:
       guest:
         - uri: com.example.public.
           allow: [call, subscribe]
+
       admin:
         - uri: com.example.
           allow: [call, register, publish, subscribe]
+
     users:
       - authid: alice
         role: admin
         authorized_keys: [<public key from xconn keygen>]
+
       - authid: bob
         role: admin
         ticket: replace-with-a-secret
@@ -279,6 +284,7 @@ iam:
   prefix: io.xconn.iam           # optional; the default
   store: {sqlite: iam.db}        # memory (default), {sqlite: path}, or
                                  # {postgres: {url: 'postgres://...', schema: iam}}
+
   sender: {procedure: com.example.email.send}   # or: log
 ```
 
@@ -321,6 +327,7 @@ iam:
         - {uri: app., allow: [register, publish]}
         - {uri: io.xconn.iam.resource.access., allow: [call, subscribe]}
       guest: [{uri: app.view, allow: [call]}]   # any other role, for tickets
+
     ticket: com.example.ticket.check   # optional
     forward: [com.example.share.authorize]   # optional
     meta_api: true               # wamp.session.* events and procedures, as a realm's meta_api
@@ -360,6 +367,7 @@ management:
         allow: [call]
       - uri: io.xconn.mgmt.session.
         allow: [call]
+
   users:
     - authid: operator
       role: operator

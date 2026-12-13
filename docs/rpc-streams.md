@@ -45,6 +45,7 @@ session.Register("app.upload", func(ctx context.Context, inv *xconn.Invocation) 
     if err := saveUpload(ctx, name, stream); err != nil {
         return xconn.NewResultError("app.upload_failed", err.Error())
     }
+
     return xconn.NewResult()
 }).SendContext(ctx)
 ```
@@ -175,24 +176,25 @@ implement this RPC stream carrier.
 - The first authenticated WAMP session on each QUIC/WebTransport/WebRTC connection owns
   its stream capability. Secondary sessions retain ordinary WAMP support and reject
   stream offers explicitly.
-- Only top-level positional arguments/results are supported, through Go's
-  `Send`/`SendContext` API. Keyword and nested streams, byte streams combined
-  with progressive RPC, and automatic direct-peer selection are subsequent work.
-- Plain WebSocket/RawSocket sessions have no byte-stream carrier in this slice.
-  Yamux provides a stream-capable Unix/TCP alternative. Other language bindings
-  are not exposed yet.
+- In Go, pass streams as top-level positional arguments or results with
+  `Send` or `SendContext`. Nested streams, keyword streams and streams combined
+  with progressive RPCs are unsupported.
+- Plain WebSocket and RawSocket sessions cannot carry byte streams.
+  Use yamux for byte streams over Unix sockets or TCP.
+
 - Rust supplies lower-level `Session::offer_stream`, `open_stream_argument` and
   `InvocationContext::arg_stream`; fluent adapters for Rust-owned I/O are separate
   work. The Go binding adapts host-owned readers/writers to these native streams.
 
-
 ## Browser and Dart adapters
 
-A received result exposes the stream at its positional argument index:
+This example assumes the download handler returns metadata at index 0 and
+the stream at index 1. Use index 0 if the handler returns only a stream.
 
 ```typescript
 const result = await session.call("app.download").arg("report.pdf").send();
 const stream = await result.argStream(1);
+
 try {
     for (;;) {
         const bytes = await stream.read();

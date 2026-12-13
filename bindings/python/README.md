@@ -1,7 +1,7 @@
 # Python client binding
 
-Python provides blocking and asyncio clients. Routing and server listeners are
-provided by Rust/Go or an external WAMP router.
+Use the blocking client in synchronous code and `AsyncClient` with `asyncio`.
+Connect either client to a Rust, Go or external WAMP router.
 
 ```python
 from xconn import Client
@@ -71,9 +71,11 @@ that archive, then install the wheel in an isolated environment:
 
 ```sh
 uv build bindings/python --out-dir target/python-dist
+
 uv venv target/python-release-venv
 uv pip install --python target/python-release-venv/bin/python target/python-dist/xconn-*.whl
 uv pip install --python target/python-release-venv/bin/python pytest pytest-asyncio ruff==0.17.1
+
 cargo build -p xconn-cli
 target/python-release-venv/bin/python -m pytest bindings/python/tests
 ```
@@ -133,6 +135,7 @@ from xconn.quic import QUICConnection
 
 with QUICConnection.connect("host:443", server_name="host") as connection:
     session = connection.open_session("realm")
+
     try:
         print(session.call("echo").arg("hello").send().args)
     finally:
@@ -156,6 +159,7 @@ from xconn.webtransport import AsyncWebTransportConnection
 
 async with await AsyncWebTransportConnection.connect("https://host:443/wamp") as connection:
     session = await connection.open_session("realm")
+
     try:
         print((await session.call("echo").arg("hello").send()).args)
     finally:
@@ -172,6 +176,7 @@ from xconn import AsyncClient
 from xconn.webrtc import WebRTCOptions, connect_async
 
 signaling = await AsyncClient().connect("wss://router/ws", "realm")
+
 try:
     peer = await connect_async(
         signaling,
@@ -182,9 +187,11 @@ try:
             local_candidates_topic="to-provider",
         ),
     )
+
     async with peer.connection as connection:
         try:
             print((await peer.call("echo").arg("hello").send()).args)
+
             async with await connection.open_channel("files") as channel:
                 await channel.write_message(b"file contents")
         finally:

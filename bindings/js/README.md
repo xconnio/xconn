@@ -1,9 +1,9 @@
 # XConn browser client
 
-A fluent browser WAMP client backed by Rust/WASM. Rust owns joining,
-authentication, IDs, message layouts/validation and JSON/CBOR/MessagePack.
-TypeScript owns browser WebSocket IO, Promises, request correlation, callbacks,
-cancellation and session lifecycle. There are no npm runtime dependencies.
+Use XConn in the browser without additional npm runtime dependencies.
+Rust compiled to WebAssembly handles WAMP authentication, session joins,
+message validation, IDs and serialization. TypeScript manages WebSocket I/O,
+matches replies to requests and handles promises, callbacks and cancellation.
 
 This package provides WebSocket/WSS clients and direct WebRTC/WebTransport
 connections through browser APIs. Tokio, native networking, router algorithms
@@ -18,6 +18,7 @@ Connect to a WebSocket router and call a procedure that is already registered.
 import { connect } from "@xconnio/xconn";
 
 const session = await connect("ws://localhost:8080", "realm1");
+
 try {
     const result = await session.call("com.example.echo").arg("hello");
     console.log(result.argString(0));
@@ -43,12 +44,14 @@ Use `new Client(options)` to share connection options across sessions.
 
 ```js
 import { Client, JSONSerializer, TicketAuthenticator } from "@xconnio/xconn";
+
 const client = new Client({
     serializer: new JSONSerializer(),
     authenticator: new TicketAuthenticator("alice", "secret", {}),
     connectTimeout: 20_000,
     closeTimeout: 10_000,
 });
+
 const session = await client.connect("wss://example.com", "realm1");
 ```
 
@@ -70,6 +73,7 @@ const call = await session.call("com.example.long_task")
     .timeout(30_000)
     .signal(controller.signal)
     .stream();
+
 try {
     for await (const result of call.results()) {
         console.log(result.args, result.progress);
@@ -120,8 +124,10 @@ wasm32-unknown-unknown, wasm-bindgen-cli 0.2.130, Binaryen wasm-opt and Node 20.
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
 npm --prefix bindings/js ci
 npm --prefix bindings/js run build
+
 mkdir -p target/browser-package
 (cd bindings/js && npm pack --ignore-scripts --pack-destination ../../target/browser-package)
 ```
@@ -142,6 +148,7 @@ example against an existing router; the example starts no router itself.
 npm --prefix bindings/js run typecheck
 npm --prefix bindings/js run lint
 npm --prefix bindings/js run format:check
+
 XCONN_REFERENCE_GO_BIN=/path/to/original-go-reference \
 CHROMIUM_BIN=/path/to/chromium npm --prefix bindings/js test
 ```
@@ -179,8 +186,10 @@ Open a connection first, then open a session on it. Close both when finished.
 import { WebTransportConnection } from "@xconnio/xconn";
 
 const connection = await WebTransportConnection.connect("https://router:443/xconn");
+
 try {
     const session = await connection.openSession("realm");
+
     try {
         console.log((await session.call("echo").arg("hello").send()).args);
     } finally {
@@ -210,15 +219,19 @@ peer connection, which you also close when finished.
 import { connect, WebRTCConnection } from "@xconnio/xconn";
 
 const signaling = await connect("wss://router", "realm");
+
 try {
     const peer = await WebRTCConnection.connect(signaling, "realm", {
         offerProcedure: "offer",
         remoteCandidatesTopic: "to-client",
         localCandidatesTopic: "to-provider",
     });
+
     try {
         console.log((await peer.call("echo").arg("hello").send()).args);
+
         const channel = await peer.connection.openChannel("files");
+
         try {
             await channel.writeMessage(new TextEncoder().encode("file contents"));
         } finally {
