@@ -199,10 +199,17 @@ pub struct UnixServer {
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
     path: std::path::PathBuf,
+    identity: (u64, u64),
 }
 
 #[cfg(unix)]
 impl UnixServer {
+    fn socket_identity(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
     pub fn close(&self) {
         self.stop.send_replace(true);
     }
@@ -222,21 +229,29 @@ impl UnixServer {
     }
 
     async fn listen_transport(router: Router, path: &str, transport: Transport) -> Result<Self, Error> {
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
         if let Ok(metadata) = std::fs::symlink_metadata(path) {
             if !metadata.file_type().is_socket() {
                 return Err(Error::new("listener path is not a Unix socket"));
             }
 
-            if tokio::net::UnixStream::connect(path).await.is_ok() {
-                return Err(Error::new("Unix socket is already listening"));
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(_) => return Err(Error::new("Unix socket is already listening")),
+                Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Err(err) => return Err(Error::new(err.to_string())),
             }
 
+            let current = Self::socket_identity(path.as_ref()).map_err(|e| Error::new(e.to_string()))?;
+            if current != (metadata.dev(), metadata.ino()) {
+                return Err(Error::new("Unix socket changed while checking the listener"));
+            }
             std::fs::remove_file(path).map_err(|e| Error::new(e.to_string()))?;
         }
 
         let listener = tokio::net::UnixListener::bind(path).map_err(|e| Error::new(e.to_string()))?;
+        let path = std::path::PathBuf::from(path);
+        let identity = Self::socket_identity(&path).map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
@@ -265,7 +280,8 @@ impl UnixServer {
         Ok(Self {
             stop,
             task,
-            path: path.into(),
+            path,
+            identity,
         })
     }
 }
@@ -275,6 +291,8 @@ impl Drop for UnixServer {
     fn drop(&mut self) {
         self.close();
         self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
+        if Self::socket_identity(&self.path).is_ok_and(|identity| identity == self.identity) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
