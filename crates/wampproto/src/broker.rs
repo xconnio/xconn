@@ -145,6 +145,28 @@ impl Broker {
         let publication = self.ids.next_id();
         let opts = &publish.options;
         let mut matched = Vec::new();
+        // Read the filters once: a publication can reach many subscribers.
+        let exclude_me = opts.get("exclude_me") != Some(&Value::Bool(false));
+        let list = |key: &str| match opts.get(key) {
+            Some(Value::List(values)) => Some(values.as_slice()),
+            _ => None,
+        };
+        let ids = |values: Option<&[Value]>| {
+            values.map(|values| {
+                values
+                    .iter()
+                    .filter_map(crate::messages::schema::WireValue::integer)
+                    .collect::<Vec<i64>>()
+            })
+        };
+        let (exclude, eligible) = (ids(list("exclude")), ids(list("eligible")));
+        let identities = [
+            (list("exclude_authid"), list("eligible_authid")),
+            (list("exclude_authrole"), list("eligible_authrole")),
+        ];
+        let by_identity = identities
+            .iter()
+            .any(|(excluded, eligible)| excluded.is_some() || eligible.is_some());
 
         for s in self
             .subscriptions
@@ -156,49 +178,34 @@ impl Broker {
                 .iter()
                 .copied()
                 .filter(|id| {
-                    if opts.get("exclude_me") != Some(&Value::Bool(false)) && *id == session {
+                    if exclude_me && *id == session {
                         return false;
                     }
-
-                    if let Some(Value::List(exclude)) = opts.get("exclude")
-                        && exclude
-                            .iter()
-                            .any(|v| crate::messages::schema::WireValue::integer(v) == Some(*id))
-                    {
+                    if exclude.as_ref().is_some_and(|ids| ids.contains(id)) {
                         return false;
                     }
-
-                    if let Some(Value::List(eligible)) = opts.get("eligible")
-                        && !eligible
-                            .iter()
-                            .any(|v| crate::messages::schema::WireValue::integer(v) == Some(*id))
-                    {
+                    if eligible.as_ref().is_some_and(|ids| !ids.contains(id)) {
                         return false;
+                    }
+                    if !by_identity {
+                        return true;
                     }
 
                     let Some(subscriber) = self.sessions.get(id) else {
                         return false;
                     };
-
-                    for (excluded, eligible, identity) in [
-                        ("exclude_authid", "eligible_authid", &subscriber.authid),
-                        ("exclude_authrole", "eligible_authrole", &subscriber.auth_role),
-                    ] {
-                        let contains = |values: &[Value]| {
-                            values
-                                .iter()
-                                .any(|value| matches!(value, Value::Str(value) if value == identity))
-                        };
-
-                        if let Some(Value::List(values)) = opts.get(excluded)
-                            && contains(values)
-                        {
+                    let contains = |values: &[Value], identity: &str| {
+                        values
+                            .iter()
+                            .any(|value| matches!(value, Value::Str(value) if value == identity))
+                    };
+                    for ((excluded, eligible), identity) in
+                        identities.iter().zip([&subscriber.authid, &subscriber.auth_role])
+                    {
+                        if excluded.is_some_and(|values| contains(values, identity)) {
                             return false;
                         }
-
-                        if let Some(Value::List(values)) = opts.get(eligible)
-                            && !contains(values)
-                        {
+                        if eligible.is_some_and(|values| !contains(values, identity)) {
                             return false;
                         }
                     }
