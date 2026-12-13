@@ -21,7 +21,13 @@ use crate::{
     routing::{self, MatchPolicy, RoutedMessage},
     types::SessionDetails,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvocationPolicy {
@@ -52,7 +58,7 @@ pub struct Registration {
     pub match_policy: MatchPolicy,
     pub invocation_policy: InvocationPolicy,
     pub callees: Vec<i64>,
-    next: usize,
+    next: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +77,7 @@ pub struct PendingInvocation {
     pub progress: bool,
     pub receive_progress: bool,
     pub cancel_mode: Option<CancelMode>,
-    procedure: String,
+    procedure: Option<String>,
 }
 
 #[derive(Default)]
@@ -81,16 +87,28 @@ struct CallerRequests {
 }
 
 #[derive(Default)]
-pub struct Dealer {
+struct Registry {
     sessions: HashMap<i64, SessionDetails>,
     registrations: BTreeMap<i64, Registration>,
+    ids: SessionScopeIDGenerator,
+    disclose: bool,
+}
+
+#[derive(Default)]
+struct Calls {
+    // Zero selects the standalone dealer's existing session counter.
+    next_invocation: i64,
     pending: HashMap<i64, PendingInvocation>,
     calls: HashMap<(i64, i64), i64>,
     // Once a caller uses progressive input, older inactive IDs are continuations.
     // One watermark per session avoids unbounded or expiring call tombstones.
     caller_requests: HashMap<i64, CallerRequests>,
-    ids: SessionScopeIDGenerator,
-    disclose: bool,
+}
+
+#[derive(Default)]
+pub struct Dealer {
+    registry: Registry,
+    calls: Calls,
 }
 
 impl Dealer {
@@ -99,6 +117,140 @@ impl Dealer {
     }
 
     pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+        self.registry.add_session(details)
+    }
+
+    /// Returns errors and interrupts for affected peers.
+    pub fn remove_session(&mut self, session: i64) -> Result<Vec<RoutedMessage>, Error> {
+        self.registry.remove_session(session)?;
+        self.calls.remove_session(&self.registry, session)
+    }
+
+    pub fn has_procedure(&self, procedure: &str) -> bool {
+        self.registry.registrations.values().any(|r| r.procedure == procedure)
+    }
+
+    pub fn auto_disclose_caller(&mut self, disclose: bool) {
+        self.registry.disclose = disclose;
+    }
+
+    pub fn registrations(&self) -> impl Iterator<Item = &Registration> {
+        self.registry.registrations.values()
+    }
+
+    pub fn pending_invocations(&self) -> impl Iterator<Item = (&i64, &PendingInvocation)> {
+        self.calls.pending.iter()
+    }
+
+    pub fn receive_message(&mut self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
+        if matches!(message.message_type(), Value::Int(64 | 66)) {
+            return self.registry.registration(session, message).map(Some);
+        }
+        self.calls.receive_message(&self.registry, session, message)
+    }
+
+    pub fn receive_cancel(&mut self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
+        self.calls.receive_cancel(&self.registry, session, cancel)
+    }
+
+    /// Returns true while the caller has an outstanding request with this ID.
+    pub fn has_call(&self, session: i64, request_id: i64) -> bool {
+        self.calls.has_call(session, request_id)
+    }
+
+    /// Cancels the request if it has not already ended.
+    pub fn receive_timeout(&mut self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
+        self.calls.receive_timeout(&self.registry, session, request_id)
+    }
+}
+
+// A caller and all of its outstanding requests belong to one shard. The low
+// bits of the invocation ID let replies find it without a shared lookup.
+const SHARDS: usize = 16;
+
+/// Dealer for hosts that process calls concurrently within a realm.
+pub struct ConcurrentDealer {
+    registry: Registry,
+    shards: [Mutex<Calls>; SHARDS],
+}
+
+impl ConcurrentDealer {
+    pub fn new(disclose: bool) -> Self {
+        Self {
+            registry: Registry {
+                disclose,
+                ..Registry::default()
+            },
+            shards: std::array::from_fn(|i| {
+                Mutex::new(Calls {
+                    next_invocation: if i == 0 { SHARDS as i64 } else { i as i64 },
+                    ..Calls::default()
+                })
+            }),
+        }
+    }
+
+    fn shard(&self, key: i64) -> &Mutex<Calls> {
+        &self.shards[key as usize % SHARDS]
+    }
+
+    pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+        self.registry.add_session(details)
+    }
+
+    /// Returns errors and interrupts for affected peers.
+    pub fn remove_session(&mut self, session: i64) -> Result<Vec<RoutedMessage>, Error> {
+        self.registry.remove_session(session)?;
+        let mut out = Vec::new();
+        for calls in &mut self.shards {
+            out.extend(calls.get_mut().unwrap().remove_session(&self.registry, session)?);
+        }
+        Ok(out)
+    }
+
+    /// Handles REGISTER and UNREGISTER while the host holds exclusive access.
+    pub fn registration(&mut self, session: i64, message: Box<dyn Message>) -> Result<RoutedMessage, Error> {
+        self.registry.registration(session, message)
+    }
+
+    /// Routes CALL, YIELD and invocation ERROR messages.
+    pub fn receive_message(&self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
+        let key = if let Some(reply) = message.as_any().downcast_ref::<Yield>() {
+            reply.request_id
+        } else if let Some(error) = message.as_any().downcast_ref::<ProtocolError>() {
+            error.request_id
+        } else {
+            session
+        };
+        self.shard(key)
+            .lock()
+            .unwrap()
+            .receive_message(&self.registry, session, message)
+    }
+
+    pub fn receive_cancel(&self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
+        self.shard(session)
+            .lock()
+            .unwrap()
+            .receive_cancel(&self.registry, session, cancel)
+    }
+
+    /// Returns true while the caller has an outstanding request with this ID.
+    pub fn has_call(&self, session: i64, request_id: i64) -> bool {
+        self.shard(session).lock().unwrap().has_call(session, request_id)
+    }
+
+    /// Cancels the request if it has not already ended.
+    pub fn receive_timeout(&self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
+        self.shard(session)
+            .lock()
+            .unwrap()
+            .receive_timeout(&self.registry, session, request_id)
+    }
+}
+
+impl Registry {
+    fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
         if self.sessions.contains_key(&details.id) {
             return Err(Error::new("dealer: session already exists"));
         };
@@ -106,18 +258,130 @@ impl Dealer {
         Ok(())
     }
 
-    /// Returns errors/interrupts for affected peers so the host can send them.
-    pub fn remove_session(&mut self, session: i64) -> Result<Vec<RoutedMessage>, Error> {
+    /// Returns errors and interrupts for affected peers.
+    fn remove_session(&mut self, session: i64) -> Result<(), Error> {
         if self.sessions.remove(&session).is_none() {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        self.caller_requests.remove(&session);
         self.registrations.retain(|_, r| {
             r.callees.retain(|id| *id != session);
-            r.next = 0;
+            r.next.store(0, Ordering::Relaxed);
             !r.callees.is_empty()
         });
+        Ok(())
+    }
+
+    fn matching(&self, procedure: &str) -> Option<i64> {
+        self.registrations
+            .values()
+            .filter(|r| r.match_policy.matches(&r.procedure, procedure))
+            .min_by_key(|r| match r.match_policy {
+                MatchPolicy::Exact => (0, 0, r.id),
+                MatchPolicy::Prefix => (1, usize::MAX - r.procedure.len(), r.id),
+                MatchPolicy::Wildcard => (2, 0, r.id),
+            })
+            .map(|r| r.id)
+    }
+
+    fn registration(&mut self, session: i64, message: Box<dyn Message>) -> Result<RoutedMessage, Error> {
+        if !self.sessions.contains_key(&session) {
+            return Err(Error::new("dealer: unknown session"));
+        }
+        if let Some(register) = message.as_any().downcast_ref::<Register>() {
+            return self.receive_register(session, register);
+        }
+        if let Some(unregister) = message.as_any().downcast_ref::<Unregister>() {
+            return self.receive_unregister(session, unregister);
+        }
+        Err(Error::new("dealer: unexpected message"))
+    }
+
+    fn receive_register(&mut self, session: i64, register: &Register) -> Result<RoutedMessage, Error> {
+        let (request, procedure, opts) = (register.request_id, &register.procedure, &register.options);
+        let Ok(policy) = InvocationPolicy::parse(routing::option(opts, "invoke", "single")) else {
+            return routing::error(session, 64, request, "wamp.error.invalid_argument");
+        };
+        let Ok(matching) = MatchPolicy::parse(routing::option(opts, "match", "exact")) else {
+            return routing::error(session, 64, request, "wamp.error.invalid_argument");
+        };
+        let existing = self
+            .registrations
+            .values()
+            .find(|r| &r.procedure == procedure && r.match_policy == matching)
+            .map(|r| r.id);
+        let id = existing.unwrap_or_else(|| self.ids.next_id());
+
+        if let Some(r) = self.registrations.get_mut(&id) {
+            if r.invocation_policy == InvocationPolicy::Single
+                || r.invocation_policy != policy
+                || r.callees.contains(&session)
+            {
+                return routing::error(session, 64, request, "wamp.error.procedure_already_exists");
+            };
+            // Preserve the next callee when the round-robin group grows.
+            r.next
+                .store(r.next.load(Ordering::Relaxed) % r.callees.len(), Ordering::Relaxed);
+            r.callees.push(session);
+        } else {
+            self.registrations.insert(
+                id,
+                Registration {
+                    id,
+                    procedure: procedure.clone(),
+                    match_policy: matching,
+                    invocation_policy: policy,
+                    callees: vec![session],
+                    next: Arc::default(),
+                },
+            );
+        }
+
+        Ok(RoutedMessage::new(
+            session,
+            Box::new(Registered {
+                request_id: request,
+                registration_id: id,
+            }),
+        ))
+    }
+
+    fn receive_unregister(&mut self, session: i64, unregister: &Unregister) -> Result<RoutedMessage, Error> {
+        let (request, id) = (unregister.request_id, unregister.registration_id);
+        let Some(r) = self.registrations.get_mut(&id) else {
+            return routing::error(session, 66, request, "wamp.error.no_such_registration");
+        };
+
+        if !r.callees.contains(&session) {
+            return routing::error(session, 66, request, "wamp.error.no_such_registration");
+        }
+
+        r.callees.retain(|id| *id != session);
+        r.next.store(0, Ordering::Relaxed);
+
+        if r.callees.is_empty() {
+            self.registrations.remove(&id);
+        }
+
+        Ok(RoutedMessage::new(
+            session,
+            Box::new(Unregistered { request_id: request }),
+        ))
+    }
+
+    /// Static peers are told which serializer encoded a static payload.
+    fn declare_serializer(&self, recipient: i64, payload: &Payload, details: &mut HashMap<String, Value>) {
+        if let Some(id) = payload.serializer()
+            && self.sessions[&recipient].static_serializer
+        {
+            details.insert("x_payload_serializer".into(), Value::Int(i64::from(id)));
+        }
+    }
+}
+
+impl Calls {
+    fn remove_session(&mut self, registry: &Registry, session: i64) -> Result<Vec<RoutedMessage>, Error> {
+        self.caller_requests.remove(&session);
         let affected: Vec<_> = self
             .pending
             .iter()
@@ -129,10 +393,10 @@ impl Dealer {
         for id in affected {
             let p = self.finish(id).unwrap();
 
-            if p.caller_id == session && self.sessions.contains_key(&p.callee_id) {
+            if p.caller_id == session && registry.sessions.contains_key(&p.callee_id) {
                 out.push(self.interrupt(id, p.callee_id, "killnowait")?);
             } else if p.callee_id == session
-                && self.sessions.contains_key(&p.caller_id)
+                && registry.sessions.contains_key(&p.caller_id)
                 && !matches!(p.cancel_mode, Some(CancelMode::Skip | CancelMode::KillNoWait))
             {
                 out.push(routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled")?);
@@ -140,22 +404,6 @@ impl Dealer {
         }
 
         Ok(out)
-    }
-
-    pub fn has_procedure(&self, procedure: &str) -> bool {
-        self.registrations.values().any(|r| r.procedure == procedure)
-    }
-
-    pub fn auto_disclose_caller(&mut self, disclose: bool) {
-        self.disclose = disclose;
-    }
-
-    pub fn registrations(&self) -> impl Iterator<Item = &Registration> {
-        self.registrations.values()
-    }
-
-    pub fn pending_invocations(&self) -> impl Iterator<Item = (&i64, &PendingInvocation)> {
-        self.pending.iter()
     }
 
     fn finish(&mut self, id: i64) -> Option<PendingInvocation> {
@@ -182,33 +430,18 @@ impl Dealer {
         ))
     }
 
-    fn matching(&self, procedure: &str) -> Option<i64> {
-        self.registrations
-            .values()
-            .filter(|r| r.match_policy.matches(&r.procedure, procedure))
-            .min_by_key(|r| match r.match_policy {
-                MatchPolicy::Exact => (0, 0, r.id),
-                MatchPolicy::Prefix => (1, usize::MAX - r.procedure.len(), r.id),
-                MatchPolicy::Wildcard => (2, 0, r.id),
-            })
-            .map(|r| r.id)
-    }
-
-    pub fn receive_message(&mut self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
-        if !self.sessions.contains_key(&session) {
+    fn receive_message(
+        &mut self,
+        registry: &Registry,
+        session: i64,
+        message: Box<dyn Message>,
+    ) -> Result<Option<RoutedMessage>, Error> {
+        if !registry.sessions.contains_key(&session) {
             return Err(Error::new("dealer: unknown session"));
         }
 
         let message = match message.into_any().downcast::<Call>() {
-            Ok(call) => return self.receive_call(session, *call),
-            Err(message) => message,
-        };
-        let message = match message.downcast::<Register>() {
-            Ok(register) => return self.receive_register(session, &register).map(Some),
-            Err(message) => message,
-        };
-        let message = match message.downcast::<Unregister>() {
-            Ok(unregister) => return self.receive_unregister(session, &unregister).map(Some),
+            Ok(call) => return self.receive_call(registry, session, *call),
             Err(message) => message,
         };
         let message = match message.downcast::<Yield>() {
@@ -217,7 +450,7 @@ impl Dealer {
                 let Yield {
                     request_id, payload, ..
                 } = *reply;
-                return self.receive_reply(session, request_id, progress, None, payload);
+                return self.receive_reply(registry, session, request_id, progress, None, payload);
             }
             Err(message) => message,
         };
@@ -235,88 +468,19 @@ impl Dealer {
                     payload,
                     ..
                 } = *error;
-                self.receive_reply(session, request_id, false, Some((options, uri)), payload)
+                self.receive_reply(registry, session, request_id, false, Some((options, uri)), payload)
             }
             Err(_) => Err(Error::new("dealer: unexpected message")),
         }
     }
 
-    fn receive_register(&mut self, session: i64, register: &Register) -> Result<RoutedMessage, Error> {
-        let (request, procedure, opts) = (register.request_id, &register.procedure, &register.options);
-        let Ok(policy) = InvocationPolicy::parse(routing::option(opts, "invoke", "single")) else {
-            return routing::error(session, 64, request, "wamp.error.invalid_argument");
-        };
-        let Ok(matching) = MatchPolicy::parse(routing::option(opts, "match", "exact")) else {
-            return routing::error(session, 64, request, "wamp.error.invalid_argument");
-        };
-        let existing = self
-            .registrations
-            .values()
-            .find(|r| &r.procedure == procedure && r.match_policy == matching)
-            .map(|r| r.id);
-        let id = existing.unwrap_or_else(|| self.ids.next_id());
-
-        if let Some(r) = self.registrations.get_mut(&id) {
-            if r.invocation_policy == InvocationPolicy::Single
-                || r.invocation_policy != policy
-                || r.callees.contains(&session)
-            {
-                return routing::error(session, 64, request, "wamp.error.procedure_already_exists");
-            };
-            r.callees.push(session);
-        } else {
-            self.registrations.insert(
-                id,
-                Registration {
-                    id,
-                    procedure: procedure.clone(),
-                    match_policy: matching,
-                    invocation_policy: policy,
-                    callees: vec![session],
-                    next: 0,
-                },
-            );
-        }
-
-        Ok(RoutedMessage::new(
-            session,
-            Box::new(Registered {
-                request_id: request,
-                registration_id: id,
-            }),
-        ))
-    }
-
-    fn receive_unregister(&mut self, session: i64, unregister: &Unregister) -> Result<RoutedMessage, Error> {
-        let (request, id) = (unregister.request_id, unregister.registration_id);
-        let Some(r) = self.registrations.get_mut(&id) else {
-            return routing::error(session, 66, request, "wamp.error.no_such_registration");
-        };
-
-        if !r.callees.contains(&session) {
-            return routing::error(session, 66, request, "wamp.error.no_such_registration");
-        }
-
-        r.callees.retain(|id| *id != session);
-        r.next = 0;
-
-        if r.callees.is_empty() {
-            self.registrations.remove(&id);
-        }
-
-        Ok(RoutedMessage::new(
-            session,
-            Box::new(Unregistered { request_id: request }),
-        ))
-    }
-
-    fn receive_call(&mut self, session: i64, call: Call) -> Result<Option<RoutedMessage>, Error> {
+    fn receive_call(&mut self, registry: &Registry, session: i64, call: Call) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
         let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
             let p = self.pending.get_mut(&id).unwrap();
 
-            if !p.progress || p.procedure != procedure || p.cancel_mode.is_some() {
+            if !p.progress || p.procedure.as_deref() != Some(procedure) || p.cancel_mode.is_some() {
                 return routing::error(session, 48, request, "wamp.error.invalid_argument").map(Some);
             }
 
@@ -330,21 +494,26 @@ impl Dealer {
             caller.highest = caller.highest.max(request);
             caller.progressive |= progress;
 
-            let Some(id) = self.matching(procedure) else {
+            let Some(id) = registry.matching(procedure) else {
                 return routing::error(session, 48, request, "wamp.error.no_such_procedure").map(Some);
             };
-            let r = self.registrations.get_mut(&id).unwrap();
+            let r = registry.registrations.get(&id).unwrap();
             let index = match r.invocation_policy {
                 InvocationPolicy::Single | InvocationPolicy::First => 0,
                 InvocationPolicy::Last => r.callees.len() - 1,
-                InvocationPolicy::RoundRobin => {
-                    let n = r.next % r.callees.len();
-                    r.next = (n + 1) % r.callees.len();
-                    n
-                }
+                InvocationPolicy::RoundRobin => r.next.fetch_add(1, Ordering::Relaxed) % r.callees.len(),
                 InvocationPolicy::Random => random_index(r.callees.len())?,
             };
-            let invocation = self.ids.next_id();
+            let invocation = if self.next_invocation == 0 {
+                registry.ids.next_id()
+            } else {
+                let id = self.next_invocation;
+                self.next_invocation += SHARDS as i64;
+                if self.next_invocation > crate::idgen::ID_MAX {
+                    self.next_invocation -= crate::idgen::ID_MAX;
+                }
+                id
+            };
             let p = PendingInvocation {
                 request_id: request,
                 caller_id: session,
@@ -353,7 +522,7 @@ impl Dealer {
                 progress,
                 receive_progress: routing::flag(opts, "receive_progress"),
                 cancel_mode: None,
-                procedure: procedure.into(),
+                procedure: progress.then(|| procedure.to_owned()),
             };
             self.calls.insert((session, request), invocation);
             self.pending.insert(invocation, p.clone());
@@ -369,14 +538,14 @@ impl Dealer {
             details.insert("progress".into(), Value::Bool(true));
         }
 
-        let reg = self.registrations.get(&p.registration_id);
+        let reg = registry.registrations.get(&p.registration_id);
 
-        if self.disclose || reg.is_some_and(|r| r.match_policy != MatchPolicy::Exact) {
+        if registry.disclose || reg.is_some_and(|r| r.match_policy != MatchPolicy::Exact) {
             details.insert("procedure".into(), Value::Str(procedure.into()));
         }
 
-        if self.disclose || routing::flag(opts, "disclose_me") {
-            let caller = &self.sessions[&session];
+        if registry.disclose || routing::flag(opts, "disclose_me") {
+            let caller = &registry.sessions[&session];
             details.insert("caller".into(), Value::UInt(session as u64));
             details.insert("caller_authid".into(), Value::Str(caller.authid.clone()));
             details.insert("caller_authrole".into(), Value::Str(caller.auth_role.clone()));
@@ -388,13 +557,13 @@ impl Dealer {
         }
 
         // Only the router's own and in-process sessions may say whom they call for.
-        if matches!(self.sessions[&session].auth_method.as_str(), "internal" | "router")
+        if matches!(registry.sessions[&session].auth_method.as_str(), "internal" | "router")
             && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
         {
             details.insert("forward_for".into(), forward_for.clone());
         }
 
-        self.declare_serializer(p.callee_id, &call.payload, &mut details);
+        registry.declare_serializer(p.callee_id, &call.payload, &mut details);
         let invocation = Box::new(Invocation {
             request_id: invocation,
             registration_id: p.registration_id,
@@ -404,18 +573,10 @@ impl Dealer {
         Ok(Some(RoutedMessage::new(p.callee_id, invocation)))
     }
 
-    /// Static peers are told which serializer encoded a static payload.
-    fn declare_serializer(&self, recipient: i64, payload: &Payload, details: &mut HashMap<String, Value>) {
-        if let Some(id) = payload.serializer()
-            && self.sessions[&recipient].static_serializer
-        {
-            details.insert("x_payload_serializer".into(), Value::Int(i64::from(id)));
-        }
-    }
-
     /// A callee's YIELD, or its ERROR details and URI when `error` is set.
     fn receive_reply(
         &mut self,
+        registry: &Registry,
         session: i64,
         request: i64,
         progress: bool,
@@ -464,7 +625,7 @@ impl Dealer {
                 details.insert("progress".into(), Value::Bool(true));
             }
 
-            self.declare_serializer(p.caller_id, &payload, &mut details);
+            registry.declare_serializer(p.caller_id, &payload, &mut details);
             Box::new(Result_ {
                 request_id: p.request_id,
                 details,
@@ -479,8 +640,13 @@ impl Dealer {
         Ok(Some(RoutedMessage::new(p.caller_id, result)))
     }
 
-    pub fn receive_cancel(&mut self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
-        if !self.sessions.contains_key(&session) {
+    fn receive_cancel(
+        &mut self,
+        registry: &Registry,
+        session: i64,
+        cancel: &Cancel,
+    ) -> Result<Vec<RoutedMessage>, Error> {
+        if !registry.sessions.contains_key(&session) {
             return Err(Error::new("dealer: unknown session"));
         }
 
@@ -527,18 +693,21 @@ impl Dealer {
 
         Ok(out)
     }
-}
 
-impl Dealer {
     /// Returns true if call `request_id` of `session` is still pending.
-    pub fn has_call(&self, session: i64, request_id: i64) -> bool {
+    fn has_call(&self, session: i64, request_id: i64) -> bool {
         self.calls.contains_key(&(session, request_id))
     }
 
     /// Ends call `request_id` of `session` because its timeout expired: interrupts the callee and
     /// returns `wamp.error.canceled` to the caller. Returns no messages if the call has already
     /// ended.
-    pub fn receive_timeout(&mut self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
+    fn receive_timeout(
+        &mut self,
+        registry: &Registry,
+        session: i64,
+        request_id: i64,
+    ) -> Result<Vec<RoutedMessage>, Error> {
         let Some(id) = self.calls.get(&(session, request_id)).copied() else {
             return Ok(vec![]);
         };
@@ -552,6 +721,7 @@ impl Dealer {
             return Ok(vec![routing::error(session, 48, request_id, "wamp.error.canceled")?]);
         }
         self.receive_cancel(
+            registry,
             session,
             &Cancel {
                 request_id,
