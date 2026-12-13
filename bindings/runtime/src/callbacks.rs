@@ -300,6 +300,18 @@ impl xconn::peer::Peer for SharedPeer {
         self.0.try_write(data)
     }
 
+    fn try_read(&self) -> Option<std::result::Result<Vec<u8>, xconn::Error>> {
+        self.0.try_read()
+    }
+
+    fn hold_writes(&self) {
+        self.0.hold_writes()
+    }
+
+    async fn flush(&self) -> std::result::Result<(), xconn::Error> {
+        self.0.flush().await
+    }
+
     fn can_ping(&self) -> bool {
         self.0.can_ping()
     }

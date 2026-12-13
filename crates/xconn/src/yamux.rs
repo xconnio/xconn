@@ -140,6 +140,18 @@ impl Peer for SessionPeer {
         self.peer.write_batch(messages).await
     }
 
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        self.peer.try_read()
+    }
+
+    fn hold_writes(&self) {
+        self.peer.hold_writes()
+    }
+
+    async fn flush(&self) -> Result<(), Error> {
+        self.peer.flush().await
+    }
+
     fn can_ping(&self) -> bool {
         self.peer.can_ping()
     }

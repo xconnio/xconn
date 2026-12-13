@@ -51,6 +51,19 @@ pub trait Peer: Debug + Send + Sync {
         Ok(false)
     }
 
+    /// Returns the next message if it has already been received, without waiting for one.
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        None
+    }
+
+    /// Holds back writes until `flush`, so they go out together.
+    fn hold_writes(&self) {}
+
+    /// Sends the writes held back since `hold_writes`.
+    async fn flush(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     async fn close(&self) -> Result<(), Error> {
         Ok(())
     }
@@ -193,6 +206,18 @@ impl Peer for StreamPeer {
 
     fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {
         self.peer.try_write(data)
+    }
+
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        self.peer.try_read()
+    }
+
+    fn hold_writes(&self) {
+        self.peer.hold_writes()
+    }
+
+    async fn flush(&self) -> Result<(), Error> {
+        self.peer.flush().await
     }
 
     fn can_ping(&self) -> bool {

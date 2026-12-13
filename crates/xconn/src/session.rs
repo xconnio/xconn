@@ -318,6 +318,9 @@ fn wamp_error(error: &ProtocolError) -> Result<WampError, Error> {
 
 // Begin callbacks in wire order. Pending work continues independently on Tokio,
 // so nested client calls can still make progress through the receive loop.
+/// The most messages a session handles before sending the replies it holds back.
+const HELD_REPLIES: usize = 64;
+
 fn spawn_callback(future: impl Future<Output = ()> + Send + 'static) {
     let mut future = Box::pin(std::panic::AssertUnwindSafe(future).catch_unwind());
 
@@ -386,7 +389,29 @@ impl Session {
                     Err(_) => break,
                 };
 
-                if !Self::receive(msg, &task_state, &task_serializer, &task_peer).await {
+                // Replies to messages that have already arrived go out in one write.
+                task_peer.hold_writes();
+                let mut open = Self::receive(msg, &task_state, &task_serializer, &task_peer).await;
+                let mut handled = 1;
+                while open && handled < HELD_REPLIES {
+                    let Some(data) = task_peer.try_read() else { break };
+                    open = match data.and_then(|data| task_serializer.deserialize(data).map_err(Error::from)) {
+                        Ok(msg) => Self::receive(msg, &task_state, &task_serializer, &task_peer).await,
+                        Err(_) => false,
+                    };
+                    handled += 1;
+                }
+                // A flush that has to wait, behind a large write or a full socket, mustn't stop reading.
+                let peer = task_peer.clone();
+                let mut flush = Box::pin(async move {
+                    if peer.flush().await.is_err() {
+                        let _ = peer.close().await;
+                    }
+                });
+                if flush.as_mut().now_or_never().is_none() {
+                    tokio::spawn(flush);
+                }
+                if !open {
                     break;
                 }
             }
