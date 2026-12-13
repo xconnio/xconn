@@ -305,7 +305,9 @@ pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Re
     let stream: BoxStream = match url.scheme() {
         "rs" | "tcp" => {
             let stream = tokio::net::TcpStream::connect((
-                url.host_str().ok_or_else(|| Error::new("missing host"))?,
+                url.host_str()
+                    .ok_or_else(|| Error::new("missing host"))?
+                    .trim_matches(['[', ']']),
                 url.port().ok_or_else(|| Error::new("missing port"))?,
             ))
             .await

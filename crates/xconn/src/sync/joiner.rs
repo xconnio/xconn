@@ -28,11 +28,19 @@ fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error
 
     let host = uri
         .host_str()
-        .ok_or_else(|| Error::new("Missing host in URI".to_string()))?;
+        .ok_or_else(|| Error::new("Missing host in URI".to_string()))?
+        .trim_matches(['[', ']']);
 
     let port = uri
         .port_or_known_default()
         .ok_or_else(|| Error::new("Missing or invalid port".to_string()))?;
+
+    let request = ClientRequestBuilder::new(
+        uri.as_str()
+            .parse()
+            .map_err(|e| Error::new(format!("Invalid URI: {e}")))?,
+    )
+    .with_sub_protocol(subprotocol);
 
     let socket_addr = (host, port)
         .to_socket_addrs()
@@ -42,8 +50,6 @@ fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error
 
     let stream = TcpStream::connect(socket_addr).map_err(|e| Error::new(format!("Connection failed: {e}")))?;
     stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
-
-    let request = ClientRequestBuilder::new(uri.as_str().parse().unwrap()).with_sub_protocol(subprotocol);
 
     let handshake = ClientHandshake::start(
         stream
