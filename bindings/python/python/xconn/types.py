@@ -32,6 +32,7 @@ class Invocation(Payload):
     kwargs: dict[str, Any] | None
     details: dict[str, Any] | None
     _cancelled: bool = field(default=False, init=False, repr=False)
+    _request: int | None = field(default=None, init=False, repr=False)
     _send_progress_fn: Callable[[list[Any] | None, dict[str, Any] | None], Any] | None = field(
         default=None, init=False, repr=False
     )
