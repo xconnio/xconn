@@ -87,9 +87,9 @@ impl SessionDetails {
 #[derive(Debug, Clone)]
 pub(crate) struct OutgoingRequest {
     uri: String,
-    options: HashMap<String, Value>,
-    args: Option<Vec<Value>>,
-    kwargs: Option<HashMap<String, Value>>,
+    pub(crate) options: HashMap<String, Value>,
+    pub(crate) args: Option<Vec<Value>>,
+    pub(crate) kwargs: Option<HashMap<String, Value>>,
 }
 
 #[cfg(feature = "async")]
@@ -103,50 +103,11 @@ impl OutgoingRequest {
         }
     }
 
-    pub fn arg<T: Into<Value>>(mut self, arg: T) -> Self {
-        self.args.get_or_insert_with(Vec::new).push(arg.into());
+    pub(crate) fn option(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.options.insert(key.to_owned(), value.into());
         self
     }
 
-    pub fn args(mut self, args: Vec<Value>) -> Self {
-        self.args = Some(args);
-        self
-    }
-
-    pub fn kwarg<T: Into<Value>>(mut self, key: &str, value: T) -> Self {
-        self.kwargs
-            .get_or_insert_with(HashMap::new)
-            .insert(key.to_string(), value.into());
-        self
-    }
-
-    pub fn kwargs(mut self, kwargs: HashMap<String, Value>) -> Self {
-        self.kwargs = Some(kwargs);
-        self
-    }
-
-    pub(crate) fn request_options(&self) -> &HashMap<String, Value> {
-        &self.options
-    }
-
-    pub fn option<T: Into<Value>>(mut self, key: &str, value: T) -> Self {
-        self.options.insert(key.to_string(), value.into());
-        self
-    }
-
-    pub fn options(mut self, options: HashMap<String, Value>) -> Self {
-        self.options = options;
-        self
-    }
-}
-
-#[cfg(feature = "async")]
-pub(crate) type CallRequest = OutgoingRequest;
-#[cfg(feature = "async")]
-pub(crate) type PublishRequest = OutgoingRequest;
-
-#[cfg(feature = "async")]
-impl CallRequest {
     pub(crate) fn into_call(self, request_id: i64) -> Call {
         Call {
             request_id,
@@ -155,10 +116,7 @@ impl CallRequest {
             payload: Payload::new(self.args, self.kwargs),
         }
     }
-}
 
-#[cfg(feature = "async")]
-impl PublishRequest {
     pub(crate) fn into_publish(self, request_id: i64) -> Publish {
         Publish {
             request_id,

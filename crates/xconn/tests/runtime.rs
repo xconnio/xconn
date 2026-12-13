@@ -1203,14 +1203,17 @@ async fn shared_event_handlers_receive_the_same_payload() {
         session
             .publish("topic")
             .option("exclude_me", false)
+            .args(vec![Value::Int(1)])
             .arg(42)
+            .kwargs(HashMap::from([("first".into(), Value::Bool(true))]))
             .kwarg("key", "value")
             .send()
             .await
             .unwrap();
         let event = events.recv().await.unwrap();
         let context = contexts.recv().await.unwrap();
-        assert_eq!(event.args, vec![Value::Int(42)]);
+        assert_eq!(event.args, vec![Value::Int(1), Value::Int(42)]);
+        assert_eq!(event.kwargs["first"], Value::Bool(true));
         assert_eq!(event.kwargs["key"], Value::Str("value".into()));
         assert_eq!(context.event.args, event.args);
         assert_eq!(context.event.kwargs, event.kwargs);
