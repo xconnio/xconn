@@ -40,6 +40,14 @@ realms:
     #     authorized_keys:
     #       - <public key from: xconn keygen>
 
+# Limits per client, so the worst case is about clients x 16 MiB. A client with more queued is a
+# slow consumer: a subscriber is disconnected, a caller is read from more slowly, and calls to a
+# callee fail. A client whose writes block for longer than the deadline is disconnected.
+# These are the defaults: 16 MiB, and 10 seconds.
+# clients:
+#   max_queued_bytes: 16777216
+#   write_deadline_secs: 10
+
 # Management API: list, create and remove realms, list and end sessions.
 # management:
 #   roles:
