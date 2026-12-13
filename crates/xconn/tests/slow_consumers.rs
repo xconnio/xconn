@@ -242,3 +242,26 @@ async fn calls_to_a_stalled_callee_end_at_the_write_deadline() {
     assert!(drain(stalled).await.closed, "router kept the stalled callee connected");
     router.close();
 }
+
+#[tokio::test]
+async fn calls_end_when_their_timeout_expires() {
+    let (router, server) = router(MIB, Duration::from_secs(1)).await;
+    let callee = session(&server).await;
+    callee
+        .register("slow.echo", |inv| async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            xconn::Result::new(inv.args, inv.kwargs)
+        })
+        .send()
+        .await
+        .unwrap();
+    let caller = session(&server).await;
+
+    let call = caller.call("slow.echo").option("timeout", 200).send();
+    let result = timeout(Duration::from_secs(5), call)
+        .await
+        .expect("the call outlived its timeout")
+        .unwrap();
+    assert_eq!(result.error.unwrap().uri, "wamp.error.canceled");
+    router.close();
+}

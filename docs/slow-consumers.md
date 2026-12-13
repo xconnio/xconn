@@ -36,3 +36,13 @@ events, and can reconnect.
 
 `Router::close`, session kills and realm removal send their `GOODBYE` the same
 way, ahead of anything still queued.
+
+## Call timeouts
+
+A call with the `timeout` option, in milliseconds, ends with
+`wamp.error.canceled` when the timeout expires, and the callee receives
+`INTERRUPT`.
+
+```rust
+session.call("example.slow").option("timeout", 5000).await?;
+```

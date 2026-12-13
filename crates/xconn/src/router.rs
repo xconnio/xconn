@@ -246,11 +246,27 @@ impl Queue {
     }
 }
 
+/// The timeout of a pending call. Dropping it disarms the timeout.
+struct CallTimer {
+    token: u64,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for CallTimer {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
 struct Client {
     attachment: Arc<()>,
     details: SessionDetails,
     codec: Codec,
     outgoing: Queue,
+    /// Timeouts of pending calls, by request ID.
+    timeouts: HashMap<i64, CallTimer>,
 }
 
 struct Realm {
@@ -263,6 +279,8 @@ struct Realm {
     broker: Broker,
     dealer: Dealer,
     clients: HashMap<i64, Client>,
+    /// Token of the last call timeout armed, so a late timer never ends a newer call.
+    next_timer: u64,
     /// Clients per encoding.
     codecs: HashMap<Codec, usize>,
     /// Bumped when roles, the authorizer or the set of client encodings change, so that
@@ -294,6 +312,7 @@ impl Realm {
             broker,
             dealer,
             clients: HashMap::new(),
+            next_timer: 0,
             codecs: HashMap::new(),
             version: Arc::new(AtomicU64::new(0)),
         }
@@ -331,6 +350,67 @@ impl Realm {
         Ok(())
     }
 
+    /// Disarms the timeout of the call that `message` ends, if `message` is the final RESULT or
+    /// an ERROR for a call of `caller`.
+    fn call_ended(&mut self, caller: i64, message: &dyn Message) {
+        let any = message.as_any();
+        let request_id = if let Some(result) = any.downcast_ref::<wampproto::messages::result::Result_>() {
+            if result.details.get("progress") == Some(&Value::Bool(true)) {
+                return;
+            }
+            result.request_id
+        } else if let Some(error) = any.downcast_ref::<ProtocolError>()
+            && error.message_type == Value::Int(48)
+        {
+            error.request_id
+        } else {
+            return;
+        };
+        if let Some(client) = self.clients.get_mut(&caller) {
+            client.timeouts.remove(&request_id);
+        }
+    }
+
+    /// Arms the timeout of call `request_id` of `caller`, unless the call has already ended or
+    /// its timeout is armed already, as for a progressive call.
+    fn arm_timeout(&mut self, realm: &Arc<Mutex<Realm>>, caller: i64, request_id: i64, timeout: Duration) {
+        self.next_timer += 1;
+        let token = self.next_timer;
+        if !self.dealer.has_call(caller, request_id) {
+            return;
+        }
+        let Some(client) = self.clients.get_mut(&caller) else {
+            return;
+        };
+        if client.timeouts.contains_key(&request_id) {
+            return;
+        }
+        let realm = realm.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            let mut realm = realm.lock().unwrap();
+            let Some(client) = realm.clients.get_mut(&caller) else {
+                return;
+            };
+            if client.timeouts.get(&request_id).map(|timer| timer.token) != Some(token) {
+                return;
+            }
+            if let Some(mut timer) = client.timeouts.remove(&request_id) {
+                timer.task = None;
+            }
+            if let Ok(messages) = realm.dealer.receive_timeout(caller, request_id) {
+                realm.routed(messages);
+            }
+        });
+        client.timeouts.insert(
+            request_id,
+            CallTimer {
+                token,
+                task: Some(task.abort_handle()),
+            },
+        );
+    }
+
     /// The encoding a payload received in `codec` is prepared for: another client's, so it is
     /// decoded once rather than checked and decoded, or else its own, so it is only checked.
     fn payload_codec(&self, codec: Codec) -> Codec {
@@ -350,7 +430,7 @@ impl Realm {
         }
     }
 
-    fn routed(&self, messages: Vec<RoutedMessage>) {
+    fn routed(&mut self, messages: Vec<RoutedMessage>) {
         for routed in messages {
             #[cfg(feature = "rpc-streams")]
             if let Some(interrupt) = routed
@@ -362,6 +442,7 @@ impl Realm {
                     .finish_invocation(routed.recipient, interrupt.request_id);
             }
 
+            self.call_ended(routed.recipient, routed.message.as_ref());
             let _ = self.deliver_own(routed.recipient, routed.message.into());
         }
     }
@@ -513,6 +594,7 @@ impl Realm {
                 if let Some(out) = self.dealer.receive_message(id, msg)? {
                     #[cfg(feature = "rpc-streams")]
                     self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
+                    self.call_ended(out.recipient, out.message.as_ref());
                     if let Err(err) = self.deliver_shared(out.recipient, out.message.into()) {
                         self.detach(out.recipient);
                         if out.recipient == id {
@@ -968,6 +1050,7 @@ impl Router {
                         details,
                         codec: serializer.codec(),
                         outgoing,
+                        timeouts: HashMap::new(),
                     },
                 );
 
@@ -1114,6 +1197,8 @@ impl Router {
                 break Err(err.into());
             }
             let dynamic_authorized = policy.is_some_and(|policy| policy(&session, msg.as_ref()));
+            let call_timeout = msg.as_any().downcast_ref::<Call>().and_then(call_timeout);
+            let realm_arc = &realm;
             let result = {
                 let mut realm = realm.lock().unwrap();
 
@@ -1125,7 +1210,11 @@ impl Router {
                     break Err(Error::new("session detached"));
                 }
 
-                realm.dispatch(id, msg, dynamic_authorized)
+                let result = realm.dispatch(id, msg, dynamic_authorized);
+                if let (Ok(true), Some((request_id, timeout))) = (&result, call_timeout) {
+                    realm.arm_timeout(realm_arc, id, request_id, timeout);
+                }
+                result
             };
 
             match result {
@@ -1543,6 +1632,17 @@ impl Drop for Attachment {
             });
         }
     }
+}
+
+/// Returns the request ID and the `timeout` option of `call`, if it has a positive timeout in
+/// milliseconds.
+fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
+    let millis = match call.options.get("timeout")? {
+        Value::Int(millis) => u64::try_from(*millis).ok()?,
+        Value::UInt(millis) => *millis,
+        _ => return None,
+    };
+    (millis > 0).then(|| (call.request_id, Duration::from_millis(millis)))
 }
 
 /// Writes `batch` to `peer`. Fails if the write takes longer than `deadline`, so a client that

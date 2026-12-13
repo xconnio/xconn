@@ -529,6 +529,29 @@ impl Dealer {
     }
 }
 
+impl Dealer {
+    /// Returns true if call `request_id` of `session` is still pending.
+    pub fn has_call(&self, session: i64, request_id: i64) -> bool {
+        self.calls.contains_key(&(session, request_id))
+    }
+
+    /// Ends call `request_id` of `session` because its timeout expired: interrupts the callee and
+    /// returns `wamp.error.canceled` to the caller. Returns no messages if the call has already
+    /// ended.
+    pub fn receive_timeout(&mut self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
+        if !self.calls.contains_key(&(session, request_id)) {
+            return Ok(vec![]);
+        }
+        self.receive_cancel(
+            session,
+            &Cancel {
+                request_id,
+                options: HashMap::new(),
+            },
+        )
+    }
+}
+
 fn random_index(length: usize) -> Result<usize, Error> {
     let length = length as u64;
     let limit = u64::MAX - u64::MAX % length;
