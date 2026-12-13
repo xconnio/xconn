@@ -55,6 +55,9 @@ explicitly. Cancellation requests WAMP `killnowait`; cancellation and cleanup
 are idempotent. Receiving can run concurrently with sending, but only one receive
 may be pending. A dropped Rust receive future does not itself cancel the call.
 
+Dropping the last handle to a callee session cancels its active invocations.
+Tasks waiting on `InvocationContext::cancelled()` wake when the session ends.
+
 `StreamOptions.timeout` covers startup and result waiting, including the period
 after the final input. Zero disables the duration timeout. The result buffer
 defaults to 32 frames and accepts sizes from 1 through 65536. Overflow fails and

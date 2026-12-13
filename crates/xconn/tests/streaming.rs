@@ -480,3 +480,28 @@ async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn dropping_the_callee_cancels_active_invocations() {
+    let (router, callee, caller) = sessions().await;
+    let (started, mut contexts) = tokio::sync::mpsc::unbounded_channel();
+    callee
+        .register_context("wait", HashMap::new(), move |context| {
+            started.send(context).unwrap();
+            std::future::pending()
+        })
+        .await
+        .unwrap();
+
+    let _call = caller.call("wait").stream().await.unwrap();
+    let context = tokio::time::timeout(Duration::from_secs(2), contexts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(callee);
+    tokio::time::timeout(Duration::from_secs(2), context.cancelled())
+        .await
+        .expect("dropping the session left the handler running");
+    assert!(context.is_cancelled());
+    router.close();
+}
