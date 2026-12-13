@@ -1353,9 +1353,15 @@ impl Router {
             while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
                 writer_state.batches.fetch_add(1, Ordering::Relaxed);
                 // Messages count against the limits until they have been written.
-                let size: usize = queued.iter().map(Outgoing::size).sum();
-                let reply_size: usize = queued.iter().filter(|o| o.is_reply()).map(Outgoing::size).sum();
-                let reply_count = queued.iter().filter(|o| o.is_reply()).count();
+                let (mut size, mut reply_size, mut reply_count) = (0, 0, 0);
+                for outgoing in &queued {
+                    let item = outgoing.size();
+                    size += item;
+                    if outgoing.is_reply() {
+                        reply_size += item;
+                        reply_count += 1;
+                    }
+                }
                 let count = queued.len();
                 let mut batch = Vec::with_capacity(queued.len());
                 let mut bytes = 0;
@@ -1911,15 +1917,20 @@ async fn write_within(
     deadline: Option<Duration>,
     state: &QueueState,
 ) -> Result<(), Error> {
+    let mut write = std::pin::pin!(peer.write_batch(batch));
     let Some(deadline) = deadline else {
-        return peer.write_batch(batch).await;
+        return write.await;
     };
-    tokio::time::timeout(deadline, peer.write_batch(batch))
-        .await
-        .map_err(|_| {
-            state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
-            Error::new("write deadline exceeded")
-        })?
+    // Most writes finish at once; only start a timer for one that has to wait.
+    if let std::task::Poll::Ready(result) =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(write.as_mut().poll(cx))).await
+    {
+        return result;
+    }
+    tokio::time::timeout(deadline, write).await.map_err(|_| {
+        state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
+        Error::new("write deadline exceeded")
+    })?
 }
 
 struct AbortTask(tokio::task::JoinHandle<Result<(), Error>>);
