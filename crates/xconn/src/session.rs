@@ -967,6 +967,27 @@ impl Session {
         options: HashMap<String, Value>,
         handler: Handler,
     ) -> Result<RegisterResponse, Error> {
+        let session = self.clone();
+        let mut output = self
+            .executor
+            .spawn(async move {
+                let response = session.register_inner(procedure, options, handler).await?;
+                Ok::<_, Error>(RegistrationOutput {
+                    session,
+                    response: Some(response),
+                })
+            })
+            .await
+            .map_err(|_| Error::new("registration operation stopped"))??;
+        Ok(output.response.take().unwrap())
+    }
+
+    async fn register_inner(
+        &self,
+        procedure: String,
+        options: HashMap<String, Value>,
+        handler: Handler,
+    ) -> Result<RegisterResponse, Error> {
         let id = self.idgen.next_id();
         let reply = self
             .request(
@@ -1252,6 +1273,25 @@ pub struct Subscription {
 impl Subscription {
     pub async fn unsubscribe(&self) -> Result<Option<WampError>, Error> {
         self.session.unsubscribe_token(self.id, Some(self.token)).await
+    }
+}
+
+// An abandoned registration can be acknowledged after the caller has stopped waiting.
+struct RegistrationOutput {
+    session: Session,
+    response: Option<RegisterResponse>,
+}
+
+impl Drop for RegistrationOutput {
+    fn drop(&mut self) {
+        if let Some(response) = self.response.take()
+            && response.error.is_none()
+        {
+            let session = self.session.clone();
+            self.session.executor.spawn(async move {
+                let _ = session.unregister(response.registration_id).await;
+            });
+        }
     }
 }
 

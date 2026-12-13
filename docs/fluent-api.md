@@ -31,6 +31,10 @@ Create a fresh builder to retry or send again. In async Python, cancelling a
 waiter also cancels the shared execution. In Go and blocking Python, each
 explicit send starts a new execution.
 
+In async Rust, dropping a pending registration or subscription future
+abandons the request. If the router acknowledges it, the session removes
+the abandoned handler and releases the registration or subscription.
+
 ## Payload accessor consistency
 
 Invocation, Event and Result now share strict typed accessors and defaulting
