@@ -42,6 +42,8 @@ pub struct RawSocketPeer {
     send_limit: usize,
     closed: watch::Sender<bool>,
     pings: Arc<PingState>,
+    /// Frames written while writes are held, with their headers.
+    held: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl RawSocketPeer {
@@ -54,6 +56,7 @@ impl RawSocketPeer {
             send_limit,
             closed: watch::channel(false).0,
             pings: Arc::new(PingState::default()),
+            held: std::sync::Mutex::new(None),
         })
     }
 }
@@ -137,7 +140,48 @@ impl Peer for RawSocketPeer {
     }
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
+        if let Some(held) = self.held.lock().unwrap().as_mut() {
+            if data.len() > self.send_limit.min(rs::MAX_MESSAGE_LENGTH) {
+                return Err(Error::new("rawsocket send limit exceeded"));
+            }
+            held.extend_from_slice(&rs::send_message_header(&rs::MessageHeader::new(
+                rs::Message::Wamp,
+                data.len(),
+            )));
+            held.extend_from_slice(&data);
+            return Ok(());
+        }
         self.write_batch(vec![data]).await
+    }
+
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        use tokio::io::AsyncBufRead;
+        let mut reader = self.reader.try_lock().ok()?;
+        let buffered = reader.buffer();
+        let header = rs::receive_message_header(buffered.get(..4)?).ok()?;
+        // Anything else, a ping or a message over the limit, is left to `read`.
+        if !matches!(header.kind(), rs::Message::Wamp) || header.length() > self.receive_limit {
+            return None;
+        }
+        let payload = buffered.get(4..4 + header.length())?.to_vec();
+        std::pin::Pin::new(&mut *reader).consume(4 + header.length());
+        Some(Ok(payload))
+    }
+
+    fn hold_writes(&self) {
+        self.held.lock().unwrap().get_or_insert_with(Vec::new);
+    }
+
+    async fn flush(&self) -> Result<(), Error> {
+        // Writes keep joining the held bytes until the writer is ours, so none can overtake them.
+        let mut writer = self.writer.lock().await;
+        let Some(held) = self.held.lock().unwrap().take() else {
+            return Ok(());
+        };
+        if held.is_empty() {
+            return Ok(());
+        }
+        writer.write_all(&held).await.map_err(|e| Error::new(e.to_string()))
     }
 
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
@@ -299,5 +343,28 @@ mod tests {
         let sent = sender.write_batch(vec![b"first".to_vec(), b"too large".to_vec()]).await;
         assert!(sent.is_err());
         assert_eq!(receiver.read().await.unwrap(), b"first");
+    }
+
+    #[tokio::test]
+    async fn held_writes_are_sent_in_order_on_flush() {
+        let (near, far) = tokio::io::duplex(1024);
+        let sender = RawSocketPeer::from_stream(Box::new(near), 1024, 1024);
+        let receiver = RawSocketPeer::from_stream(Box::new(far), 1024, 1024);
+
+        sender.hold_writes();
+        sender.write(b"first".to_vec()).await.unwrap();
+        sender.write(b"second".to_vec()).await.unwrap();
+        let early = tokio::time::timeout(std::time::Duration::from_millis(50), receiver.read()).await;
+        assert!(early.is_err(), "held writes were sent before the flush");
+
+        sender.flush().await.unwrap();
+        assert_eq!(receiver.read().await.unwrap(), b"first");
+        // The second message arrived with the first, so it is read without waiting.
+        assert_eq!(receiver.try_read().unwrap().unwrap(), b"second");
+        assert!(receiver.try_read().is_none());
+
+        // Writes after a flush are no longer held.
+        sender.write(b"third".to_vec()).await.unwrap();
+        assert_eq!(receiver.read().await.unwrap(), b"third");
     }
 }
