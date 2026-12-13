@@ -62,11 +62,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
     }
 
     async fn ping(&self, timeout: Option<Duration>) -> Result<Duration, Error> {
+        let ping = self.pings.start();
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
         }
 
-        let ping = self.pings.start();
         let payload = ping.payload;
         ping.wait(timeout, async {
             self.writer
