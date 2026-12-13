@@ -944,12 +944,8 @@ impl Session {
     }
 
     pub(crate) async fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
-        self.register_handler(
-            request.procedure(),
-            request.options().clone(),
-            Handler::Basic(request.callback()),
-        )
-        .await
+        self.register_handler(request.procedure, request.options, Handler::Basic(request.callback))
+            .await
     }
 
     pub async fn register_context<F, Fut>(
@@ -1068,9 +1064,9 @@ impl Session {
 
     async fn subscribe_inner(&self, request: SubscribeRequest, id: i64) -> Result<SubscribeResponse, Error> {
         self.subscribe_handler(
-            request.topic(),
-            request.options().clone(),
-            SubscriptionHandler::Basic(request.callback()),
+            request.topic,
+            request.options,
+            SubscriptionHandler::Basic(request.callback),
             id,
         )
         .await
