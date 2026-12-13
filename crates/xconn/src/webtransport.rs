@@ -42,6 +42,7 @@ const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
 /// which passes on the handshake it admitted along with the connection.
 pub(crate) enum Source {
     Endpoint,
+    #[cfg(feature = "quic")]
     Routed(mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
 }
 
@@ -508,6 +509,7 @@ async fn next_session(
                 return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake));
             }
         },
+        #[cfg(feature = "quic")]
         Source::Routed(connections) => {
             let (connecting, handshake) = connections.recv().await?;
             Some((IncomingSessionFuture::with_quic_connecting(connecting), handshake))
@@ -553,7 +555,7 @@ async fn serve_request(
                         router,
                         Box::new(Stream { send, recv }),
                         auth,
-                        raw,
+                        Some(raw),
                         &serializers,
                     )
                     .await;
