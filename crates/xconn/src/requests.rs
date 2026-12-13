@@ -43,7 +43,7 @@ impl CallBuilder<'_> {
         tokio::time::timeout(timeout, async {
             let mut delay = Duration::from_millis(50);
             loop {
-                let reply = self.session.execute_call_ref(&self.request).await?;
+                let reply = self.session.execute_call(self.request.clone()).await?;
                 if !reply
                     .error
                     .as_ref()

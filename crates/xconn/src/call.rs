@@ -66,10 +66,10 @@ impl Call {
             .filter(|value| !value.is_zero())
             .map(|value| tokio::time::Instant::now() + value);
         let stream = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, session.start_call(&request))
+            Some(deadline) => tokio::time::timeout_at(deadline, session.start_call(request))
                 .await
                 .map_err(|_| Error::new("call timed out"))??,
-            None => session.start_call(&request).await?,
+            None => session.start_call(request).await?,
         };
         let (input, commands) = mpsc::channel(16);
         let (output, receiver) = mpsc::channel(options.buffer_size);
