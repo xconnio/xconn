@@ -76,21 +76,6 @@ pub enum Field<'a> {
     Payload(&'a Payload),
 }
 
-impl Field<'_> {
-    pub fn contains_binary(&self) -> Result<bool, Error> {
-        use crate::serializers::payload::contains_binary;
-
-        Ok(match self {
-            Self::Int(_) | Self::Str(_) => false,
-            Self::List(values) => values.iter().any(contains_binary),
-            Self::Dict(values) => values.values().any(contains_binary),
-            Self::Value(value) => contains_binary(value),
-            Self::Owned(value) => contains_binary(value),
-            Self::Payload(payload) => payload.contains_binary()?,
-        })
-    }
-}
-
 /// Append args and kwargs as the schema lays them out: args are sent empty when only kwargs exist.
 pub(crate) fn push_payload<'a>(
     wire: &mut Vec<Field<'a>>,

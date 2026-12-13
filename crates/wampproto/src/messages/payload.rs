@@ -3,12 +3,7 @@ use super::{
     message::Field,
     types::{ByteArray, Error, Value},
 };
-use crate::serializers::{
-    NONE_SERIALIZER_ID,
-    codec::Codec,
-    frame,
-    payload::{self, contains_binary},
-};
+use crate::serializers::{NONE_SERIALIZER_ID, codec::Codec, frame, payload};
 use std::{
     collections::HashMap,
     fmt,
@@ -265,16 +260,6 @@ impl Payload {
 
         let (args, kwargs) = self.parts_ref()?;
         Ok(usize::from(args.is_some() || kwargs.is_some()) + usize::from(kwargs.is_some()))
-    }
-
-    pub(crate) fn contains_binary(&self) -> Result<bool, Error> {
-        if self.codec() == Some(Codec::Json) {
-            return Ok(false);
-        }
-
-        let (args, kwargs) = self.parts_ref()?;
-        Ok(args.is_some_and(|args| args.iter().any(contains_binary))
-            || kwargs.is_some_and(|kwargs| kwargs.values().any(contains_binary)))
     }
 
     pub(crate) fn push_wire<'a>(&'a self, wire: &mut Vec<Field<'a>>) {

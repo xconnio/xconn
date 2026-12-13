@@ -67,15 +67,6 @@ impl Serializer for Codec {
 
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
         let fields = message.wire();
-
-        if *self == Self::Json {
-            for field in &fields {
-                if field.contains_binary()? {
-                    return Err(Error::new("JSON does not support binary values"));
-                }
-            }
-        }
-
         frame::write(*self, &fields)
             .map_err(|e| Error::new(format!("failed to serialize message {:?}: {e}", message.message_type())))
     }

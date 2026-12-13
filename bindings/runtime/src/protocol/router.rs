@@ -111,13 +111,6 @@ pub(crate) fn call(method: &str, args: &[Value]) -> Result<Value> {
             let m = message(a(1)?)?;
             let wire = m.marshal().map_err(err)?;
             let codec = super::codec(serializer_id(a(0)?)?)?;
-
-            if matches!(codec, wampproto::serializers::codec::Codec::Json)
-                && wire.iter().any(wampproto::serializers::payload::contains_binary)
-            {
-                return Err("JSON does not support binary values".into());
-            }
-
             Ok(bytes(
                 codec.encode_preserving_integers(&Value::List(wire)).map_err(err)?,
             ))

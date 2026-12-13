@@ -1036,7 +1036,7 @@ async fn a_malformed_yield_fails_the_call() {
 }
 
 #[tokio::test]
-async fn an_event_a_json_subscriber_cannot_receive_is_skipped() {
+async fn binary_events_reach_a_json_subscriber() {
     bounded(async {
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
@@ -1069,6 +1069,10 @@ async fn an_event_a_json_subscriber_cannot_receive_is_skipped() {
             assert!(ack.error.is_none());
         }
 
+        assert_eq!(
+            rx.recv().await.unwrap(),
+            vec![Value::Bytes(wampproto::messages::types::ByteArray(vec![1, 2, 3]))]
+        );
         assert_eq!(rx.recv().await.unwrap(), vec![Value::Int(42)]);
         subscriber.leave().await.unwrap();
         router.close();

@@ -159,11 +159,6 @@ pub fn call(input: Value) -> Result<Value> {
             let wire = call(list(vec![text("marshal"), list(vec![a(1)?.clone(), a(2)?.clone()])]))?;
             super::validate(&wire)?;
             let codec = super::codec(serializer_id(a(0)?)?)?;
-
-            if matches!(codec, wampproto::serializers::codec::Codec::Json) && super::binary(&wire) {
-                return Err("JSON does not support binary values".into());
-            }
-
             Ok(bytes(codec.encode_preserving_integers(&wire).map_err(err)?))
         }
         "decode_message" => {
@@ -198,11 +193,6 @@ pub fn call(input: Value) -> Result<Value> {
         "encode_wire" => {
             super::validate(a(1)?)?;
             let codec = super::codec(serializer_id(a(0)?)?)?;
-
-            if matches!(codec, wampproto::serializers::codec::Codec::Json) && super::binary(a(1)?) {
-                return Err("JSON does not support binary values".into());
-            }
-
             Ok(bytes(codec.encode_preserving_integers(a(1)?).map_err(err)?))
         }
         "cbor_pair_encode" => Ok(bytes(

@@ -63,7 +63,9 @@ fn payload_envelopes_match_independent_wire_bytes() {
     for input in [b"[1]".as_slice(), b"[[],[]]", b"[[],{},{}]"] {
         assert!(payload::decode(1, input).is_err());
     }
-    assert!(payload::encode(1, &binary).is_err());
+    let json = payload::encode(1, &binary).unwrap().unwrap();
+    assert_eq!(json, br#"[["\u0000b3BhcXVl"]]"#);
+    assert_eq!(payload::decode(1, &json).unwrap(), binary);
     assert!(MessagePayload::from_serializer(255, vec![]).is_err());
 }
 
@@ -116,9 +118,18 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
 }
 
 #[test]
-fn raw_binary_cannot_be_silently_coerced_by_json() {
+fn raw_binary_reaches_json_as_nul_and_base64() {
     let call = with_payload(serde_json::json!([48, 1, {}, "add"]), 0, b"valid UTF8 bytes");
-    assert!(Codec::Json.serialize(call.as_ref()).is_err());
+    let json = Codec::Json.serialize(call.as_ref()).unwrap();
+    assert!(
+        json.ends_with(br#"["\u0000dmFsaWQgVVRGOCBieXRlcw=="]]"#),
+        "{}",
+        String::from_utf8_lossy(&json)
+    );
+    assert_eq!(
+        Codec::Json.deserialize(json).unwrap().marshal().unwrap()[4],
+        Value::List(vec![Value::Bytes(ByteArray(b"valid UTF8 bytes".to_vec()))])
+    );
     let mut dealer = Dealer::new();
     for id in [1, 2] {
         dealer

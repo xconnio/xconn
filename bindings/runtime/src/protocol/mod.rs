@@ -28,10 +28,6 @@ fn validate(value: &Value) -> Result<(), String> {
     spec.parse(value).map(|_| ()).map_err(|errors| errors.join("; "))
 }
 
-fn binary(value: &Value) -> bool {
-    wampproto::serializers::payload::contains_binary(value)
-}
-
 pub fn dispatch(operation: u32, serializer: u32, input: &[u8]) -> Result<Vec<u8>, String> {
     let codec = codec(serializer)?;
 
@@ -39,11 +35,6 @@ pub fn dispatch(operation: u32, serializer: u32, input: &[u8]) -> Result<Vec<u8>
         ENCODE => {
             let value = values::decode(input)?;
             validate(&value)?;
-
-            if matches!(codec, Codec::Json) && binary(&value) {
-                return Err("JSON does not support binary values".into());
-            }
-
             codec.encode(&value).map_err(|err| err.message)
         }
         DECODE => {

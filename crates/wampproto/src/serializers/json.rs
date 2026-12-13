@@ -2,7 +2,7 @@
 use super::frame::{self, Check, Format, Header, Kind};
 use crate::messages::{
     schema::WireValue,
-    types::{Error, Value},
+    types::{Error, Value, decoding_json},
 };
 use serde::{
     Serialize,
@@ -16,84 +16,100 @@ fn error(e: impl fmt::Display) -> Error {
     Error::new(e.to_string())
 }
 
+/// Writes binary values as WAMP does in JSON: a string of NUL followed by the bytes in base64.
+struct BinaryFormatter;
+
+impl serde_json::ser::Formatter for BinaryFormatter {
+    fn write_byte_array<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: &[u8]) -> std::io::Result<()> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        writer.write_all(b"\"\\u0000")?;
+        writer.write_all(STANDARD.encode(value).as_bytes())?;
+        writer.write_all(b"\"")
+    }
+}
+
 impl Format for Json {
     fn encode<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<(), Error> {
-        serde_json::to_writer(out, value).map_err(error)
+        value
+            .serialize(&mut serde_json::Serializer::with_formatter(out, BinaryFormatter))
+            .map_err(error)
     }
 
     fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-        serde_json::from_slice(bytes).map_err(error)
+        decoding_json(|| serde_json::from_slice(bytes).map_err(error))
     }
 
     /// The payload's elements are not counted: it runs from after the fields before it to the
     /// message's closing bracket.
     fn header(frame: &[u8]) -> Result<Option<Header>, Error> {
-        let mut pos = whitespace(frame, 0);
+        decoding_json(|| {
+            let mut pos = whitespace(frame, 0);
 
-        if frame.get(pos) != Some(&b'[') {
-            return Ok(None);
-        }
-
-        let mut values = Vec::new();
-        let mut index = usize::MAX;
-        pos += 1;
-
-        while values.len() < index {
-            pos = whitespace(frame, pos);
-            let mut stream = serde_json::Deserializer::from_slice(&frame[pos..]).into_iter::<Value>();
-            let Some(Ok(value)) = stream.next() else {
+            if frame.get(pos) != Some(&b'[') {
                 return Ok(None);
-            };
-            pos += stream.byte_offset();
+            }
 
-            if values.is_empty() {
-                match WireValue::integer(&value).and_then(frame::payload_index) {
-                    Some(i) => index = i,
-                    None => return Ok(None),
+            let mut values = Vec::new();
+            let mut index = usize::MAX;
+            pos += 1;
+
+            while values.len() < index {
+                pos = whitespace(frame, pos);
+                let mut stream = serde_json::Deserializer::from_slice(&frame[pos..]).into_iter::<Value>();
+                let Some(Ok(value)) = stream.next() else {
+                    return Ok(None);
+                };
+                pos += stream.byte_offset();
+
+                if values.is_empty() {
+                    match WireValue::integer(&value).and_then(frame::payload_index) {
+                        Some(i) => index = i,
+                        None => return Ok(None),
+                    }
+                }
+
+                values.push(value);
+                pos = whitespace(frame, pos);
+
+                match frame.get(pos) {
+                    Some(b',') => pos += 1,
+                    Some(b']') if values.len() == index && whitespace(frame, pos + 1) == frame.len() => {
+                        return Ok(Some(Header {
+                            values,
+                            start: 0,
+                            end: 0,
+                            count: 0,
+                        }));
+                    }
+                    _ => return Ok(None),
                 }
             }
 
-            values.push(value);
-            pos = whitespace(frame, pos);
+            // The payload runs to the message's closing bracket.
+            let mut end = frame.len();
 
-            match frame.get(pos) {
-                Some(b',') => pos += 1,
-                Some(b']') if values.len() == index && whitespace(frame, pos + 1) == frame.len() => {
-                    return Ok(Some(Header {
-                        values,
-                        start: 0,
-                        end: 0,
-                        count: 0,
-                    }));
-                }
-                _ => return Ok(None),
+            while end > pos && matches!(frame[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+                end -= 1;
             }
-        }
 
-        // The payload runs to the message's closing bracket.
-        let mut end = frame.len();
+            let start = whitespace(frame, pos);
 
-        while end > pos && matches!(frame[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
-            end -= 1;
-        }
+            // An empty payload after a comma is invalid: the full decoder reports it.
+            if end <= start + 1 || frame[end - 1] != b']' {
+                return Ok(None);
+            }
 
-        let start = whitespace(frame, pos);
-
-        // An empty payload after a comma is invalid: the full decoder reports it.
-        if end <= start + 1 || frame[end - 1] != b']' {
-            return Ok(None);
-        }
-
-        Ok(Some(Header {
-            values,
-            start,
-            end: end - 1,
-            count: 0,
-        }))
+            Ok(Some(Header {
+                values,
+                start,
+                end: end - 1,
+                count: 0,
+            }))
+        })
     }
 
     fn elements(bytes: &[u8], _: usize) -> Result<Vec<Value>, Error> {
-        serde_json::from_slice(&wrap(bytes)).map_err(error)
+        decoding_json(|| serde_json::from_slice(&wrap(bytes)).map_err(error))
     }
 
     fn check(bytes: &[u8], _: usize) -> Result<(), Error> {
