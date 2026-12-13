@@ -185,7 +185,7 @@ pub async fn connect(
         peer,
         connection: connection.clone(),
     });
-    let session = Session::new(details, peer, serializer.clone());
+    let session = Session::new(details, peer, serializer);
     #[cfg(feature = "rpc-streams")]
     let session = session.with_stream_opener(Arc::new(move || {
         let connection = connection.clone();

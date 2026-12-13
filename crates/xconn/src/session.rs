@@ -504,7 +504,7 @@ impl Session {
             call_order: Arc::new(tokio::sync::Mutex::new(0)),
             subscription_operations: Arc::new(tokio::sync::Mutex::new(())),
             disconnected,
-            _task: Arc::new(Task(task, peer.clone(), tokio::runtime::Handle::current())),
+            _task: Arc::new(Task(task, peer, tokio::runtime::Handle::current())),
             executor: tokio::runtime::Handle::current(),
         }
     }
