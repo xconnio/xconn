@@ -47,6 +47,43 @@ struct File {
 struct ClientsFile {
     max_queued_bytes: Option<usize>,
     write_deadline_secs: Option<u64>,
+    ping_interval_secs: Option<u64>,
+    ping_timeout_secs: Option<u64>,
+}
+
+/// How long the router waits between pings to each client, and for each answer.
+const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Limits that apply to each client.
+#[derive(Debug, PartialEq)]
+struct ClientLimits {
+    max_queued_bytes: usize,
+    write_deadline: Duration,
+    ping_interval: Duration,
+    ping_timeout: Duration,
+}
+
+impl ClientLimits {
+    fn from_file(file: Option<ClientsFile>) -> Result<Self> {
+        let file = file.unwrap_or(ClientsFile {
+            max_queued_bytes: None,
+            write_deadline_secs: None,
+            ping_interval_secs: None,
+            ping_timeout_secs: None,
+        });
+        let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
+        let limits = Self {
+            max_queued_bytes: file.max_queued_bytes.unwrap_or(xconn::router::DEFAULT_MAX_QUEUED_BYTES),
+            write_deadline: secs(file.write_deadline_secs, xconn::router::DEFAULT_WRITE_DEADLINE),
+            ping_interval: secs(file.ping_interval_secs, DEFAULT_PING_INTERVAL),
+            ping_timeout: secs(file.ping_timeout_secs, DEFAULT_PING_TIMEOUT),
+        };
+        if limits.max_queued_bytes == 0 || limits.write_deadline.is_zero() || limits.ping_timeout.is_zero() {
+            return Err("clients: every limit but ping_interval_secs must be positive".into());
+        }
+        Ok(limits)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -148,7 +185,7 @@ fn named_roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 pub struct Config {
     loglevel: String,
     /// The most bytes queued for a client, and the write deadline.
-    client_limits: (usize, Duration),
+    client_limits: ClientLimits,
     management: bool,
     realms: Vec<Realm>,
     pub transports: Vec<Transport>,
@@ -490,25 +527,7 @@ impl Config {
         {
             resolve(path);
         }
-        let client_limits = file.clients.map_or(
-            (
-                xconn::router::DEFAULT_MAX_QUEUED_BYTES,
-                xconn::router::DEFAULT_WRITE_DEADLINE,
-            ),
-            |limits| {
-                (
-                    limits
-                        .max_queued_bytes
-                        .unwrap_or(xconn::router::DEFAULT_MAX_QUEUED_BYTES),
-                    limits
-                        .write_deadline_secs
-                        .map_or(xconn::router::DEFAULT_WRITE_DEADLINE, Duration::from_secs),
-                )
-            },
-        );
-        if client_limits.0 == 0 || client_limits.1.is_zero() {
-            return Err("clients: max_queued_bytes and write_deadline_secs must be positive".into());
-        }
+        let client_limits = ClientLimits::from_file(file.clients)?;
         let config = Self {
             loglevel: file.loglevel,
             client_limits,
@@ -726,8 +745,11 @@ impl Config {
     }
 
     pub fn router(&self) -> Result<(Router, Option<RealmConfig>)> {
-        let (max_queued_bytes, write_deadline) = self.client_limits;
-        let router = Router::new().with_slow_consumer_limits(max_queued_bytes, write_deadline)?;
+        let limits = &self.client_limits;
+        let mut router = Router::new().with_slow_consumer_limits(limits.max_queued_bytes, limits.write_deadline)?;
+        if !limits.ping_interval.is_zero() {
+            router = router.with_keepalive(limits.ping_interval, limits.ping_timeout)?;
+        }
         let mut management_config = None;
 
         for realm in &self.realms {
@@ -1275,13 +1297,34 @@ mod tests {
     fn client_limits_default_and_can_be_set() {
         let sample = &include_str!("config.yaml").replace("\r\n", "\n");
         let defaults = parse(sample).unwrap().client_limits;
-        assert_eq!(defaults, (16 * 1024 * 1024, Duration::from_secs(10)));
+        assert_eq!(
+            defaults,
+            ClientLimits {
+                max_queued_bytes: 16 * 1024 * 1024,
+                write_deadline: Duration::from_secs(10),
+                ping_interval: Duration::from_secs(30),
+                ping_timeout: Duration::from_secs(10),
+            }
+        );
 
         let set = sample.replace(
-            "# clients:\n#   max_queued_bytes: 16777216\n#   write_deadline_secs: 10",
-            "clients:\n  max_queued_bytes: 1024\n  write_deadline_secs: 3",
+            "# clients:\n#   max_queued_bytes: 16777216\n#   write_deadline_secs: 10\n#   ping_interval_secs: 30\n#   ping_timeout_secs: 10",
+            "clients:\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
         );
-        assert_eq!(parse(&set).unwrap().client_limits, (1024, Duration::from_secs(3)));
+        assert_eq!(
+            parse(&set).unwrap().client_limits,
+            ClientLimits {
+                max_queued_bytes: 1024,
+                write_deadline: Duration::from_secs(3),
+                ping_interval: Duration::from_secs(5),
+                ping_timeout: Duration::from_secs(2),
+            }
+        );
+
+        let off = sample
+            .replace("#   ping_interval_secs: 30", "  ping_interval_secs: 0")
+            .replace("# clients:", "clients:");
+        assert!(parse(&off).unwrap().client_limits.ping_interval.is_zero());
     }
 
     // It includes a Unix socket, which other platforms refuse.

@@ -300,6 +300,21 @@ impl xconn::peer::Peer for SharedPeer {
         self.0.try_write(data)
     }
 
+    fn can_ping(&self) -> bool {
+        self.0.can_ping()
+    }
+
+    fn in_process(&self) -> bool {
+        self.0.in_process()
+    }
+
+    async fn ping(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> std::result::Result<std::time::Duration, xconn::Error> {
+        self.0.ping(timeout).await
+    }
+
     async fn read(&self) -> std::result::Result<Vec<u8>, xconn::Error> {
         self.0.read().await
     }

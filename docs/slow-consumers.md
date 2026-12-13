@@ -6,7 +6,8 @@ waiting for it.
 
 A client's queue is full when more than 16 MiB, or 65,536 messages, wait to be
 sent to it. A single message larger than the limit is still accepted. The
-limits don't apply to in-process sessions, which are part of the application.
+limits don't apply to in-process sessions, which are part of the application:
+one that falls behind grows the router's memory instead.
 
 ```rust
 let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration::from_secs(10))?;
@@ -42,6 +43,24 @@ configuration.
 
 A client whose writes block for more than 10 seconds has stopped reading, and
 is disconnected, whatever its role. Calls pending on it end with an error.
+
+## Vanished clients
+
+A client that disappears without closing its connection, after a network
+loss or a NAT timeout, leaves a half-open connection behind. With keepalive,
+the router pings each network client that sent nothing for an interval, and
+closes the connection of one that doesn't answer in time, which ends its
+session as usual. While messages are
+waiting to be written to a client, the write deadline decides instead. In-process
+sessions, and transports that can't ping, such as WebRTC, are not pinged.
+
+```rust
+let router = Router::new().with_keepalive(Duration::from_secs(30), Duration::from_secs(10))?;
+```
+
+The `xconn` router pings a client after 30 seconds of silence by default and
+waits 10 seconds for the answer, set with `ping_interval_secs` and `ping_timeout_secs` under
+`clients:`. A `ping_interval_secs` of 0 turns pings off.
 
 ## Call timeouts
 
