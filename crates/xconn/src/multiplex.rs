@@ -28,7 +28,7 @@ pub async fn serve_stream(
     router: Router,
     stream: BoxStream,
     authenticated: watch::Sender<Option<SessionDetails>>,
-    raw: mpsc::Sender<AuthenticatedStream>,
+    raw: Option<mpsc::Sender<AuthenticatedStream>>,
     serializers: &[Codec],
 ) -> Result<(), Error> {
     let mut stream = BufReader::new(stream);
@@ -64,9 +64,9 @@ pub async fn serve_stream(
         .map_err(|_| Error::new("stream handshake timeout"))??;
         router.accept_notified(peer, Box::new(id), authenticated).await
     } else {
-        if raw.is_closed() {
-            return Err(Error::new("raw stream receiver closed"));
-        }
+        let raw = raw
+            .filter(|sender| !sender.is_closed())
+            .ok_or_else(|| Error::new("raw stream receiver closed"))?;
         let mut auth = authenticated.subscribe();
         let details = tokio::time::timeout(Duration::from_secs(5), auth.wait_for(|v| v.is_some()))
             .await

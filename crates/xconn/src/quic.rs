@@ -23,6 +23,7 @@ type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connecti
 /// which completes the handshake before routing a connection here.
 pub(crate) enum Source {
     Endpoint,
+    #[cfg(feature = "webtransport")]
     Routed(mpsc::Receiver<quinn::Connection>),
 }
 
@@ -33,6 +34,7 @@ impl Source {
                 .accept()
                 .await
                 .map(|incoming| Box::pin(incoming.into_future()) as Accepting),
+            #[cfg(feature = "webtransport")]
             Self::Routed(connections) => connections
                 .recv()
                 .await
@@ -323,7 +325,7 @@ impl Listener {
                                                 router,
                                                 Box::new(Stream { send, recv }),
                                                 auth,
-                                                raw,
+                                                Some(raw),
                                                 &serializers,
                                             )
                                                 .await;

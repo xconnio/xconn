@@ -63,6 +63,7 @@ pub struct DataChannel {
     channel: Arc<dyn NativeChannel>,
     label: String,
     protocol: String,
+    #[cfg(feature = "rpc-streams")]
     reliable_ordered: bool,
     incoming: Mutex<mpsc::Receiver<Packet>>,
     send_lock: Mutex<()>,
@@ -98,6 +99,7 @@ impl DataChannel {
         let protocol = channel.protocol().await?;
         let partial_reliability =
             channel.max_retransmits().await?.is_some() || channel.max_packet_life_time().await?.is_some();
+        #[cfg(feature = "rpc-streams")]
         let reliable_ordered = channel.ordered().await? && !partial_reliability;
         let (tx, incoming) = mpsc::channel(64);
         let open = watch::channel(channel.ready_state().await? == RTCDataChannelState::Open).0;
@@ -215,6 +217,7 @@ impl DataChannel {
             channel,
             label,
             protocol,
+            #[cfg(feature = "rpc-streams")]
             reliable_ordered,
             incoming: Mutex::new(incoming),
             send_lock: Mutex::new(()),
@@ -718,7 +721,7 @@ impl Connection {
     }
 
     /// Act as if ICE lost its path, as a network change does.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "wamp"))]
     pub(crate) fn simulate_disconnect(&self) {
         self.connected.send_replace(false);
     }
