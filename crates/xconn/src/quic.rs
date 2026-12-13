@@ -121,21 +121,21 @@ impl Connection {
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
         #[cfg(feature = "rpc-streams")]
-        let mut primary = self.rpc_session.lock().await;
+        let primary = super::multiplex::reserve_primary(&self.rpc_session).await;
         let stream = self.open_raw().await?;
         let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-        let session = Session::new(details, peer, serializer.clone());
+        let session = Session::new(details, peer, serializer);
         #[cfg(feature = "rpc-streams")]
-        let session = if *primary {
-            session
-        } else {
+        let session = if let Some(mut primary) = primary {
             *primary = true;
             let connection = self.clone();
             session.with_stream_opener(Arc::new(move || {
                 let connection = connection.clone();
                 Box::pin(async move { Ok(Box::new(connection.open_raw().await?) as super::rawsocket::BoxStream) })
             }))
+        } else {
+            session
         };
         Ok(session)
     }

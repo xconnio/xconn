@@ -174,7 +174,8 @@ implement this RPC stream carrier.
 - The stream-capable endpoints and router must use this implementation. There is
   no negotiation or compatibility promise with an older router for this extension.
 - The first authenticated WAMP session on each QUIC/WebTransport/WebRTC connection owns
-  its stream capability. Secondary sessions retain ordinary WAMP support and reject
+  its stream capability. Once that session joins, subsequent QUIC and WebTransport
+  sessions can join concurrently. Secondary sessions retain ordinary WAMP support and reject
   stream offers explicitly.
 - In Go, pass streams as top-level positional arguments or results with
   `Send` or `SendContext`. Nested streams, keyword streams and streams combined
