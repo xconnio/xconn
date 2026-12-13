@@ -83,7 +83,7 @@ impl SessionDetails {
 }
 
 #[cfg(feature = "async")]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct OutgoingRequest {
     uri: String,
     options: HashMap<String, Value>,
@@ -146,24 +146,24 @@ pub(crate) type PublishRequest = OutgoingRequest;
 
 #[cfg(feature = "async")]
 impl CallRequest {
-    pub(crate) fn to_call(&self, request_id: i64) -> Call {
+    pub(crate) fn into_call(self, request_id: i64) -> Call {
         Call {
             request_id,
-            options: self.options.clone(),
-            procedure: self.uri.clone(),
-            payload: Payload::new(self.args.clone(), self.kwargs.clone()),
+            options: self.options,
+            procedure: self.uri,
+            payload: Payload::new(self.args, self.kwargs),
         }
     }
 }
 
 #[cfg(feature = "async")]
 impl PublishRequest {
-    pub(crate) fn to_publish(&self, request_id: i64) -> Publish {
+    pub(crate) fn into_publish(self, request_id: i64) -> Publish {
         Publish {
             request_id,
-            options: self.options.clone(),
-            topic: self.uri.clone(),
-            payload: Payload::new(self.args.clone(), self.kwargs.clone()),
+            options: self.options,
+            topic: self.uri,
+            payload: Payload::new(self.args, self.kwargs),
         }
     }
 }

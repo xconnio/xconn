@@ -856,7 +856,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn start_call(&self, request: &CallRequest) -> Result<CallStream, Error> {
+    pub(super) async fn start_call(&self, request: CallRequest) -> Result<CallStream, Error> {
         if !self.connected() {
             return Err(Error::new("session not established"));
         }
@@ -870,7 +870,7 @@ impl Session {
         }
         *last_call = id;
 
-        let mut msg = request.to_call(id);
+        let mut msg = request.into_call(id);
         msg.options
             .entry("receive_progress".into())
             .or_insert(Value::Bool(true));
@@ -892,10 +892,6 @@ impl Session {
     }
 
     pub(crate) async fn execute_call(&self, request: CallRequest) -> Result<RpcResult, Error> {
-        self.execute_call_ref(&request).await
-    }
-
-    pub(super) async fn execute_call_ref(&self, request: &CallRequest) -> Result<RpcResult, Error> {
         if request.request_options().get("progress") == Some(&Value::Bool(true)) {
             return Err(Error::new("progressive input requires stream()"));
         }
@@ -913,7 +909,7 @@ impl Session {
 
     pub(crate) async fn execute_publish(&self, request: PublishRequest) -> Result<Option<PublishResponse>, Error> {
         let id = self.idgen.next_id();
-        let msg: Publish = request.to_publish(id);
+        let msg: Publish = request.into_publish(id);
 
         if msg.options.get("acknowledge") != Some(&Value::Bool(true)) {
             if !self.connected() {
@@ -1330,7 +1326,7 @@ mod tests {
             peer,
             Box::new(Codec::Json),
         );
-        let mut call = session.start_call(&CallRequest::new("burst")).await.unwrap();
+        let mut call = session.start_call(CallRequest::new("burst")).await.unwrap();
         let capacity = call.receiver.max_capacity();
 
         for _ in 0..=capacity {
