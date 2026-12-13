@@ -75,8 +75,7 @@ struct State {
     pending: HashMap<(i64, i64), Pending>,
     registrations: HashMap<i64, Handler>,
     subscriptions: HashMap<i64, Vec<(i64, SubscriptionHandler)>>,
-    // None: active; Some(true): cancel with reply; Some(false): cancel silently.
-    invocations: HashMap<i64, watch::Sender<Option<bool>>>,
+    invocations: HashMap<i64, Arc<Cancellation>>,
     closing: bool,
 }
 
@@ -112,11 +111,66 @@ impl std::fmt::Debug for Session {
     }
 }
 
+/// Whether an invocation was interrupted. Lighter than a watch channel, which every invocation
+/// would allocate and notify.
+#[derive(Default)]
+struct Cancellation {
+    /// RUNNING, CANCELLED (no reply), KILLED (needs a reply) or FINISHED.
+    state: std::sync::atomic::AtomicU8,
+    notify: tokio::sync::Notify,
+}
+
+const RUNNING: u8 = 0;
+const CANCELLED: u8 = 1;
+const KILLED: u8 = 2;
+const FINISHED: u8 = 3;
+
+impl Cancellation {
+    fn cancel(&self, kill: bool) {
+        self.end(if kill { KILLED } else { CANCELLED });
+    }
+
+    /// Wakes waiters without marking the invocation cancelled.
+    fn finish(&self) {
+        self.end(FINISHED);
+    }
+
+    fn end(&self, state: u8) {
+        let _ = self.state.compare_exchange(
+            RUNNING,
+            state,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
+        self.notify.notify_waiters();
+    }
+
+    /// `Some(true)` if killed, `Some(false)` if cancelled otherwise, `None` if not cancelled.
+    fn get(&self) -> Option<bool> {
+        match self.state.load(std::sync::atomic::Ordering::Acquire) {
+            CANCELLED => Some(false),
+            KILLED => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Returns once the invocation is cancelled or finished.
+    async fn wait(&self) {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // Registered before the check, so an end in between still wakes this waiter.
+        notified.as_mut().enable();
+        if self.state.load(std::sync::atomic::Ordering::Acquire) == RUNNING {
+            notified.await;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct InvocationContext {
     pub invocation: Invocation,
     pub request_id: i64,
-    cancelled: watch::Receiver<Option<bool>>,
+    cancelled: Arc<Cancellation>,
     peer: Arc<dyn Peer>,
     serializer: Arc<Box<dyn Serializer>>,
     receive_progress: bool,
@@ -164,13 +218,13 @@ impl InvocationContext {
         &self.payload_kwargs
     }
 
+    /// Returns once the invocation is interrupted or its reply has been sent.
     pub async fn cancelled(&self) {
-        let mut rx = self.cancelled.clone();
-        let _ = rx.wait_for(|v| v.is_some()).await;
+        self.cancelled.wait().await
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.borrow().is_some()
+        self.cancelled.get().is_some()
     }
 
     pub async fn send_progress(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Result<(), Error> {
@@ -423,7 +477,7 @@ impl Session {
                 state.subscriptions.clear();
 
                 for (_, cancel) in state.invocations.drain() {
-                    cancel.send_replace(Some(false));
+                    cancel.cancel(false);
                 }
             }
 
@@ -468,23 +522,20 @@ impl Session {
                 }
                 3 => return false,
                 68 => {
-                    let v = msg.as_any().downcast_ref::<ProtocolInvocation>().unwrap();
+                    let v = *msg.into_any().downcast::<ProtocolInvocation>().unwrap();
 
                     if let Some(handler) = state.registrations.get(&v.registration_id).cloned() {
-                        let Ok((args, kwargs)) = v.payload.to_parts() else {
+                        let Ok((args, kwargs)) = v.payload.into_parts() else {
                             return false;
                         };
-                        let cancelled = state
-                            .invocations
-                            .entry(v.request_id)
-                            .or_insert_with(|| watch::channel(None).0)
-                            .subscribe();
+                        let receive_progress = v.details.get("receive_progress") == Some(&Value::Bool(true));
+                        let cancelled = state.invocations.entry(v.request_id).or_default().clone();
                         callback = Some(handler);
                         invocation = Some(InvocationContext {
                             invocation: Invocation {
                                 args: args.clone().unwrap_or_default(),
                                 kwargs: kwargs.clone().unwrap_or_default(),
-                                details: v.details.clone(),
+                                details: v.details,
                             },
                             request_id: v.request_id,
                             #[cfg(feature = "rpc-streams")]
@@ -494,7 +545,7 @@ impl Session {
                             cancelled,
                             peer: peer.clone(),
                             serializer: serializer.clone(),
-                            receive_progress: v.details.get("receive_progress") == Some(&Value::Bool(true)),
+                            receive_progress,
                         });
                     }
                 }
@@ -502,7 +553,7 @@ impl Session {
                     let v = msg.as_any().downcast_ref::<Interrupt>().unwrap();
 
                     if let Some(cancel) = state.invocations.remove(&v.request_id) {
-                        cancel.send_replace(Some(v.options.get("mode") == Some(&Value::Str("kill".into()))));
+                        cancel.cancel(v.options.get("mode") == Some(&Value::Str("kill".into())));
                     }
                 }
                 36 => {
@@ -636,7 +687,7 @@ impl Session {
                 if context.is_cancelled() {
                     // kill requires acknowledgement; killnowait and connection
                     // teardown must not send a response to the interrupted call.
-                    if *context.cancelled.borrow() != Some(true) {
+                    if context.cancelled.get() != Some(true) {
                         return;
                     }
 
@@ -681,6 +732,8 @@ impl Session {
                 }
 
                 state.lock().unwrap().invocations.remove(&context.request_id);
+                // Waiters on `cancelled()` also return once the reply is sent.
+                context.cancelled.finish();
             });
         }
 
