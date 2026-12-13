@@ -263,7 +263,10 @@ pub(crate) async fn connect_uri(
                 .map_err(|e| Error::new(e.to_string()))?,
         ),
         "yamux" | "yamuxs" => {
-            let host = url.host_str().ok_or_else(|| Error::new("missing host"))?;
+            let host = url
+                .host_str()
+                .ok_or_else(|| Error::new("missing host"))?
+                .trim_matches(['[', ']']);
             let port = url.port().ok_or_else(|| Error::new("missing port"))?;
             let stream = tokio::net::TcpStream::connect((host, port))
                 .await

@@ -1197,3 +1197,17 @@ async fn dropping_a_unix_listener_preserves_its_replacement() {
     std::fs::remove_dir(dir).unwrap();
     reachable.unwrap();
 }
+
+#[tokio::test]
+async fn rawsocket_accepts_ipv6_literals() {
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        return;
+    }
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let server = Server::rawsocket(router, "[::1]:0".parse().unwrap()).await.unwrap();
+    let uri = format!("rs://{}", server.local_addr);
+    bounded(Client::new(Box::new(Codec::Json), auth()).connect(&uri, "realm"))
+        .await
+        .unwrap();
+}
