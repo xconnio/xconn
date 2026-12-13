@@ -15,6 +15,9 @@ use webrtc::{
 /// Explicit raw channels can be accepted before either peer sends a packet.
 pub use xconn_framing::{DEFAULT_MAX_MESSAGE, MAX_PACKET_SIZE, MTU, RAW_CHANNEL_PROTOCOL};
 
+/// Most threads for WebRTC connection drivers; more measured no faster.
+const REACTOR_THREADS: usize = 4;
+
 #[derive(Debug)]
 pub struct Error(pub String);
 
@@ -72,6 +75,9 @@ pub struct DataChannel {
     failure: watch::Sender<Option<String>>,
     assembler: Mutex<Assembler>,
     prefetched: Mutex<std::collections::VecDeque<Packet>>,
+    /// A connection whose driver runs on webrtc's reactor pool stops once its last handle is
+    /// dropped, so each channel keeps its connection running.
+    _connection: Option<Arc<dyn PeerConnection>>,
 }
 
 impl fmt::Debug for DataChannel {
@@ -81,7 +87,13 @@ impl fmt::Debug for DataChannel {
 }
 
 impl DataChannel {
-    async fn attach(channel: Arc<dyn NativeChannel>) -> Result<Arc<Self>, Error> {
+    /// Tasks go to `runtime`, the application's: this also runs in the connection driver, which
+    /// lives on webrtc's reactor pool.
+    async fn attach(
+        channel: Arc<dyn NativeChannel>,
+        connection: Option<Arc<dyn PeerConnection>>,
+        runtime: &tokio::runtime::Handle,
+    ) -> Result<Arc<Self>, Error> {
         let label = channel.label().await?;
         let protocol = channel.protocol().await?;
         let partial_reliability =
@@ -103,7 +115,7 @@ impl DataChannel {
         // Observe buffer drains independently of callback scheduling. Monitor
         // only after an application or transport threshold is crossed; idle
         // channels do not poll or retain the underlying channel.
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             loop {
                 tokio::select! {
                     changed = pending.changed() => if changed.is_err() { return; },
@@ -140,10 +152,16 @@ impl DataChannel {
         let ended = closed.clone();
         let errors = failure.clone();
         let mut closing = ended.subscribe();
-        tokio::spawn(async move {
+        let closer = runtime.clone();
+        runtime.spawn(async move {
+            // Set when the loop ends with the channel still open, so it must be closed here.
+            let mut close = false;
             loop {
                 let event = tokio::select! {
-                    _ = tx.closed() => break,
+                    _ = tx.closed() => {
+                        close = true;
+                        break;
+                    }
                     _ = closing.wait_for(|closed| *closed) => break,
                     event = native.poll() => event,
                 };
@@ -163,13 +181,13 @@ impl DataChannel {
                             }
                         } else if tx.try_send(packet).is_err() {
                             errors.send_replace(Some("WebRTC receive queue overflow".into()));
-                            ended.send_replace(true);
-                            let _ = native.close().await;
+                            close = true;
                             break;
                         }
                     }
                     Some(DataChannelEvent::OnError) => {
                         errors.send_replace(Some("WebRTC data channel error".into()));
+                        close = true;
                         break;
                     }
                     Some(DataChannelEvent::OnClose) | None => break,
@@ -177,6 +195,21 @@ impl DataChannel {
                 }
             }
             ended.send_replace(true);
+            if close {
+                // Closing needs the driver, which may be waiting for this channel's events to be
+                // read, so close elsewhere and keep reading below.
+                let closing = native.clone();
+                closer.spawn(async move {
+                    let _ = closing.close().await;
+                });
+            }
+            // The driver holds back every channel's events while one channel's go unread, so keep
+            // reading until this channel closes.
+            while let Some(event) = native.poll().await {
+                if matches!(event, DataChannelEvent::OnClose) {
+                    break;
+                }
+            }
         });
         Ok(Arc::new(Self {
             channel,
@@ -194,6 +227,7 @@ impl DataChannel {
             failure,
             assembler: Mutex::new(Assembler::new(DEFAULT_MAX_MESSAGE)),
             prefetched: Mutex::new(std::collections::VecDeque::new()),
+            _connection: connection,
         }))
     }
 
@@ -422,18 +456,20 @@ struct ConnectionEvents {
     closed: watch::Sender<bool>,
     connected: watch::Sender<bool>,
     gathered: watch::Sender<bool>,
+    runtime: tokio::runtime::Handle,
 }
 
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for ConnectionEvents {
     async fn on_data_channel(&self, native: Arc<dyn NativeChannel>) {
-        if let Ok(channel) = DataChannel::attach(native.clone()).await
+        let connection = self.peer.get().and_then(std::sync::Weak::upgrade);
+        if let Ok(channel) = DataChannel::attach(native.clone(), connection, &self.runtime).await
             && self.incoming.try_send(channel).is_ok()
         {
             return;
         }
         // The event driver must be free to process the close request.
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let _ = native.close().await;
         });
     }
@@ -463,7 +499,7 @@ impl PeerConnectionEventHandler for ConnectionEvents {
             RTCPeerConnectionState::Failed => {
                 self.closed.send_replace(true);
                 if let Some(peer) = self.peer.get().and_then(std::sync::Weak::upgrade) {
-                    tokio::spawn(async move {
+                    self.runtime.spawn(async move {
                         let _ = peer.close().await;
                     });
                 }
@@ -490,6 +526,7 @@ impl Connection {
             closed: closed.clone(),
             connected: connected.clone(),
             gathered: gathered.clone(),
+            runtime: tokio::runtime::Handle::current(),
         });
         let peer: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
@@ -503,6 +540,11 @@ impl Connection {
                 .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
                 .with_runtime(Arc::new(crate::runtime::WebRtcRuntime))
                 .with_data_channel_send_buffer_limit(512 * 1024)
+                // Connection drivers on the shared runtime hand every packet between worker
+                // threads, which stalls a busy connection; webrtc builds this pool once per process.
+                .with_dedicated_reactor_pool_size(
+                    REACTOR_THREADS.min(std::thread::available_parallelism().map_or(1, |n| n.get())),
+                )
                 .with_handler(events.clone())
                 .build()
                 .await?,
@@ -538,7 +580,7 @@ impl Connection {
         options: RTCDataChannelInit,
     ) -> std::result::Result<Arc<DataChannel>, Error> {
         let channel = self.peer.create_data_channel(label, Some(options)).await?;
-        DataChannel::attach(channel).await
+        DataChannel::attach(channel, Some(self.peer.clone()), &tokio::runtime::Handle::current()).await
     }
 
     /// Open an explicitly raw channel. It is independent of every WAMP session.
@@ -761,6 +803,7 @@ mod tests {
             closed: connection.closed.clone(),
             connected: connection.connected.clone(),
             gathered: connection.gathered.clone(),
+            runtime: tokio::runtime::Handle::current(),
         };
         assert!(!connection.is_connected());
         events

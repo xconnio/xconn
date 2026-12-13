@@ -56,16 +56,48 @@ async fn partially_reliable_channel_survives_a_slow_reader() {
                 .is_err()
         );
         let probe = Bytes::from_static(b"after the queue drains");
+        // The sender stays open until the probe arrives: closing a channel abandons what an
+        // unreliable channel has not delivered yet.
         let (sent, ()) = tokio::join!(
             async {
                 let local = writer.await.unwrap();
-                local.send_packet(probe.clone()).await
+                local.send_packet(probe.clone()).await.map(|()| local)
             },
             async { while remote.read_packet().await.unwrap() != probe {} }
         );
         sent.unwrap();
         sender.close().await.unwrap();
         receiver.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+// Dropping a channel without closing it closes it for the peer too.
+#[tokio::test]
+async fn dropping_a_channel_closes_it() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (_a, _b, local, remote) = pair().await;
+        drop(local);
+        tokio::time::timeout(Duration::from_secs(5), remote.closed())
+            .await
+            .expect("the peer sees the dropped channel close");
+    })
+    .await
+    .unwrap();
+}
+
+// A channel keeps its connection running after the connection's own handle is dropped.
+#[tokio::test]
+async fn channels_outlive_their_connection_handles() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (a, b, local, remote) = pair().await;
+        drop((a, b));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        local.write_message(b"still connected").await.unwrap();
+        assert_eq!(remote.read_message().await.unwrap(), b"still connected");
+        remote.write_message(b"both ways").await.unwrap();
+        assert_eq!(local.read_message().await.unwrap(), b"both ways");
     })
     .await
     .unwrap();
