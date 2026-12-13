@@ -140,6 +140,14 @@ impl Peer for SessionPeer {
         self.peer.write_batch(messages).await
     }
 
+    fn can_ping(&self) -> bool {
+        self.peer.can_ping()
+    }
+
+    fn in_process(&self) -> bool {
+        self.peer.in_process()
+    }
+
     async fn ping(&self, timeout: Option<std::time::Duration>) -> Result<std::time::Duration, Error> {
         self.peer.ping(timeout).await
     }

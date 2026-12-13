@@ -221,6 +221,11 @@ struct QueueState {
     /// Bumped whenever the session is not read from, so keepalive knows a PONG may have been
     /// left unread.
     pauses: AtomicU64,
+    /// Bumped whenever the writer starts a batch, so keepalive knows a PING may have waited
+    /// behind it.
+    batches: AtomicU64,
+    /// Bumped for each message read from the client, so keepalive pings only a silent client.
+    reads: AtomicU64,
     closing: AtomicBool,
     closed: Notify,
     /// Notified whenever the writer has written a batch.
@@ -733,7 +738,10 @@ impl Router {
         self
     }
 
-    /// Probe established peers and close connections that fail to answer.
+    /// Pings each network client that sent nothing for `interval`, and closes the connection of
+    /// one that doesn't answer within `timeout`, so a client that vanished without closing it is
+    /// detected. In-process sessions, and transports that can't ping, such as WebRTC, are not
+    /// pinged.
     pub fn with_keepalive(mut self, interval: Duration, timeout: Duration) -> Result<Self, Error> {
         if interval.is_zero() || timeout.is_zero() {
             return Err(Error::new("keepalive interval and timeout must be positive"));
@@ -1109,6 +1117,7 @@ impl Router {
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
         let limits = self.slow_consumer_limits;
         let network_peer = welcome.is_some();
+        let in_process = peer.in_process();
         let queue_state = Arc::new(QueueState {
             slow: AtomicU8::new(0),
             bytes: AtomicUsize::new(0),
@@ -1116,8 +1125,10 @@ impl Router {
             messages: AtomicUsize::new(0),
             reply_messages: AtomicUsize::new(0),
             max_bytes: limits.max_queued_bytes,
-            limited: network_peer,
+            limited: !in_process,
             pauses: AtomicU64::new(0),
+            batches: AtomicU64::new(0),
+            reads: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             closed: Notify::new(),
             drained: Notify::new(),
@@ -1203,39 +1214,65 @@ impl Router {
             });
         }
 
-        let _keepalive = self.keepalive.map(|(interval, timeout)| {
-            let peer = peer.clone();
-            let queue_state = queue_state.clone();
-            AbortTask(tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(interval).await;
-                    // A paused session's PONG is not read, so a ping that overlaps a pause
-                    // proves nothing. Its liveness rests on the write deadline instead.
-                    let pauses = queue_state.pauses.load(Ordering::Relaxed);
-                    if queue_state.paused() {
-                        continue;
-                    }
-                    if let Err(error) = peer.ping(Some(timeout)).await {
-                        if queue_state.pauses.load(Ordering::Relaxed) != pauses {
+        // An in-process peer can't answer pings, and can't vanish without closing.
+        let _keepalive = self
+            .keepalive
+            .filter(|_| !in_process && peer.can_ping())
+            .map(|(interval, timeout)| {
+                let peer = peer.clone();
+                let queue_state = queue_state.clone();
+                let session = session.clone();
+                AbortTask(tokio::spawn(async move {
+                    let mut reads = queue_state.reads.load(Ordering::Relaxed);
+                    loop {
+                        tokio::time::sleep(interval).await;
+                        // A client that sent anything since the last check is alive.
+                        let latest = queue_state.reads.load(Ordering::Relaxed);
+                        if latest != reads {
+                            reads = latest;
                             continue;
                         }
-                        let _ = peer.close().await;
-                        return Err(error);
+                        // A ping proves nothing if it overlaps a pause, when its PONG is not read,
+                        // or waits behind messages being written, when the write deadline decides
+                        // whether the client is alive.
+                        let pauses = queue_state.pauses.load(Ordering::Relaxed);
+                        let batches = queue_state.batches.load(Ordering::Relaxed);
+                        let busy = || queue_state.messages.load(Ordering::Relaxed) > 0;
+                        if queue_state.paused() || busy() {
+                            continue;
+                        }
+                        if let Err(error) = peer.ping(Some(timeout)).await {
+                            if queue_state.pauses.load(Ordering::Relaxed) != pauses
+                                || queue_state.batches.load(Ordering::Relaxed) != batches
+                                || busy()
+                            {
+                                continue;
+                            }
+                            tracing::info!(
+                                session = id,
+                                realm = %session.realm,
+                                authid = %session.authid,
+                                authrole = %session.auth_role,
+                                "closed a connection that stopped answering pings: {error}"
+                            );
+                            let _ = peer.close().await;
+                            return Err(error);
+                        }
                     }
-                }
-            }))
-        });
+                }))
+            });
 
         let output_peer = peer.clone();
         let output_serializer = serializer.clone();
         let writer_state = queue_state.clone();
         // An in-process peer is part of the application and may block without a deadline.
-        let write_deadline = network_peer.then_some(limits.write_deadline);
+        let write_deadline = (!in_process).then_some(limits.write_deadline);
         let mut writer = AbortTask(tokio::spawn(async move {
             // Messages queued while the last batch was written go out together.
             let mut queued = Vec::with_capacity(WRITE_BATCH);
 
             while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
+                writer_state.batches.fetch_add(1, Ordering::Relaxed);
                 // Messages count against the limits until they have been written.
                 let size: usize = queued.iter().map(Outgoing::size).sum();
                 let reply_size: usize = queued.iter().filter(|o| o.is_reply()).map(Outgoing::size).sum();
@@ -1306,6 +1343,7 @@ impl Router {
                     break Err(Error::new("session closed by the router"));
                 }
             };
+            queue_state.reads.fetch_add(1, Ordering::Relaxed);
             let msg = match data.and_then(|v| serializer.deserialize(v).map_err(Error::from)) {
                 Ok(msg) => msg,
                 Err(err) => break Err(err),

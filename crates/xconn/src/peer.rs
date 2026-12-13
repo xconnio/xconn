@@ -20,6 +20,16 @@ pub trait Peer: Debug + Send + Sync {
         None
     }
 
+    /// Returns true if `ping` is supported.
+    fn can_ping(&self) -> bool {
+        false
+    }
+
+    /// Returns true for a peer in the same process, which has no network connection.
+    fn in_process(&self) -> bool {
+        false
+    }
+
     async fn ping(&self, _timeout: Option<std::time::Duration>) -> Result<std::time::Duration, Error> {
         Err(Error::new("ping is not supported by this transport"))
     }
@@ -81,6 +91,10 @@ impl MemoryPeer {
 impl Peer for MemoryPeer {
     fn kind(&self) -> TransportType {
         0
+    }
+
+    fn in_process(&self) -> bool {
+        true
     }
 
     async fn read(&self) -> Result<Vec<u8>, Error> {
@@ -172,6 +186,14 @@ impl Peer for StreamPeer {
 
     fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {
         self.peer.try_write(data)
+    }
+
+    fn can_ping(&self) -> bool {
+        self.peer.can_ping()
+    }
+
+    fn in_process(&self) -> bool {
+        self.peer.in_process()
     }
 
     async fn ping(&self, timeout: Option<std::time::Duration>) -> Result<std::time::Duration, Error> {

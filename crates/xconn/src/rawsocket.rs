@@ -64,6 +64,10 @@ impl Peer for RawSocketPeer {
         TRANSPORT_RAW_SOCKET
     }
 
+    fn can_ping(&self) -> bool {
+        true
+    }
+
     async fn ping(&self, timeout: Option<Duration>) -> Result<Duration, Error> {
         if *self.closed.borrow() {
             return Err(Error::new("connection closed"));
