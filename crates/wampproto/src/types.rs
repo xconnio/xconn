@@ -7,6 +7,7 @@ pub struct SessionDetails {
     pub static_serializer: bool,
     pub auth_method: String,
     pub auth_extra: std::collections::HashMap<String, crate::messages::types::Value>,
+    /// The peer's roles as WELCOME announced them; empty in the router's own details.
     pub roles: std::collections::HashMap<String, crate::messages::types::Value>,
     pub created_at: String,
 }
