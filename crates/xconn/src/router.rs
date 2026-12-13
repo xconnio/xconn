@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -179,6 +179,11 @@ impl Outgoing {
     }
 }
 
+/// The default limit on the bytes queued for a client: 16 MiB.
+pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+/// The default write deadline: 10 seconds.
+pub const DEFAULT_WRITE_DEADLINE: Duration = Duration::from_secs(10);
+
 /// Limits beyond which a client is a slow consumer. What the router does then depends on what
 /// would be queued next; see `Queue::push`.
 #[derive(Clone, Copy)]
@@ -190,13 +195,19 @@ struct SlowConsumerLimits {
 impl Default for SlowConsumerLimits {
     fn default() -> Self {
         Self {
-            max_queued_bytes: 16 * 1024 * 1024,
-            write_deadline: Duration::from_secs(10),
+            max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
+            write_deadline: DEFAULT_WRITE_DEADLINE,
         }
     }
 }
 
+/// Why a client was found to be a slow consumer, as kept in `QueueState::slow`.
+const QUEUE_FULL: u8 = 1;
+const WRITE_DEADLINE: u8 = 2;
+
 struct QueueState {
+    /// `QUEUE_FULL` or `WRITE_DEADLINE` once the client is a slow consumer, or 0.
+    slow: AtomicU8,
     bytes: AtomicUsize,
     /// Bytes of queued replies to the client's own requests.
     reply_bytes: AtomicUsize,
@@ -251,6 +262,7 @@ impl Queue {
         {
             match message.message_type() {
                 Value::Int(36) => {
+                    self.state.slow.store(QUEUE_FULL, Ordering::Relaxed);
                     self.close(Arc::new(Goodbye {
                         details: HashMap::from([(
                             "message".into(),
@@ -692,6 +704,7 @@ pub const ROUTER_AUTH_METHOD: &str = "router";
 pub struct Router {
     keepalive: Option<(Duration, Duration)>,
     slow_consumer_limits: SlowConsumerLimits,
+    slow_consumers: Arc<AtomicU64>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<Mutex<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -710,6 +723,11 @@ impl Router {
         }
         self.keepalive = Some((interval, timeout));
         Ok(self)
+    }
+
+    /// Returns the number of clients disconnected as slow consumers so far.
+    pub fn slow_consumer_count(&self) -> u64 {
+        self.slow_consumers.load(Ordering::Relaxed)
     }
 
     /// Sets the limits beyond which a client is disconnected as a slow consumer: more than
@@ -1074,6 +1092,7 @@ impl Router {
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
         let limits = self.slow_consumer_limits;
         let queue_state = Arc::new(QueueState {
+            slow: AtomicU8::new(0),
             bytes: AtomicUsize::new(0),
             reply_bytes: AtomicUsize::new(0),
             messages: AtomicUsize::new(0),
@@ -1204,7 +1223,7 @@ impl Router {
                     let data = match outgoing {
                         Outgoing::Goodbye(goodbye) => {
                             let goodbye = output_serializer.serialize(goodbye.as_ref())?;
-                            write_within(output_peer.as_ref(), vec![goodbye], write_deadline).await?;
+                            write_within(output_peer.as_ref(), vec![goodbye], write_deadline, &writer_state).await?;
                             return Ok(());
                         }
                         _ if writer_state.closing.load(Ordering::Acquire) => continue,
@@ -1213,7 +1232,7 @@ impl Router {
                             Ok(data) => data,
                             Err(e) => {
                                 // Messages queued before this one still reach the client.
-                                write_within(output_peer.as_ref(), batch, write_deadline).await?;
+                                write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
                                 return Err::<(), Error>(e.into());
                             }
                         },
@@ -1225,13 +1244,13 @@ impl Router {
                     // behind many large messages.
                     if bytes >= WRITE_BATCH_BYTES {
                         let batch = std::mem::take(&mut batch);
-                        write_within(output_peer.as_ref(), batch, write_deadline).await?;
+                        write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
                         bytes = 0;
                     }
                 }
 
                 if !batch.is_empty() {
-                    write_within(output_peer.as_ref(), batch, write_deadline).await?;
+                    write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
                 }
                 writer_state.bytes.fetch_sub(size, Ordering::Relaxed);
                 writer_state.reply_bytes.fetch_sub(reply_size, Ordering::Relaxed);
@@ -1313,6 +1332,22 @@ impl Router {
             }
         };
         attachment_guard.detach();
+        let slow = match queue_state.slow.load(Ordering::Relaxed) {
+            QUEUE_FULL => Some("its queue is full"),
+            WRITE_DEADLINE => Some("a write to it exceeded the write deadline"),
+            _ => None,
+        };
+        if let Some(reason) = slow {
+            let count = self.slow_consumers.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(
+                session = id,
+                realm = %session.realm,
+                authid = %session.authid,
+                authrole = %session.auth_role,
+                count,
+                "disconnected a slow consumer: {reason}"
+            );
+        }
         // Drain queued messages (notably GOODBYE) without waiting forever for blocked peers.
         if !writer.0.is_finished()
             && tokio::time::timeout(Duration::from_secs(1), &mut writer.0)
@@ -1735,14 +1770,22 @@ fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
 }
 
 /// Writes `batch` to `peer`. Fails if the write takes longer than `deadline`, so a client that
-/// has stopped reading cannot hold its session open.
-async fn write_within(peer: &dyn Peer, batch: Vec<Vec<u8>>, deadline: Option<Duration>) -> Result<(), Error> {
+/// has stopped reading cannot hold its session open, and marks the client as a slow consumer.
+async fn write_within(
+    peer: &dyn Peer,
+    batch: Vec<Vec<u8>>,
+    deadline: Option<Duration>,
+    state: &QueueState,
+) -> Result<(), Error> {
     let Some(deadline) = deadline else {
         return peer.write_batch(batch).await;
     };
     tokio::time::timeout(deadline, peer.write_batch(batch))
         .await
-        .map_err(|_| Error::new("write deadline exceeded"))?
+        .map_err(|_| {
+            state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
+            Error::new("write deadline exceeded")
+        })?
 }
 
 struct AbortTask(tokio::task::JoinHandle<Result<(), Error>>);

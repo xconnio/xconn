@@ -178,6 +178,7 @@ async fn stalled_subscriber_is_disconnected() {
     if let Some(last) = drained.last.filter(|last| last.starts_with("[6,")) {
         assert!(last.contains("xconn.close.slow_consumer"), "{last}");
     }
+    assert_eq!(router.slow_consumer_count(), 1);
     router.close();
 }
 
@@ -265,6 +266,7 @@ async fn calls_to_a_stalled_callee_end_at_the_write_deadline() {
 
     call_stalled_callee(&server, 100, &[]).await;
     assert!(drain(stalled).await.closed, "router kept the stalled callee connected");
+    assert_eq!(router.slow_consumer_count(), 1);
     router.close();
 }
 

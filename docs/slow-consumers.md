@@ -27,6 +27,15 @@ let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration:
 - A callee whose queue fills with invocations is still read from, so its
   results keep flowing.
 
+## Monitoring
+
+Each client disconnected as a slow consumer is logged as a `tracing` warning
+with its session ID, realm, authid, authrole and the reason.
+`Router::slow_consumer_count` returns how many have been disconnected so far.
+
+The `xconn` router sets the limits with `clients:` in its
+configuration.
+
 ## Write deadline
 
 A client whose writes block for more than 10 seconds has stopped reading, and

@@ -180,6 +180,16 @@ listener URLs, realms and roles, the config path, and shutdown. Set
 `loglevel` in the YAML or override it with
 `xconn router start --log-level debug`.
 
+Clients that read too slowly are handled as described in
+[slow consumers](../../docs/slow-consumers.md), and each one disconnected is
+logged as a warning. The limits default to:
+
+```yaml
+clients:
+  max_queued_bytes: 16777216   # 16 MiB per client
+  write_deadline_secs: 10
+```
+
 QUIC carries WAMP and RPC streams over UDP. It needs an IP socket address
 and a certificate, the top-level `tls:` or its own:
 

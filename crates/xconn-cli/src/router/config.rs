@@ -5,6 +5,7 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use wampproto::{
     authenticators::server::{AuthRequest, AuthResponse, CRAKey, Salt, ServerAuthenticator},
@@ -38,6 +39,14 @@ struct File {
     realms: Vec<(String, RealmFile)>,
     management: Option<ManagementFile>,
     iam: Option<IamConfig>,
+    clients: Option<ClientsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientsFile {
+    max_queued_bytes: Option<usize>,
+    write_deadline_secs: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -138,6 +147,8 @@ fn named_roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 
 pub struct Config {
     loglevel: String,
+    /// The most bytes queued for a client, and the write deadline.
+    client_limits: (usize, Duration),
     management: bool,
     realms: Vec<Realm>,
     pub transports: Vec<Transport>,
@@ -479,8 +490,28 @@ impl Config {
         {
             resolve(path);
         }
+        let client_limits = file.clients.map_or(
+            (
+                xconn::router::DEFAULT_MAX_QUEUED_BYTES,
+                xconn::router::DEFAULT_WRITE_DEADLINE,
+            ),
+            |limits| {
+                (
+                    limits
+                        .max_queued_bytes
+                        .unwrap_or(xconn::router::DEFAULT_MAX_QUEUED_BYTES),
+                    limits
+                        .write_deadline_secs
+                        .map_or(xconn::router::DEFAULT_WRITE_DEADLINE, Duration::from_secs),
+                )
+            },
+        );
+        if client_limits.0 == 0 || client_limits.1.is_zero() {
+            return Err("clients: max_queued_bytes and write_deadline_secs must be positive".into());
+        }
         let config = Self {
             loglevel: file.loglevel,
+            client_limits,
             management,
             realms,
             transports,
@@ -695,7 +726,8 @@ impl Config {
     }
 
     pub fn router(&self) -> Result<(Router, Option<RealmConfig>)> {
-        let router = Router::new();
+        let (max_queued_bytes, write_deadline) = self.client_limits;
+        let router = Router::new().with_slow_consumer_limits(max_queued_bytes, write_deadline)?;
         let mut management_config = None;
 
         for realm in &self.realms {
@@ -1225,6 +1257,11 @@ mod tests {
             sample.replace("realm1", "io.xconn.mgmt"),
             sample.replace("    anonymous_role: anonymous", ""),
             sample.replace("listen:", "transports:"),
+            sample.replace(
+                "# clients:\n#   max_queued_bytes: 16777216",
+                "clients:\n  max_queued_bytes: 0",
+            ),
+            sample.replace("# clients:\n#   max_queued_bytes: 16777216", "clients:\n  nonsense: 1"),
         ];
 
         for text in cases {
@@ -1232,6 +1269,19 @@ mod tests {
         }
 
         assert!(parse(sample).is_ok());
+    }
+
+    #[test]
+    fn client_limits_default_and_can_be_set() {
+        let sample = &include_str!("config.yaml").replace("\r\n", "\n");
+        let defaults = parse(sample).unwrap().client_limits;
+        assert_eq!(defaults, (16 * 1024 * 1024, Duration::from_secs(10)));
+
+        let set = sample.replace(
+            "# clients:\n#   max_queued_bytes: 16777216\n#   write_deadline_secs: 10",
+            "clients:\n  max_queued_bytes: 1024\n  write_deadline_secs: 3",
+        );
+        assert_eq!(parse(&set).unwrap().client_limits, (1024, Duration::from_secs(3)));
     }
 
     // It includes a Unix socket, which other platforms refuse.
