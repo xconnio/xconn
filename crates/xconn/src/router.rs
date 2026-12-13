@@ -522,6 +522,17 @@ impl Realm {
         self.detach(id);
     }
 
+    fn close_clients(&mut self, reason: &str) {
+        let goodbye: Arc<dyn Message> = Arc::new(Goodbye {
+            details: HashMap::new(),
+            reason: reason.into(),
+        });
+        let ids: Vec<_> = self.clients.keys().copied().collect();
+        for id in ids {
+            self.close_client(id, goodbye.clone());
+        }
+    }
+
     fn detach(&mut self, id: i64) {
         #[cfg(feature = "rpc-streams")]
         self.rpc_streams.detach(id);
@@ -857,13 +868,7 @@ impl Router {
 
     #[cfg(feature = "rpc-streams")]
     fn memory_stream_peer(&self, peer: Box<dyn Peer>, details: &crate::SessionDetails) -> Result<Box<dyn Peer>, Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(&details.realm())
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(&details.realm())?;
         let opener = realm.read().unwrap().rpc_streams.memory_opener(details.id())?;
         Ok(super::peer::with_streams(peer, opener))
     }
@@ -955,6 +960,15 @@ impl Router {
         Ok(())
     }
 
+    fn realm(&self, name: &str) -> Result<Arc<RwLock<Realm>>, Error> {
+        self.realms
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::new("no such realm"))
+    }
+
     pub fn has_realm(&self, name: &str) -> bool {
         self.realms.lock().unwrap().contains_key(name)
     }
@@ -973,13 +987,7 @@ impl Router {
     }
 
     pub fn sessions(&self, name: &str) -> Result<Vec<SessionDetails>, Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(name)?;
         let result = realm
             .read()
             .unwrap()
@@ -1487,17 +1495,7 @@ impl Router {
         let mut realms = self.realms.lock().unwrap();
 
         for realm in realms.values() {
-            let mut realm = realm.write().unwrap();
-            let goodbye = Goodbye {
-                details: HashMap::new(),
-                reason: "wamp.close.system_shutdown".into(),
-            };
-            let ids: Vec<_> = realm.clients.keys().copied().collect();
-            let goodbye: Arc<dyn Message> = Arc::new(goodbye);
-
-            for id in ids {
-                realm.close_client(id, goodbye.clone());
-            }
+            realm.write().unwrap().close_clients("wamp.close.system_shutdown");
         }
 
         realms.clear();
@@ -1735,36 +1733,18 @@ impl Router {
     }
 
     pub fn has_role(&self, name: &str, role: &str) -> Result<bool, Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(name)?;
         Ok(realm.read().unwrap().config.roles.contains_key(role))
     }
 
     pub fn enable_meta_api(&self, name: &str) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(name)?;
         realm.write().unwrap().config.meta_api = true;
         Ok(())
     }
 
     pub fn set_authorizer(&self, name: &str, authorizer: Authorizer) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(name)?;
         let mut realm = realm.write().unwrap();
         realm.config.authorizer = Some(authorizer);
         realm.changed();
@@ -1772,13 +1752,7 @@ impl Router {
     }
 
     pub fn add_role(&self, realm: &str, name: String, permissions: Vec<Permission>) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(realm)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(realm)?;
         let mut realm = realm.write().unwrap();
 
         if realm.config.roles.contains_key(&name) {
@@ -1791,13 +1765,7 @@ impl Router {
     }
 
     pub fn remove_role(&self, realm: &str, name: &str) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(realm)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(realm)?;
         let mut realm = realm.write().unwrap();
         realm
             .config
@@ -1830,18 +1798,7 @@ impl Router {
             realms.remove(name);
         }
         drop(realms);
-        let ids: Vec<_> = realm.clients.keys().copied().collect();
-
-        for id in ids {
-            realm.close_client(
-                id,
-                Arc::new(Goodbye {
-                    details: HashMap::new(),
-                    reason: "wamp.close.close_realm".into(),
-                }),
-            );
-        }
-
+        realm.close_clients("wamp.close.close_realm");
         Ok(())
     }
 }
@@ -2001,13 +1958,7 @@ impl Router {
             return Err(Error::new("invalid session ID"));
         }
 
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(&details.realm)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(&details.realm)?;
         let (client, server) = MemoryPeer::pair(capacity);
         let router = self.clone();
         let metadata = details.clone();
@@ -2029,13 +1980,7 @@ impl Router {
     }
 
     pub fn kill_session(&self, realm_name: &str, id: i64, reason: &str) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(realm_name)
-            .cloned()
-            .ok_or_else(|| Error::new("no such realm"))?;
+        let realm = self.realm(realm_name)?;
         let mut realm = realm.write().unwrap();
 
         if !realm.clients.contains_key(&id) {
