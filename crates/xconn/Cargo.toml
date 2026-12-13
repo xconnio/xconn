@@ -9,17 +9,17 @@ description = "Async and blocking WAMP clients, routers, and transports"
 readme = "README.md"
 
 [features]
-services = ["async", "dep:tracing"]
+services = ["async"]
 rpc-streams = ["async"]
 stun = ["async"]
 yamux = ["async", "dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
 default = ["async"]
-sync = ["mio", "async"]
+sync = ["mio", "async", "tokio/rt-multi-thread"]
 async = ["dep:rustls", "dep:tungstenite", "dep:url", "tokio", "tokio-tungstenite", "futures-util", "async-trait", "dep:tracing"]
 
-quic = ["async", "dep:quinn", "dep:rcgen", "dep:socket2", "dep:tracing"]
-webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2", "dep:tracing"]
+quic = ["async", "dep:quinn", "dep:rcgen", "dep:socket2"]
+webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
 
 [dependencies]
 yamux = { version = "0.14", optional = true }
@@ -36,7 +36,7 @@ url = { version = "2.5.4", optional = true }
 mio = { version = "1.0.4", optional = true }
 
 # async websocket
-tokio = { version = "1", features = ["full"], optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
 futures-util = { version = "0.3.31", optional = true }
 async-trait = { version = "0.1.88", optional = true }
@@ -61,7 +61,7 @@ path = "examples/async/main.rs"
 required-features = ["async"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 rcgen = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

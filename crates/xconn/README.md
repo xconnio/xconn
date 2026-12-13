@@ -5,6 +5,13 @@ network I/O and scheduling. The `wampproto` crate manages protocol state and ser
 
 ## Client
 
+The `#[tokio::main]` macro uses Tokio’s multithreaded runtime by default.
+Enable both features under `[dependencies]` in `Cargo.toml` for this example.
+
+```toml
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
 ```rust,no_run
 use xconn::client::connect_anonymous;
 
