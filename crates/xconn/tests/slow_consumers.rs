@@ -197,6 +197,29 @@ async fn echo(server: &Server, procedure: &str) -> (Session, Arc<AtomicUsize>) {
     (session, invoked)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_built_from_values_count_against_the_limit() {
+    let (router, server) = router(MIB, Duration::from_secs(60)).await;
+    let stalled = stalled(&server, r#"[32,1,{},"feed"]"#).await;
+    // An in-process publisher builds its payloads from values rather than receiving them encoded.
+    let publisher = router
+        .connect_internal("realm", "publisher", "trusted", Box::new(Codec::Json))
+        .await
+        .unwrap();
+
+    let filler = Value::Str("x".repeat(64 * 1024));
+    for _ in 0..1000 {
+        publisher.publish("feed").arg(filler.clone()).send().await.unwrap();
+    }
+
+    assert!(
+        drain(stalled).await.closed,
+        "router kept the stalled subscriber connected"
+    );
+    assert_eq!(router.slow_consumer_count(), 1);
+    router.close();
+}
+
 /// Makes `calls` calls of 64 KiB each to a callee that has stopped reading, with `options`, and
 /// returns the error URI each call ended with. Panics if a call does not end within 10 seconds
 /// or succeeds. Also checks that calls to other callees still succeed meanwhile.

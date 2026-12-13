@@ -173,7 +173,7 @@ impl Outgoing {
         match self {
             Outgoing::Frame(data) => data.len(),
             Outgoing::Message(message) | Outgoing::Goodbye(message) => {
-                64 + message.payload().map_or(0, Payload::encoded_len)
+                64 + message.payload().map_or(0, Payload::size_hint)
             }
         }
     }
@@ -212,7 +212,15 @@ struct QueueState {
     /// Bytes of queued replies to the client's own requests.
     reply_bytes: AtomicUsize,
     messages: AtomicUsize,
+    /// Messages of queued replies to the client's own requests.
+    reply_messages: AtomicUsize,
     max_bytes: usize,
+    /// False for an in-process session, which the limits don't apply to: it is part of the
+    /// application, and nothing would reconnect it.
+    limited: bool,
+    /// Bumped whenever the session is not read from, so keepalive knows a PONG may have been
+    /// left unread.
+    pauses: AtomicU64,
     closing: AtomicBool,
     closed: Notify,
     /// Notified whenever the writer has written a batch.
@@ -222,15 +230,23 @@ struct QueueState {
 impl QueueState {
     /// Returns true if messages other than replies to the client's own requests fill the queue.
     fn full(&self) -> bool {
+        // The writer lowers each total before its reply part, so loading the reply part first
+        // never counts replies as other messages.
+        let replies = self.reply_bytes.load(Ordering::Acquire);
         let bytes = self.bytes.load(Ordering::Relaxed);
-        let replies = self.reply_bytes.load(Ordering::Relaxed);
-        bytes.saturating_sub(replies) >= self.max_bytes || self.messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES
+        let reply_messages = self.reply_messages.load(Ordering::Acquire);
+        let messages = self.messages.load(Ordering::Relaxed);
+        self.limited
+            && (bytes.saturating_sub(replies) >= self.max_bytes
+                || messages.saturating_sub(reply_messages) >= MAX_QUEUED_MESSAGES)
     }
 
     /// Returns true if replies to the client's own requests fill the queue, so the client must
     /// not be read from until they drain.
     fn paused(&self) -> bool {
-        self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
+        self.limited
+            && (self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
+                || self.reply_messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES)
     }
 }
 
@@ -281,6 +297,7 @@ impl Queue {
         self.state.bytes.fetch_add(size, Ordering::Relaxed);
         if item.is_reply() {
             self.state.reply_bytes.fetch_add(size, Ordering::Relaxed);
+            self.state.reply_messages.fetch_add(1, Ordering::Relaxed);
         }
         self.state.messages.fetch_add(1, Ordering::Relaxed);
         self.sender
@@ -733,7 +750,7 @@ impl Router {
     /// Sets the limits beyond which a client is disconnected as a slow consumer: more than
     /// `max_queued_bytes` waiting to be sent to it, or a single write blocking for longer than
     /// `write_deadline`. The defaults are 16 MiB and 10 seconds. In-process sessions have no
-    /// write deadline.
+    /// limits.
     pub fn with_slow_consumer_limits(
         mut self,
         max_queued_bytes: usize,
@@ -1091,12 +1108,16 @@ impl Router {
         let attachment = Arc::new(());
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
         let limits = self.slow_consumer_limits;
+        let network_peer = welcome.is_some();
         let queue_state = Arc::new(QueueState {
             slow: AtomicU8::new(0),
             bytes: AtomicUsize::new(0),
             reply_bytes: AtomicUsize::new(0),
             messages: AtomicUsize::new(0),
+            reply_messages: AtomicUsize::new(0),
             max_bytes: limits.max_queued_bytes,
+            limited: network_peer,
+            pauses: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             closed: Notify::new(),
             drained: Notify::new(),
@@ -1105,7 +1126,6 @@ impl Router {
             sender,
             state: queue_state.clone(),
         };
-        let network_peer = welcome.is_some();
         if let Some(welcome) = welcome {
             // Queue WELCOME first. It will only be sent if the session attaches.
             outgoing.push(Outgoing::Frame(welcome), true)?;
@@ -1189,12 +1209,16 @@ impl Router {
             AbortTask(tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(interval).await;
-                    // A paused session's PONG is not read, so its liveness rests on the write
-                    // deadline instead.
+                    // A paused session's PONG is not read, so a ping that overlaps a pause
+                    // proves nothing. Its liveness rests on the write deadline instead.
+                    let pauses = queue_state.pauses.load(Ordering::Relaxed);
                     if queue_state.paused() {
                         continue;
                     }
                     if let Err(error) = peer.ping(Some(timeout)).await {
+                        if queue_state.pauses.load(Ordering::Relaxed) != pauses {
+                            continue;
+                        }
                         let _ = peer.close().await;
                         return Err(error);
                     }
@@ -1215,6 +1239,7 @@ impl Router {
                 // Messages count against the limits until they have been written.
                 let size: usize = queued.iter().map(Outgoing::size).sum();
                 let reply_size: usize = queued.iter().filter(|o| o.is_reply()).map(Outgoing::size).sum();
+                let reply_count = queued.iter().filter(|o| o.is_reply()).count();
                 let count = queued.len();
                 let mut batch = Vec::with_capacity(queued.len());
                 let mut bytes = 0;
@@ -1253,8 +1278,9 @@ impl Router {
                     write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
                 }
                 writer_state.bytes.fetch_sub(size, Ordering::Relaxed);
-                writer_state.reply_bytes.fetch_sub(reply_size, Ordering::Relaxed);
+                writer_state.reply_bytes.fetch_sub(reply_size, Ordering::Release);
                 writer_state.messages.fetch_sub(count, Ordering::Relaxed);
+                writer_state.reply_messages.fetch_sub(reply_count, Ordering::Release);
                 writer_state.drained.notify_one();
             }
 
@@ -1267,6 +1293,9 @@ impl Router {
         let result = loop {
             // A client whose replies are piling up is not read from until they drain.
             let paused = queue_state.paused();
+            if paused {
+                queue_state.pauses.fetch_add(1, Ordering::Relaxed);
+            }
             let data = tokio::select! {
                 data = peer.read(), if !paused => data,
                 _ = queue_state.drained.notified(), if paused => continue,

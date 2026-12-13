@@ -35,6 +35,24 @@ pub enum Value {
     Bytes(ByteArray),
 }
 
+impl Value {
+    /// Returns roughly how many bytes the value takes encoded.
+    pub fn size_hint(&self) -> usize {
+        match self {
+            Value::Str(text) => 5 + text.len(),
+            Value::Bytes(bytes) => 5 + bytes.0.len(),
+            Value::List(items) => 5 + items.iter().map(Value::size_hint).sum::<usize>(),
+            Value::Dict(entries) => {
+                5 + entries
+                    .iter()
+                    .map(|(key, value)| 5 + key.len() + value.size_hint())
+                    .sum::<usize>()
+            }
+            Value::Null | Value::Int(_) | Value::UInt(_) | Value::Float(_) | Value::Bool(_) => 9,
+        }
+    }
+}
+
 // Match the deserializer's actual value kind. Untagged enum trial decoding can
 // coerce valid-UTF-8 MessagePack bytes into strings and formats large errors for
 // every unsuccessful variant; neither behavior belongs at the value boundary.

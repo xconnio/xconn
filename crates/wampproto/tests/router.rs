@@ -190,6 +190,24 @@ fn dealer_cancel_modes_and_late_responses() {
 }
 
 #[test]
+fn timeout_ends_a_call_canceled_with_kill() {
+    let mut d = dealer();
+    let invocation = route(&mut d, 1, json!([48, 7, {}, "add"]));
+    let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
+    let cancel = msg(json!([49, 7, {"mode": "kill"}]));
+    d.receive_cancel(1, cancel.as_any().downcast_ref::<Cancel>().unwrap())
+        .unwrap();
+
+    let out = d.receive_timeout(1, 7).unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].recipient, 1);
+    assert_eq!(wire(out[0].message.as_ref())[4], "wamp.error.canceled");
+    assert!(!d.has_call(1, 7));
+    assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
+    assert!(d.receive_timeout(1, 7).unwrap().is_empty());
+}
+
+#[test]
 fn dealer_passes_forward_for_only_from_internal_callers() {
     let mut d = dealer();
     let internal = session(4).with_authentication("internal".into(), HashMap::new(), HashMap::new(), String::new());
