@@ -230,6 +230,14 @@ impl Payload {
         }
     }
 
+    /// Returns the size of the payload as received, or 0 if it was built from values.
+    pub fn encoded_len(&self) -> usize {
+        match &self.repr {
+            Repr::Encoded(encoded) => encoded.bytes().len(),
+            Repr::Values { .. } => 0,
+        }
+    }
+
     /// The payload's bytes when `codec` can copy them unchanged.
     pub(crate) fn bytes_for(&self, codec: Codec) -> Result<Option<&[u8]>, Error> {
         match &self.repr {

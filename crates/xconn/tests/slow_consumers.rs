@@ -1,0 +1,244 @@
+#![cfg(feature = "async")]
+//! Verifies that a client that stops reading neither slows down nor disconnects other clients.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{net::TcpStream, time::timeout};
+use wampproto::authenticators::anonymous::AnonymousAuthenticator;
+use xconn::{
+    Codec, Value,
+    client::Client,
+    peer::Peer,
+    rawsocket::client_handshake,
+    router::{RealmConfig, Router},
+    server::Server,
+    session::Session,
+};
+
+const ROUNDS: usize = 60;
+const ROUND: usize = 100;
+const EVENT_SIZE: usize = 4 * 1024;
+
+const MIB: usize = 1024 * 1024;
+
+async fn router(max_queued_bytes: usize, write_deadline: Duration) -> (Router, Server) {
+    let router = Router::new()
+        .with_slow_consumer_limits(max_queued_bytes, write_deadline)
+        .unwrap();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let server = Server::rawsocket(router.clone(), "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    (router, server)
+}
+
+async fn session(server: &Server) -> Session {
+    Client::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
+        .connect(&format!("rs://{}", server.local_addr), "realm")
+        .await
+        .unwrap()
+}
+
+/// Connects a client that joins, sends `request`, reads the reply and never reads again.
+async fn stalled(server: &Server, request: &str) -> Box<dyn Peer> {
+    let stream = TcpStream::connect(server.local_addr).await.unwrap();
+    let peer = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
+    let hello = r#"[1,"realm",{"roles":{"subscriber":{},"callee":{}}}]"#;
+    peer.write(hello.into()).await.unwrap();
+    assert!(peer.read().await.unwrap().starts_with(b"[2,"), "not welcomed");
+    peer.write(request.into()).await.unwrap();
+    peer.read().await.unwrap();
+    peer
+}
+
+struct Drained {
+    closed: bool,
+    received: usize,
+    last: Option<String>,
+}
+
+/// Reads everything the router sends to a stalled client until the connection closes.
+async fn drain(peer: Box<dyn Peer>) -> Drained {
+    let mut received = 0;
+    let mut last = None;
+    let closed = timeout(Duration::from_secs(10), async {
+        while let Ok(data) = peer.read().await {
+            received += 1;
+            last = Some(String::from_utf8_lossy(&data).into_owned());
+        }
+    })
+    .await
+    .is_ok();
+    Drained { closed, received, last }
+}
+
+type Received = Arc<Mutex<Vec<i64>>>;
+
+async fn subscriber(server: &Server) -> (Session, Received) {
+    let session = session(server).await;
+    let received = Received::default();
+    let sink = received.clone();
+    session
+        .subscribe("feed", move |event| {
+            let sink = sink.clone();
+            async move {
+                if let Some(Value::Int(seq)) = event.args.first() {
+                    sink.lock().unwrap().push(*seq);
+                }
+            }
+        })
+        .send()
+        .await
+        .unwrap();
+    (session, received)
+}
+
+/// Publishes `ROUNDS` rounds of events, waiting after each round until every healthy
+/// subscriber has received them, so that only the stalled subscriber falls behind.
+async fn publish_rounds(publisher: &Session, healthy: &[Received]) {
+    let filler = Value::Str("x".repeat(EVENT_SIZE));
+    for round in 0..ROUNDS {
+        for i in 0..ROUND {
+            let seq = (round * ROUND + i) as i64;
+            let last = i == ROUND - 1;
+            let response = publisher
+                .publish("feed")
+                .arg(seq)
+                .arg(filler.clone())
+                .option("acknowledge", last)
+                .send()
+                .await
+                .expect("publisher was disconnected");
+            if let Some(response) = response {
+                assert!(response.error.is_none(), "publish failed: {:?}", response.error);
+            }
+        }
+
+        let expected = (round + 1) * ROUND;
+        timeout(Duration::from_secs(5), async {
+            while healthy.iter().any(|r| r.lock().unwrap().len() < expected) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("healthy subscribers fell behind in round {round}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_subscriber_does_not_affect_publisher_or_others() {
+    let (router, server) = router(MIB, Duration::from_secs(1)).await;
+    let _stalled = stalled(&server, r#"[32,1,{},"feed"]"#).await;
+    let mut healthy = Vec::new();
+    let mut sessions = Vec::new();
+    for _ in 0..4 {
+        let (session, received) = subscriber(&server).await;
+        sessions.push(session);
+        healthy.push(received);
+    }
+    let publisher = session(&server).await;
+
+    timeout(Duration::from_secs(60), publish_rounds(&publisher, &healthy))
+        .await
+        .expect("publishing slowed down");
+
+    let expected: Vec<i64> = (0..(ROUNDS * ROUND) as i64).collect();
+    for received in &healthy {
+        assert_eq!(
+            *received.lock().unwrap(),
+            expected,
+            "healthy subscriber lost or reordered events"
+        );
+    }
+    router.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_subscriber_is_disconnected() {
+    let (router, server) = router(MIB, Duration::from_secs(1)).await;
+    let stalled = stalled(&server, r#"[32,1,{},"feed"]"#).await;
+    let (_session, received) = subscriber(&server).await;
+    let publisher = session(&server).await;
+
+    publish_rounds(&publisher, &[received]).await;
+
+    let drained = drain(stalled).await;
+    assert!(
+        drained.closed,
+        "router kept the stalled subscriber connected after delivering {} of {} events",
+        drained.received,
+        ROUNDS * ROUND
+    );
+    // GOODBYE arrives only if the connection accepts it before the router closes it.
+    if let Some(last) = drained.last.filter(|last| last.starts_with("[6,")) {
+        assert!(last.contains("xconn.close.slow_consumer"), "{last}");
+    }
+    router.close();
+}
+
+async fn echo(server: &Server, procedure: &str) -> (Session, Arc<AtomicUsize>) {
+    let session = session(server).await;
+    let invoked = Arc::new(AtomicUsize::new(0));
+    let counter = invoked.clone();
+    session
+        .register(procedure, move |inv| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            async move { xconn::Result::new(inv.args, inv.kwargs) }
+        })
+        .send()
+        .await
+        .unwrap();
+    (session, invoked)
+}
+
+/// Makes `calls` calls of 64 KiB each to a callee that has stopped reading, with `options`, and
+/// returns the error URI each call ended with. Panics if a call does not end within 10 seconds
+/// or succeeds. Also checks that calls to other callees still succeed meanwhile.
+async fn call_stalled_callee(server: &Server, calls: usize, options: &[(&str, Value)]) -> Vec<String> {
+    let (_healthy, _) = echo(server, "healthy.echo").await;
+    let caller = session(server).await;
+
+    let filler = Value::Str("x".repeat(64 * 1024));
+    let pending: Vec<_> = (0..calls)
+        .map(|_| {
+            let (caller, filler) = (caller.clone(), filler.clone());
+            let options = options.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            tokio::spawn(async move {
+                let call = caller.call("stalled.echo").arg(filler).options(options).send();
+                timeout(Duration::from_secs(10), call).await
+            })
+        })
+        .collect();
+
+    let response = timeout(Duration::from_secs(5), caller.call("healthy.echo").arg(1).send())
+        .await
+        .expect("calls to a healthy callee stalled")
+        .expect("caller was disconnected");
+    assert!(response.error.is_none(), "{:?}", response.error);
+
+    let mut errors = Vec::new();
+    for call in pending {
+        let result = call
+            .await
+            .unwrap()
+            .expect("a call to the stalled callee never ended")
+            .expect("caller was disconnected");
+        errors.push(result.error.expect("a stalled callee cannot have answered").uri);
+    }
+    errors
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_to_a_stalled_callee_end_at_the_write_deadline() {
+    let (router, server) = router(64 * MIB, Duration::from_secs(1)).await;
+    let stalled = stalled(&server, r#"[64,1,{},"stalled.echo"]"#).await;
+
+    call_stalled_callee(&server, 100, &[]).await;
+    assert!(drain(stalled).await.closed, "router kept the stalled callee connected");
+    router.close();
+}
