@@ -1176,6 +1176,61 @@ async fn join_preserves_peer_error_details() {
     assert_eq!(application.args, Some(vec![Value::Int(42)]));
 }
 
+#[tokio::test]
+async fn shared_event_handlers_receive_the_same_payload() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let (basic, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (context, mut contexts) = tokio::sync::mpsc::unbounded_channel();
+        session
+            .subscribe("topic", move |event| {
+                basic.send(event).unwrap();
+                async {}
+            })
+            .send()
+            .await
+            .unwrap();
+        session
+            .subscribe_context("topic".into(), HashMap::new(), move |event| {
+                context.send(event).unwrap();
+                async {}
+            })
+            .await
+            .unwrap();
+
+        session
+            .publish("topic")
+            .option("exclude_me", false)
+            .arg(42)
+            .kwarg("key", "value")
+            .send()
+            .await
+            .unwrap();
+        let event = events.recv().await.unwrap();
+        let context = contexts.recv().await.unwrap();
+        assert_eq!(event.args, vec![Value::Int(42)]);
+        assert_eq!(event.kwargs["key"], Value::Str("value".into()));
+        assert_eq!(context.event.args, event.args);
+        assert_eq!(context.event.kwargs, event.kwargs);
+        assert_eq!(context.args, Some(event.args));
+        assert_eq!(context.kwargs, Some(event.kwargs));
+
+        session
+            .publish("topic")
+            .option("exclude_me", false)
+            .send()
+            .await
+            .unwrap();
+        let context = contexts.recv().await.unwrap();
+        assert!(context.args.is_none());
+        assert!(context.kwargs.is_none());
+        router.close();
+    })
+    .await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_a_unix_listener_preserves_its_replacement() {

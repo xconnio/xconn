@@ -323,20 +323,20 @@ impl CallStream {
         }
 
         let result = msg
-            .as_any()
-            .downcast_ref::<Result_>()
-            .ok_or_else(|| Error::new("unexpected call reply"))?;
+            .into_any()
+            .downcast::<Result_>()
+            .map_err(|_| Error::new("unexpected call reply"))?;
         let progressive = result.details.get("progress") == Some(&Value::Bool(true));
         if progressive && !self.receive_progress {
             let _ = self.session.close().await;
             return Err(Error::new("received an unsolicited progressive result"));
         }
         self.finished = !progressive;
-        let (args, kwargs) = result.payload.to_parts()?;
+        let (args, kwargs) = result.payload.into_parts()?;
         Ok(Some(RpcResult {
             args,
             kwargs,
-            details: result.details.clone(),
+            details: result.details,
             error: None,
         }))
     }
@@ -519,9 +519,8 @@ impl Session {
             Value::Int(code) => code,
             _ => return false,
         };
-        let mut callback = None;
         let mut invocation = None;
-        let mut events = Vec::new();
+        let mut event = None;
         let mut goodbye_reply = false;
         {
             let mut state = state.lock().unwrap();
@@ -541,23 +540,27 @@ impl Session {
                         };
                         let receive_progress = v.details.get("receive_progress") == Some(&Value::Bool(true));
                         let cancelled = state.invocations.entry(v.request_id).or_default().clone();
-                        callback = Some(handler);
-                        invocation = Some(InvocationContext {
+                        let (payload_args, payload_kwargs) = match &handler {
+                            Handler::Basic(_) => (None, None),
+                            Handler::Context(_) => (args.clone(), kwargs.clone()),
+                        };
+                        let context = InvocationContext {
                             invocation: Invocation {
-                                args: args.clone().unwrap_or_default(),
-                                kwargs: kwargs.clone().unwrap_or_default(),
+                                args: args.unwrap_or_default(),
+                                kwargs: kwargs.unwrap_or_default(),
                                 details: v.details,
                             },
                             request_id: v.request_id,
                             #[cfg(feature = "rpc-streams")]
                             stream_opener: state.stream_opener.clone(),
-                            payload_args: args,
-                            payload_kwargs: kwargs,
+                            payload_args,
+                            payload_kwargs,
                             cancelled,
                             peer: peer.clone(),
                             serializer: serializer.clone(),
                             receive_progress,
-                        });
+                        };
+                        invocation = Some((handler, context));
                     }
                 }
                 69 => {
@@ -568,26 +571,9 @@ impl Session {
                     }
                 }
                 36 => {
-                    let v = msg.as_any().downcast_ref::<ProtocolEvent>().unwrap();
-
-                    if let Some(handlers) = state.subscriptions.get(&v.subscription_id) {
-                        let Ok((args, kwargs)) = v.payload.to_parts() else {
-                            return false;
-                        };
-                        for (_, handler) in handlers {
-                            events.push((
-                                handler.clone(),
-                                EventContext {
-                                    args: args.clone(),
-                                    kwargs: kwargs.clone(),
-                                    event: Event {
-                                        args: args.clone().unwrap_or_default(),
-                                        kwargs: kwargs.clone().unwrap_or_default(),
-                                        details: v.details.clone(),
-                                    },
-                                },
-                            ));
-                        }
+                    let message = *msg.into_any().downcast::<ProtocolEvent>().unwrap();
+                    if let Some(handlers) = state.subscriptions.get(&message.subscription_id) {
+                        event = Some((handlers.clone(), message));
                     }
                 }
                 _ => {
@@ -671,47 +657,74 @@ impl Session {
             }
         }
 
-        for (handler, event) in events {
-            spawn_callback(async move {
-                match handler {
-                    SubscriptionHandler::Basic(handler) => handler.invoke(event.event).await,
-                    SubscriptionHandler::Context(handler) => handler(event).await,
-                }
-            });
+        if let Some((handlers, message)) = event {
+            let Ok((args, kwargs)) = message.payload.into_parts() else {
+                return false;
+            };
+            // The last handler takes the original payload.
+            let payloads = std::iter::repeat_n((args, kwargs, message.details), handlers.len());
+            for ((_, handler), (args, kwargs, details)) in handlers.into_iter().zip(payloads) {
+                let (payload_args, payload_kwargs) = match &handler {
+                    SubscriptionHandler::Basic(_) => (None, None),
+                    SubscriptionHandler::Context(_) => (args.clone(), kwargs.clone()),
+                };
+                let event = Event {
+                    args: args.unwrap_or_default(),
+                    kwargs: kwargs.unwrap_or_default(),
+                    details,
+                };
+                spawn_callback(async move {
+                    match handler {
+                        SubscriptionHandler::Basic(handler) => handler.invoke(event).await,
+                        SubscriptionHandler::Context(handler) => {
+                            handler(EventContext {
+                                event,
+                                args: payload_args,
+                                kwargs: payload_kwargs,
+                            })
+                            .await;
+                        }
+                    }
+                });
+            }
         }
 
-        if let (Some(callback), Some(context)) = (callback, invocation) {
+        if let Some((callback, context)) = invocation {
             let state = state.clone();
             spawn_callback(async move {
-                let invoke = async {
+                let request_id = context.request_id;
+                let cancelled = context.cancelled.clone();
+                let peer = context.peer.clone();
+                let serializer = context.serializer.clone();
+                let invoke = async move {
                     match callback {
-                        Handler::Basic(handler) => handler.invoke(context.invocation.clone()).await,
-                        Handler::Context(handler) => handler(context.clone()).await,
+                        Handler::Basic(handler) => handler.invoke(context.invocation).await,
+                        Handler::Context(handler) => handler(context).await,
                     }
                 };
                 let response = tokio::select! {
                     biased;
                     response = invoke => response,
-                    _ = context.cancelled() => RpcResult::error("wamp.error.canceled"),
+                    _ = cancelled.wait() => RpcResult::error("wamp.error.canceled"),
                 };
 
-                if context.is_cancelled() {
+                if let Some(kill) = cancelled.get() {
                     // kill requires acknowledgement; killnowait and connection
                     // teardown must not send a response to the interrupted call.
-                    if context.cancelled.get() != Some(true) {
+                    if !kill {
                         return;
                     }
 
-                    let data = context.serializer.serialize(&ProtocolError {
+                    let data = serializer.serialize(&ProtocolError {
                         message_type: Value::Int(68),
-                        request_id: context.request_id,
+                        request_id,
                         options: HashMap::new(),
                         uri: "wamp.error.canceled".into(),
                         payload: Payload::default(),
                     });
 
                     if let Ok(data) = data {
-                        let _ = context.peer.write(data).await;
+                        let _ = peer.write(data).await;
                     }
 
                     return;
@@ -724,27 +737,27 @@ impl Session {
                 let msg: Box<dyn Message> = if let Some(error) = response.error {
                     Box::new(ProtocolError {
                         message_type: Value::Int(68),
-                        request_id: context.request_id,
+                        request_id,
                         options: HashMap::new(),
                         uri: error.uri,
                         payload: Payload::new(error.args, error.kwargs),
                     })
                 } else {
                     Box::new(ProtocolYield {
-                        request_id: context.request_id,
+                        request_id,
                         options: HashMap::new(),
                         payload: Payload::new(response.args, response.kwargs),
                     })
                 };
-                let data = context.serializer.serialize(msg.as_ref());
+                let data = serializer.serialize(msg.as_ref());
 
                 if let Ok(data) = data {
-                    let _ = context.peer.write(data).await;
+                    let _ = peer.write(data).await;
                 }
 
-                state.lock().unwrap().invocations.remove(&context.request_id);
+                state.lock().unwrap().invocations.remove(&request_id);
                 // Waiters on `cancelled()` also return once the reply is sent.
-                context.cancelled.finish();
+                cancelled.finish();
             });
         }
 
