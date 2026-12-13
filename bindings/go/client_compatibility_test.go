@@ -153,13 +153,11 @@ func TestProgressiveCallResults(t *testing.T) {
 			callee, caller := connectedLocalSessions(t, serializerSpec.Serializer())
 			registerResponse := callee.Register("foo.bar.progress",
 				func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
-					// Send progress
 					for i := 1; i <= 3; i++ {
 						err := invocation.SendProgress([]any{i}, nil)
 						require.NoError(t, err)
 					}
 
-					// Return final result
 					return xconn.NewResult("done")
 				}).Send()
 			require.NoError(t, registerResponse.Err)
@@ -362,7 +360,6 @@ func TestAddRealm(t *testing.T) {
 	err = router.AddRealm(realmName, xconn.DefaultRealmConfig())
 	require.NoError(t, err)
 
-	// adding same realm twice should return error
 	err = router.AddRealm(realmName, xconn.DefaultRealmConfig())
 	require.EqualError(t, err, fmt.Sprintf("realm '%s' already registered", realmName))
 }

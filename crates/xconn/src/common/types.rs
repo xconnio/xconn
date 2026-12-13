@@ -31,14 +31,12 @@ impl Error {
     }
 }
 
-// Implement Display so errors print nicely
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.message)
     }
 }
 
-// Implement the std::error::Error trait
 impl std::error::Error for Error {}
 
 #[derive(Debug, Clone)]

@@ -89,7 +89,7 @@ async def _connect_async(app: App, config: ClientConfig, directory: str = "."):
 
 def connect_async(app: str, config: ClientConfig, directory: str = "."):
     app = import_app(app, directory)
-    # FIXME: also support running from an existing event loop instead of always starting a new one.
+    # FIXME: Support an existing event loop.
     run(_connect_async(app, config, directory=directory))
 
 
@@ -97,8 +97,7 @@ def connect_async(app: str, config: ClientConfig, directory: str = "."):
 async def resolve_dependencies(meta: ProcedureMetadata) -> AsyncGenerator:
     result = {}
 
-    # Async handlers get plain and generator dependencies too. Sync handlers can't await, so registration refuses
-    # async dependencies for them.
+    # Async handlers accept both dependency types. Registration rejects async dependencies for sync handlers.
     for key, value in meta.dependencies.items():
         result[key] = value()
 

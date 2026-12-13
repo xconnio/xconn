@@ -157,8 +157,8 @@ def find_dependencies(func: callable) -> dict[str, Depends]:
 def _check_dependency(func: callable, name: str, dep: Depends) -> None:
     where = f"dependency '{_name(dep.dependency)}' for parameter '{name}' of '{_name(func)}'"
 
-    # Partials of functions are fine. Classes and callable instances aren't, since whether one is async or a
-    # generator can't be told reliably, and a wrong guess would inject a coroutine or generator object.
+    # Unwrap partials before checking for coroutine and generator functions. Classes and callable
+    # instances can hide either kind and cause the handler to receive an unresolved dependency.
     target = dep.dependency
     while isinstance(target, functools.partial):
         target = target.func
@@ -184,8 +184,6 @@ def create_model_from_func(func, skip: set[str]):
             continue
 
         annotated_type = type_hints.get(param_name)
-
-        # Handle default values
 
         if param.default is inspect.Parameter.empty:
             fields[param_name] = (annotated_type, ...)
@@ -423,6 +421,7 @@ def _handle_result(
 
         return Result()
 
+    # FIXME: Convert response model ValidationError exceptions to ApplicationError.
     if isinstance(result, Result):
         if response_model is None:
             return result
@@ -430,22 +429,17 @@ def _handle_result(
         response_args = result.args if result.args is not None else []
         response_kwargs = result.kwargs if result.kwargs is not None else {}
 
-        # If the Result object was returned, we need to be able to map
-        # its args to their keys so that the pydantic model can be initialized.
-
+        # Map positional arguments to field names before validating the response.
         if len(response_args) != len(response_positional_args):
             raise ApplicationError("wamp.error.internal_error")
 
         args_with_keys = dict(zip(response_positional_args, response_args, strict=False))
 
-        # FIXME: catch ValidationError and return ApplicationError
         args = response_model(**args_with_keys, **response_kwargs)
         return Result(args=[args.model_dump()])
 
     if response_model is None:
-        # No response model provided, return the result as-is.
-        # We avoid validating the data and shift the responsibility
-        # to the serializer.
+        # Leave validation to the serializer.
         return Result(args=[result])
 
     if is_primitive(result):
@@ -456,14 +450,10 @@ def _handle_result(
                 f"{len(response_positional_args)} positional args.",
             )
 
-        # FIXME: catch ValidationError and return ApplicationError
-
         args = response_model(**{response_positional_args[0]: result})
         return Result(args=[args.model_dump()])
 
-    # If the result is a tuple, it usually means a python function returned multiple values.
-    # Though that might not always be the case, and a function may explicitly return a tuple as well.
-
+    # Treat each tuple element as a separate positional result.
     if isinstance(result, tuple):
         if len(result) != len(response_positional_args):
             raise ApplicationError(
@@ -474,15 +464,11 @@ def _handle_result(
 
         args_with_keys = dict(zip(response_positional_args, result, strict=False))
 
-        # FIXME: catch ValidationError and return ApplicationError
         args = response_model(**args_with_keys)
         return Result(args=[args.model_dump()])
 
     if isinstance(result, list):
-        # FIXME: catch ValidationError and return ApplicationError
         return Result(args=[response_model.from_orm(item).model_dump() for item in result])
-
-    # FIXME: catch ValidationError and return ApplicationError
 
     return Result(args=[response_model.from_orm(result).model_dump()])
 

@@ -33,7 +33,7 @@ impl PgStore {
             .map_err(backend)?
             .options([("search_path", schema)]);
         let pool = PgPoolOptions::new().connect_with(options).await.map_err(backend)?;
-        // Created only if missing: an app role may use a schema it isn't allowed to create.
+        // Created only if missing: an app role may use a schema it is not allowed to create.
         let exists = sqlx::query("SELECT 1 FROM pg_namespace WHERE nspname = $1")
             .bind(schema)
             .fetch_optional(&pool)

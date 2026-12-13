@@ -194,7 +194,7 @@ impl Iam {
         Ok(keys)
     }
 
-    /// A resource the caller can't see is reported as not found.
+    /// A resource the caller cannot see is reported as not found.
     pub(crate) async fn member(
         &self,
         email: &str,

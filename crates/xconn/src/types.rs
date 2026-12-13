@@ -124,6 +124,5 @@ impl SubscribeRequest {
     }
 }
 
-// Re-export
 use crate::RpcResult;
 pub use crate::common::types::*;

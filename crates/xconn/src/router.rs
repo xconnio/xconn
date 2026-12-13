@@ -36,7 +36,7 @@ use wampproto::{
     types::SessionDetails,
 };
 
-/// The URI and request ID that permissions check, for PUBLISH, SUBSCRIBE, CALL and REGISTER.
+/// Identify the URI and request ID for permission checks on PUBLISH, SUBSCRIBE, CALL and REGISTER.
 fn authorized_target(msg: &dyn Message) -> Option<(&str, i64)> {
     let any = msg.as_any();
 
@@ -64,18 +64,17 @@ pub trait AsyncAuthenticator: Send + Sync {
     async fn authenticate(&self, request: &AuthRequest) -> Result<AuthResponse, AuthenticationError>;
 }
 
-/// Decides network joins to realms the router doesn't have.
+/// Handle network join requests for unknown realms.
 #[async_trait::async_trait]
 pub trait RealmResolver: AsyncAuthenticator {
-    /// Whether to take joins to `realm`; the rest are refused as `no_such_realm`.
+    /// Return false to reject the join with `no_such_realm`.
     fn handles(&self, realm: &str) -> bool;
 
-    /// Called once the session has proven its identity, which `authenticate` runs before:
-    /// add the realm (with [`Router::add_realm`]) for the session to join it, or refuse.
+    /// After authentication, add the realm with [`Router::add_realm`] or reject the join.
     async fn resolve(&self, details: &SessionDetails) -> Result<(), AuthenticationError>;
 }
 
-/// Runs under the realm's lock, so it must hand work off rather than call the router.
+/// The hook runs under the realm lock. Defer calls back into the router.
 pub type LeaveHook = Arc<dyn Fn(&SessionDetails) + Send + Sync>;
 
 #[derive(Clone, Debug)]
@@ -138,18 +137,15 @@ impl Default for RealmConfig {
     }
 }
 
-/// Most messages a session handles before letting other tasks run. Messages a client sends
-/// quickly arrive buffered, so reading them never waits, and without this one busy client would
-/// keep a worker thread from every other client's session for thousands of messages.
+/// Maximum messages processed before yielding. Buffered reads can otherwise monopolize a worker.
 const READ_TURN: u32 = 32;
 
-/// Most queued messages a client's writer task sends in one batch.
+/// Maximum messages per write batch.
 const WRITE_BATCH: usize = 32;
-/// Most bytes a client's writer task sends in one batch, unless a single message is larger.
+/// Maximum bytes per write batch. A single larger message forms its own batch.
 const WRITE_BATCH_BYTES: usize = 64 * 1024;
 
-/// What a client's writer task sends: bytes already encoded, or a message it encodes itself,
-/// outside the realm lock and in queue order.
+/// The writer sends queued items in order and encodes messages outside the realm lock.
 enum Outgoing {
     Frame(Vec<u8>),
     Message(Arc<dyn Message>),
@@ -159,13 +155,11 @@ enum Outgoing {
 
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
-/// Maximum number of messages queued for a client. Bounds messages built by the router, which
-/// have no encoded size to count.
+/// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
 impl Outgoing {
-    /// Returns true unless the item is an EVENT, INVOCATION or INTERRUPT, that is, if it answers
-    /// a request of the client itself.
+    /// Return true for replies to the client. EVENT, INVOCATION and INTERRUPT originate elsewhere.
     fn is_reply(&self) -> bool {
         match self {
             Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
@@ -173,7 +167,7 @@ impl Outgoing {
         }
     }
 
-    /// Returns the approximate encoded size: the received payload plus a fixed allowance.
+    /// Estimate the encoded size from the received payload and a fixed overhead.
     fn size(&self) -> usize {
         match self {
             Outgoing::Frame(data) => data.len(),
@@ -184,13 +178,12 @@ impl Outgoing {
     }
 }
 
-/// The default limit on the bytes queued for a client: 16 MiB.
+/// Default queue capacity per client, in bytes.
 pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
-/// The default write deadline: 10 seconds.
+/// Default write deadline.
 pub const DEFAULT_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Limits beyond which a client is a slow consumer. What the router does then depends on what
-/// would be queued next; see `Queue::push` and `deliver_rpc`.
+/// Per-client queue and write limits. See `Queue::push` and `deliver_rpc` for overflow handling.
 #[derive(Clone, Copy)]
 struct SlowConsumerLimits {
     max_queued_bytes: usize,
@@ -206,7 +199,7 @@ impl Default for SlowConsumerLimits {
     }
 }
 
-/// Why a client was found to be a slow consumer, as kept in `QueueState::slow`.
+/// Slow consumer status codes for `QueueState::slow`.
 const QUEUE_FULL: u8 = 1;
 const WRITE_DEADLINE: u8 = 2;
 
@@ -217,19 +210,16 @@ struct QueueState {
     /// Bytes of queued replies to the client's own requests.
     reply_bytes: AtomicUsize,
     messages: AtomicUsize,
-    /// Messages of queued replies to the client's own requests.
+    /// Number of queued replies to the client's own requests.
     reply_messages: AtomicUsize,
     max_bytes: usize,
-    /// False for an in-process session, which the limits don't apply to: it is part of the
-    /// application, and nothing would reconnect it.
+    /// In-process sessions have no limits because the application cannot reconnect them automatically.
     limited: bool,
-    /// Bumped whenever the session is not read from, so keepalive knows a PONG may have been
-    /// left unread.
+    /// Count read pauses that may leave a PONG unread.
     pauses: AtomicU64,
-    /// Bumped whenever the writer starts a batch, so keepalive knows a PING may have waited
-    /// behind it.
+    /// Count write batches that may delay a PING.
     batches: AtomicU64,
-    /// Bumped for each message read from the client, so keepalive pings only a silent client.
+    /// Count incoming messages so keepalive probes only idle clients.
     reads: AtomicU64,
     closing: AtomicBool,
     closed: Notify,
@@ -251,8 +241,7 @@ impl QueueState {
                 || messages.saturating_sub(reply_messages) >= MAX_QUEUED_MESSAGES)
     }
 
-    /// Returns true if replies to the client's own requests fill the queue, so the client must
-    /// not be read from until they drain.
+    /// Pause reads while replies to the client's own requests fill the queue.
     fn paused(&self) -> bool {
         self.limited
             && (self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
@@ -392,8 +381,7 @@ impl Realm {
         self.deliver_shared(recipient, Arc::new(message))
     }
 
-    /// Queue a message for its recipient's writer task, which encodes it. A message the
-    /// recipient's encoding can't hold fails here, so the writer never has to drop the session.
+    /// Queue a message for encoding by the writer. Reject unsupported values here to keep the session open.
     fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
         self.queue(recipient, message, false)
     }
@@ -430,8 +418,7 @@ impl Realm {
         }
     }
 
-    /// Disarms the timeout of the call that `message` ends, if `message` is the final RESULT or
-    /// an ERROR for a call of `caller`.
+    /// Cancel the call timer on the final RESULT or ERROR.
     fn call_ended(&self, caller: i64, message: &dyn Message) {
         let any = message.as_any();
         let request_id = if let Some(result) = any.downcast_ref::<wampproto::messages::result::Result_>() {
@@ -451,8 +438,7 @@ impl Realm {
         }
     }
 
-    /// Arms the timeout of call `request_id` of `caller`, unless the call has already ended or
-    /// its timeout is armed already, as for a progressive call.
+    /// Start the timer for a pending call. Progressive inputs leave the original deadline intact.
     fn arm_timeout(&mut self, realm: &Arc<RwLock<Realm>>, caller: i64, request_id: i64, timeout: Duration) {
         self.next_timer += 1;
         let token = self.next_timer;
@@ -817,10 +803,8 @@ impl Router {
         self
     }
 
-    /// Pings each network client that sent nothing for `interval`, and closes the connection of
-    /// one that doesn't answer within `timeout`, so a client that vanished without closing it is
-    /// detected. In-process sessions, and transports that can't ping, such as WebRTC, are not
-    /// pinged.
+    /// Ping network clients after `interval` of inactivity. Disconnect clients that fail to reply within `timeout`.
+    /// Skip in-process sessions and transports without ping support, including WebRTC.
     pub fn with_keepalive(mut self, interval: Duration, timeout: Duration) -> Result<Self, Error> {
         if interval.is_zero() || timeout.is_zero() {
             return Err(Error::new("keepalive interval and timeout must be positive"));
@@ -834,10 +818,8 @@ impl Router {
         self.slow_consumers.load(Ordering::Relaxed)
     }
 
-    /// Sets the limits beyond which a client is disconnected as a slow consumer: more than
-    /// `max_queued_bytes` waiting to be sent to it, or a single write blocking for longer than
-    /// `write_deadline`. The defaults are 16 MiB and 10 seconds. In-process sessions have no
-    /// limits.
+    /// Set the queue limit and write deadline for network clients. The defaults are 16 MiB and 10 seconds.
+    /// In-process sessions are exempt.
     pub fn with_slow_consumer_limits(
         mut self,
         max_queued_bytes: usize,
@@ -932,7 +914,7 @@ impl Router {
         Ok(())
     }
 
-    /// Hand network joins to realms the router doesn't have to `resolver`.
+    /// Delegate network join requests for unknown realms to `resolver`.
     pub fn set_realm_resolver(&self, resolver: Arc<dyn RealmResolver>) {
         *self.resolver.lock().unwrap() = Some(resolver);
     }
@@ -1120,7 +1102,7 @@ impl Router {
                                 {
                                     Err(AuthenticationError::new("unknown authentication role"))
                                 }
-                                // A resolved realm doesn't exist yet; its role is checked once it does.
+                                // Check the role after the resolver creates the realm.
                                 _ => Ok(response),
                             });
                         acceptor.complete_authentication(response)?
@@ -1294,7 +1276,7 @@ impl Router {
             });
         }
 
-        // An in-process peer can't answer pings, and can't vanish without closing.
+        // An in-process peer cannot answer pings, and cannot vanish without closing.
         let _keepalive = self
             .keepalive
             .filter(|_| !in_process && peer.can_ping())
@@ -1545,8 +1527,7 @@ impl Realm {
         ]))
     }
 
-    /// The router's own sessions (`Router::connect_own`) aren't clients: the meta API neither
-    /// lists, kills nor announces them.
+    /// Exclude `Router::connect_own` sessions from meta API listings, termination and notifications.
     fn is_client(details: &SessionDetails) -> bool {
         details.auth_method != ROUTER_AUTH_METHOD
     }
@@ -1899,8 +1880,7 @@ impl Drop for Attachment {
     }
 }
 
-/// Returns the request ID and the `timeout` option of `call`, if it has a positive timeout in
-/// milliseconds.
+/// Return the request ID and timeout in milliseconds if the timeout is positive.
 fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     let millis = match call.options.get("timeout")? {
         Value::Int(millis) => u64::try_from(*millis).ok()?,
@@ -1910,8 +1890,7 @@ fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     (millis > 0).then(|| (call.request_id, Duration::from_millis(millis)))
 }
 
-/// Writes `batch` to `peer`. Fails if the write takes longer than `deadline`, so a client that
-/// has stopped reading cannot hold its session open, and marks the client as a slow consumer.
+/// Write `batch` to `peer`. On timeout, mark the client as a slow consumer and fail the write.
 async fn write_within(
     peer: &dyn Peer,
     batch: Vec<Vec<u8>>,
@@ -1971,8 +1950,7 @@ impl Router {
             .await
     }
 
-    /// A session of the router itself, such as a service it runs: as `connect_internal`, but
-    /// left out of the session meta API.
+    /// Open an internal session that the session meta API cannot see.
     pub async fn connect_own(
         &self,
         realm_name: &str,

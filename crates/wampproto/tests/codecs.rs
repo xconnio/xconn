@@ -44,7 +44,7 @@ fn json_carries_bytes_as_nul_and_base64() {
         Value::Bytes(ByteArray(vec![0, 1, 2, 255]))
     );
 
-    // A NUL string that isn't base64 stays a string, and so does any string in other formats.
+    // A NUL string that is not base64 stays a string, and so does any string in other formats.
     let text = Value::Str("\0not base64!".into());
     let encoded = Codec::Json.encode(&text).unwrap();
     assert_eq!(Codec::Json.decode::<Value>(&encoded).unwrap(), text);

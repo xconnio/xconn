@@ -39,7 +39,7 @@ function iceUfrag(description) {
     return /^a=ice-ufrag:(.+)$/m.exec(description?.sdp ?? "")?.[1];
 }
 
-// Restarts are normally triggered by a network change; here they are forced on a live connection.
+// Force an ICE restart without changing networks.
 async function exerciseICERestart(api, server) {
     const signaling = await api.connect(server.ws, "realm");
     const observer = await api.connect(server.ws, "realm");

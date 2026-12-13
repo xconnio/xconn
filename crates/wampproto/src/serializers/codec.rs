@@ -1,5 +1,4 @@
-//! The WAMP serializers: their ids, names and subprotocols, value encoding
-//! shared with language bindings, and the message serializer for each.
+//! Map WAMP serializer IDs, names and subprotocols to message and value codecs.
 
 use serde::{Serialize, de::DeserializeOwned};
 

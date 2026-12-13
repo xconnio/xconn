@@ -67,7 +67,7 @@ def test_blocking_cancelled_progressive_input_skips_queued_chunks():
             assert started.wait(5)
             for chunk in range(1, 6):
                 call.write(chunk)
-            # Let the chunks queue behind the first before cancelling.
+            # Cancel with later chunks queued behind the first.
             time.sleep(0.1)
             call.cancel()
 

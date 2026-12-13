@@ -2041,7 +2041,7 @@ iam:
         let machine = connect(signer("machine-1", "c1"), realm.clone()).await;
         assert!(machine.is_ok(), "the machine reopens it");
 
-        // A deleted resource's realm says so, unlike a sign-in the router can't check.
+        // Distinguish a deleted realm from an authentication failure.
         call(alice.clone(), "io.xconn.iam.resource.delete", vec![id.into()])
             .await
             .unwrap();

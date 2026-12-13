@@ -61,7 +61,7 @@ class NativeSdk {
       try {
         await temporary.rename(_directory.path);
       } on FileSystemException {
-        // Another hook may have installed this same SDK while we downloaded it.
+        // Another hook may install the same SDK during the download.
         if (!_directory.existsSync()) {
           rethrow;
         }

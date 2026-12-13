@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(assembler.feed(&[1, 7]).unwrap(), Some(vec![7]));
     }
 
-    // While ICE is disconnected the connection isn't usable, and it is again once ICE recovers.
+    // The connection remains unusable until ICE recovers.
     #[tokio::test]
     async fn disconnected_ice_is_not_connected_until_it_recovers() {
         let connection = Connection::new(Vec::new()).await.unwrap();

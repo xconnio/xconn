@@ -89,7 +89,6 @@ impl WAMPCRAAuthenticator {
     }
 }
 
-// Type alias for HMAC-SHA256
 type HmacSha256 = Hmac<Sha256>;
 
 pub fn sign_cra_challenge(challenge: &str, key: &[u8]) -> Result<String, Error> {

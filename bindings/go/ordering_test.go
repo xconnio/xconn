@@ -126,7 +126,7 @@ func TestCancelledProgressiveInputSkipsQueuedChunks(t *testing.T) {
 	for chunk := 1; chunk <= 5; chunk++ {
 		require.NoError(t, call.Write(ctx, []any{chunk}, nil))
 	}
-	// Let the chunks queue behind the first before cancelling.
+	// Cancel with later chunks queued behind the first.
 	time.Sleep(100 * time.Millisecond)
 	require.NoError(t, call.Cancel())
 
