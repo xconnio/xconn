@@ -153,11 +153,21 @@ enum Outgoing {
 }
 
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
+const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
 /// Maximum number of messages queued for a client. Bounds messages built by the router, which
 /// have no encoded size to count.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
 impl Outgoing {
+    /// Returns true unless the item is an EVENT, INVOCATION or INTERRUPT, that is, if it answers
+    /// a request of the client itself.
+    fn is_reply(&self) -> bool {
+        match self {
+            Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
+            Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
+        }
+    }
+
     /// Returns the approximate encoded size: the received payload plus a fixed allowance.
     fn size(&self) -> usize {
         match self {
@@ -169,8 +179,8 @@ impl Outgoing {
     }
 }
 
-/// Limits beyond which a client is a slow consumer. A slow consumer receives GOODBYE and is
-/// disconnected, so no other client waits for it and no message is lost unnoticed.
+/// Limits beyond which a client is a slow consumer. What the router does then depends on what
+/// would be queued next; see `Queue::push`.
 #[derive(Clone, Copy)]
 struct SlowConsumerLimits {
     max_queued_bytes: usize,
@@ -188,16 +198,28 @@ impl Default for SlowConsumerLimits {
 
 struct QueueState {
     bytes: AtomicUsize,
+    /// Bytes of queued replies to the client's own requests.
+    reply_bytes: AtomicUsize,
     messages: AtomicUsize,
     max_bytes: usize,
     closing: AtomicBool,
     closed: Notify,
+    /// Notified whenever the writer has written a batch.
+    drained: Notify,
 }
 
 impl QueueState {
+    /// Returns true if messages other than replies to the client's own requests fill the queue.
     fn full(&self) -> bool {
-        self.bytes.load(Ordering::Relaxed) >= self.max_bytes
-            || self.messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        let replies = self.reply_bytes.load(Ordering::Relaxed);
+        bytes.saturating_sub(replies) >= self.max_bytes || self.messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES
+    }
+
+    /// Returns true if replies to the client's own requests fill the queue, so the client must
+    /// not be read from until they drain.
+    fn paused(&self) -> bool {
+        self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
     }
 }
 
@@ -208,29 +230,51 @@ struct Queue {
 }
 
 impl Queue {
-    /// Queues `item`. Items the router sends on its own account (`own`) are always queued.
-    /// Otherwise, when the queue is full, the session is closed with GOODBYE
-    /// `xconn.close.slow_consumer` instead. Only the queued total is compared, so a single
-    /// large message is always accepted.
-    fn push(&self, item: Outgoing, own: bool) -> Result<(), Error> {
+    /// Queues `item` and returns true, or returns false if the item was not queued. Items the
+    /// router sends on its own account (`own`) are always queued. Otherwise, when the queue is
+    /// full:
+    ///
+    /// - an EVENT closes the session with GOODBYE `xconn.close.slow_consumer`, so a slow
+    ///   subscriber never holds up a publisher and never misses events unnoticed;
+    /// - an INVOCATION is refused, and the caller is answered with an error;
+    /// - anything else is queued, and the session stops reading until the queue drains. Such
+    ///   messages answer the client's own requests, so the client slows only itself.
+    ///
+    /// Only the queued total is compared, so a single large message is always accepted.
+    fn push(&self, item: Outgoing, own: bool) -> Result<bool, Error> {
         if self.state.closing.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(true);
         }
-        if !own && self.state.full() {
-            self.close(Arc::new(Goodbye {
-                details: HashMap::from([(
-                    "message".into(),
-                    Value::Str("too many messages were waiting to be sent".into()),
-                )]),
-                reason: SLOW_CONSUMER.into(),
-            }));
-            return Ok(());
+        if !own
+            && self.state.full()
+            && let Outgoing::Message(message) = &item
+        {
+            match message.message_type() {
+                Value::Int(36) => {
+                    self.close(Arc::new(Goodbye {
+                        details: HashMap::from([(
+                            "message".into(),
+                            Value::Str("too many messages were waiting to be sent".into()),
+                        )]),
+                        reason: SLOW_CONSUMER.into(),
+                    }));
+                    return Ok(true);
+                }
+                Value::Int(68) => return Ok(false),
+                _ => {}
+            }
         }
 
         let size = item.size();
         self.state.bytes.fetch_add(size, Ordering::Relaxed);
+        if item.is_reply() {
+            self.state.reply_bytes.fetch_add(size, Ordering::Relaxed);
+        }
         self.state.messages.fetch_add(1, Ordering::Relaxed);
-        self.sender.send(item).map_err(|_| Error::new("recipient unavailable"))
+        self.sender
+            .send(item)
+            .map(|_| true)
+            .map_err(|_| Error::new("recipient unavailable"))
     }
 
     /// Sends `goodbye` in place of everything still queued and ends the session.
@@ -325,16 +369,16 @@ impl Realm {
     /// Queue a message for its recipient's writer task, which encodes it. A message the
     /// recipient's encoding can't hold fails here, so the writer never has to drop the session.
     fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, false)
+        self.queue(recipient, message, false).map(|_| ())
     }
 
     /// Queues a message the router sends on its own account, which is never refused.
     fn deliver_own(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, true)
+        self.queue(recipient, message, true).map(|_| ())
     }
 
     /// Queues `message` for `recipient`, as `Queue::push` does.
-    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<(), Error> {
+    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<bool, Error> {
         if let Some(client) = self.clients.get(&recipient) {
             if client.codec == Codec::Json {
                 for field in message.wire() {
@@ -347,7 +391,25 @@ impl Realm {
             return client.outgoing.push(Outgoing::Message(message), own);
         }
 
-        Ok(())
+        Ok(true)
+    }
+
+    /// Answers invocation `request_id` with `wamp.error.unavailable` on behalf of `callee`,
+    /// whose queue is full.
+    fn refuse_invocation(&mut self, callee: i64, request_id: i64) {
+        #[cfg(feature = "rpc-streams")]
+        self.rpc_streams.finish_invocation(callee, request_id);
+        let error = ProtocolError {
+            message_type: Value::Int(68),
+            request_id,
+            options: HashMap::new(),
+            uri: CALLEE_UNAVAILABLE.into(),
+            payload: Payload::default(),
+        };
+        if let Ok(Some(reply)) = self.dealer.receive_message(callee, Box::new(error)) {
+            self.call_ended(reply.recipient, reply.message.as_ref());
+            let _ = self.deliver_own(reply.recipient, reply.message.into());
+        }
     }
 
     /// Disarms the timeout of the call that `message` ends, if `message` is the final RESULT or
@@ -594,11 +656,24 @@ impl Realm {
                 if let Some(out) = self.dealer.receive_message(id, msg)? {
                     #[cfg(feature = "rpc-streams")]
                     self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
+                    let invocation = out
+                        .message
+                        .as_any()
+                        .downcast_ref::<wampproto::messages::invocation::Invocation>()
+                        .map(|invocation| invocation.request_id);
                     self.call_ended(out.recipient, out.message.as_ref());
-                    if let Err(err) = self.deliver_shared(out.recipient, out.message.into()) {
-                        self.detach(out.recipient);
-                        if out.recipient == id {
-                            return Err(err);
+                    match self.queue(out.recipient, out.message.into(), false) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            if let Some(request_id) = invocation {
+                                self.refuse_invocation(out.recipient, request_id);
+                            }
+                        }
+                        Err(err) => {
+                            self.detach(out.recipient);
+                            if out.recipient == id {
+                                return Err(err);
+                            }
                         }
                     }
                 }
@@ -1000,10 +1075,12 @@ impl Router {
         let limits = self.slow_consumer_limits;
         let queue_state = Arc::new(QueueState {
             bytes: AtomicUsize::new(0),
+            reply_bytes: AtomicUsize::new(0),
             messages: AtomicUsize::new(0),
             max_bytes: limits.max_queued_bytes,
             closing: AtomicBool::new(false),
             closed: Notify::new(),
+            drained: Notify::new(),
         });
         let outgoing = Queue {
             sender,
@@ -1089,9 +1166,15 @@ impl Router {
 
         let _keepalive = self.keepalive.map(|(interval, timeout)| {
             let peer = peer.clone();
+            let queue_state = queue_state.clone();
             AbortTask(tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(interval).await;
+                    // A paused session's PONG is not read, so its liveness rests on the write
+                    // deadline instead.
+                    if queue_state.paused() {
+                        continue;
+                    }
                     if let Err(error) = peer.ping(Some(timeout)).await {
                         let _ = peer.close().await;
                         return Err(error);
@@ -1112,6 +1195,7 @@ impl Router {
             while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
                 // Messages count against the limits until they have been written.
                 let size: usize = queued.iter().map(Outgoing::size).sum();
+                let reply_size: usize = queued.iter().filter(|o| o.is_reply()).map(Outgoing::size).sum();
                 let count = queued.len();
                 let mut batch = Vec::with_capacity(queued.len());
                 let mut bytes = 0;
@@ -1150,7 +1234,9 @@ impl Router {
                     write_within(output_peer.as_ref(), batch, write_deadline).await?;
                 }
                 writer_state.bytes.fetch_sub(size, Ordering::Relaxed);
+                writer_state.reply_bytes.fetch_sub(reply_size, Ordering::Relaxed);
                 writer_state.messages.fetch_sub(count, Ordering::Relaxed);
+                writer_state.drained.notify_one();
             }
 
             Ok::<(), Error>(())
@@ -1160,8 +1246,11 @@ impl Router {
             (realm.version.clone(), realm.snapshot(serializer.codec()))
         };
         let result = loop {
+            // A client whose replies are piling up is not read from until they drain.
+            let paused = queue_state.paused();
             let data = tokio::select! {
-                data = peer.read() => data,
+                data = peer.read(), if !paused => data,
+                _ = queue_state.drained.notified(), if paused => continue,
                 _ = &mut writer.0 => {
                     break Err(Error::new("writer stopped"));
                 }

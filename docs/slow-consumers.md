@@ -2,40 +2,36 @@
 
 A client that reads slower than the router sends to it never slows down or
 disconnects anyone else. The router queues each client's messages without
-waiting for it, and disconnects a client that falls too far behind, as NATS
-and Redis do.
+waiting for it.
 
-A client is a slow consumer when either:
-
-- more than 16 MiB, or 65,536 messages, wait to be sent to it, or
-- a write to it blocks for more than 10 seconds. In-process sessions have no
-  write deadline.
-
-A single message larger than the limit is still accepted.
+A client's queue is full when more than 16 MiB, or 65,536 messages, wait to be
+sent to it. A single message larger than the limit is still accepted.
 
 ```rust
 let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration::from_secs(10))?;
 ```
 
-## What happens
+## What happens when the queue is full
 
-- The router sends `GOODBYE` with reason `xconn.close.slow_consumer` in place of
-  the queued messages, waits up to a second for it to be written, and closes
-  the connection. A client that has stopped reading entirely sees only the
-  close.
-- The session leaves its realm as usual: `wamp.session.on_leave` is published,
-  and its subscriptions and registrations go away. Calls pending on it end
-  with an error.
+| Slow client | What happens to it | Effect on others |
+| --- | --- | --- |
+| Subscriber | Disconnected with `GOODBYE` `xconn.close.slow_consumer` | None |
+| Caller | The router stops reading from it until its queue drains | None |
+| Callee | Stays connected; new calls to it fail with `wamp.error.unavailable` | None |
+
+- A subscriber is disconnected rather than silently missing events, and can
+  reconnect. Publishers and other subscribers are never slowed.
+- A caller that doesn't read its results only slows itself down.
 - Messages the router sends on its own account, such as errors for calls that
-  ended and meta events, are never refused, so a burst the router causes never
-  disconnects a client.
+  ended and meta events, are never dropped or refused.
+- A callee whose queue fills with invocations is still read from, so its
+  results keep flowing.
 
-A publisher is never slowed by its subscribers. Healthy subscribers get every
-event, in order; a slow one is disconnected rather than silently missing
-events, and can reconnect.
+## Write deadline
 
-`Router::close`, session kills and realm removal send their `GOODBYE` the same
-way, ahead of anything still queued.
+A client whose writes block for more than 10 seconds has stopped reading, and
+is disconnected, whatever its role. Calls pending on it end with an error.
+In-process sessions have no write deadline.
 
 ## Call timeouts
 
@@ -46,3 +42,17 @@ A call with the `timeout` option, in milliseconds, ends with
 ```rust
 session.call("example.slow").option("timeout", 5000).await?;
 ```
+
+## Disconnecting
+
+The router sends `GOODBYE` in place of anything still queued, waits up to a
+second for it to be written, and closes the connection. A client that has
+stopped reading entirely sees only the close. The session leaves its realm as
+usual, and `wamp.session.on_leave` is published. `Router::close` and session
+kills send their `GOODBYE` the same way.
+
+## TODO
+
+- Shared registrations: when one callee's queue is full, route the call to
+  another callee of the registration instead of failing it with
+  `wamp.error.unavailable`.
