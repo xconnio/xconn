@@ -63,10 +63,7 @@ fn serialized_hello_and_welcome_advertise_only_supported_features() {
             let wire: Json =
                 serde_json::to_value(codec.deserialize(welcome.clone()).unwrap().marshal().unwrap()).unwrap();
             assert_eq!(wire[2]["roles"], router_roles(meta_api));
-            assert_eq!(
-                serde_json::to_value(&router.session_details().unwrap().roles).unwrap(),
-                router_roles(meta_api)
-            );
+            assert!(router.session_details().unwrap().roles.is_empty());
 
             client.receive(welcome).unwrap();
             let details = client.session_details().unwrap().unwrap();

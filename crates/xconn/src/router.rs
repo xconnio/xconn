@@ -1159,6 +1159,8 @@ impl Router {
                 }
             },
         };
+        // This future lives as long as the session, so free what only the handshake needed.
+        drop((message, acceptor, policy, factory));
         self.run_established(realm, peer, serializer, details, authenticated, Some(welcome))
             .await
     }
@@ -1190,7 +1192,6 @@ impl Router {
         welcome: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         let id = details.id;
-        let metadata = details.clone();
         let session = details.clone();
         let attachment = Arc::new(());
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
@@ -1285,7 +1286,7 @@ impl Router {
         if let Some(authenticated) = authenticated {
             authenticated.send_if_modified(|current| {
                 if current.is_none() {
-                    *current = Some(metadata);
+                    *current = Some(session.clone());
                     true
                 } else {
                     false

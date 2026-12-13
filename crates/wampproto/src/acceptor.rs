@@ -133,7 +133,7 @@ impl Acceptor {
         }
         let details = HashMap::from([
             ("realm".into(), Value::Str(request.realm.clone())),
-            ("roles".into(), Value::Dict(roles.clone())),
+            ("roles".into(), Value::Dict(roles)),
             ("authid".into(), Value::Str(response.authid.clone())),
             ("authrole".into(), Value::Str(response.auth_role.clone())),
             ("authmethod".into(), Value::Str(request.method.clone())),
@@ -154,7 +154,8 @@ impl Acceptor {
                 response.auth_role,
                 self.serializer.is_static(),
             )
-            .with_authentication(request.method.clone(), extra, roles, (self.clock)()),
+            // The router never reads its own roles back, and each session would carry a copy.
+            .with_authentication(request.method.clone(), extra, HashMap::new(), (self.clock)()),
         );
         self.state = AcceptorState::WelcomeSent;
         self.challenge.clear();
