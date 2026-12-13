@@ -186,12 +186,15 @@ func TestProgressiveCallInvocation(t *testing.T) {
 	forEachSerializer(func(name string, serializerSpec xconn.SerializerSpec) {
 		t.Run("With"+name, func(t *testing.T) {
 			callee, caller := connectedLocalSessions(t, serializerSpec.Serializer())
-			// Store progress updates
+			// Each chunk's handler runs in its own goroutine.
+			var mu sync.Mutex
 			progressUpdates := make([]int, 0)
 			registerResponse := callee.Register("foo.bar.progress",
 				func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 					progress, _ := util.AsInt(invocation.Args()[0])
+					mu.Lock()
 					progressUpdates = append(progressUpdates, progress)
+					mu.Unlock()
 					if invocation.Progress() {
 						return xconn.NewResultError(xconn.ErrNoResult)
 					}
@@ -212,6 +215,8 @@ func TestProgressiveCallInvocation(t *testing.T) {
 				require.NoError(t, call.End(ctx, []any{5}, nil))
 				result, err := call.Receive(ctx)
 				require.NoError(t, err)
+				mu.Lock()
+				defer mu.Unlock()
 				require.Equal(t, []int{1, 2, 3, 4, 5}, progressUpdates)
 				require.Equal(t, "done", result.ArgStringOr(0, ""))
 			})
@@ -223,12 +228,15 @@ func TestCallProgressiveProgress(t *testing.T) {
 	forEachSerializer(func(name string, serializerSpec xconn.SerializerSpec) {
 		t.Run("With"+name, func(t *testing.T) {
 			callee, caller := connectedLocalSessions(t, serializerSpec.Serializer())
-			// Store progress updates
+			// Each chunk's handler runs in its own goroutine.
+			var mu sync.Mutex
 			progressUpdates := make([]int, 0)
 			registerResponse := callee.Register("foo.bar.progress",
 				func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 					progress, _ := util.AsInt(invocation.Args()[0])
+					mu.Lock()
 					progressUpdates = append(progressUpdates, progress)
+					mu.Unlock()
 
 					if invocation.Progress() {
 						err := invocation.SendProgress([]any{progress}, nil)
@@ -262,6 +270,8 @@ func TestCallProgressiveProgress(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, result.Progress())
 				require.Equal(t, int64(5), result.ArgInt64Or(0, 0))
+				mu.Lock()
+				defer mu.Unlock()
 				require.Equal(t, []int{1, 2, 3, 4, 5}, progressUpdates)
 			})
 		})
