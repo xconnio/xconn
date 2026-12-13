@@ -62,18 +62,14 @@ impl Joiner {
     }
 
     pub fn receive(&mut self, data: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
-        match self.serializer.deserialize(data) {
-            Ok(msg_in) => match self.receive_message(msg_in) {
-                Ok(Some(msg_out)) => match self.serializer.serialize(msg_out.as_ref()) {
-                    Ok(msg_out) => Ok(Some(msg_out)),
-                    Err(e) => Err(e),
-                },
-                Ok(None) => Ok(None),
-                Err(e) => Err(e),
-            },
-
-            Err(e) => Err(Error::new(format!("failed to deserialize message: {e:?}"))),
-        }
+        let message = self
+            .serializer
+            .deserialize(data)
+            .map_err(|e| Error::new(format!("failed to deserialize message: {e:?}")))?;
+        let Some(reply) = self.receive_message(message)? else {
+            return Ok(None);
+        };
+        self.serializer.serialize(reply.as_ref()).map(Some)
     }
 
     /// Check whether a host may start an asynchronous authentication callback.
@@ -132,13 +128,12 @@ impl Joiner {
                 self.check_challenge()?;
                 let challenge = msg.as_any().downcast_ref::<Challenge>().unwrap();
 
-                match self.authenticator.authenticate(challenge) {
-                    Ok(authenticate) => {
-                        self.state = JOINER_STATE_AUTHENTICATE_SENT;
-                        Ok(Some(Box::new(authenticate)))
-                    }
-                    Err(e) => Err(Error::new(format!("failed to authenticate: {e:?}"))),
-                }
+                let authenticate = self
+                    .authenticator
+                    .authenticate(challenge)
+                    .map_err(|e| Error::new(format!("failed to authenticate: {e:?}")))?;
+                self.state = JOINER_STATE_AUTHENTICATE_SENT;
+                Ok(Some(Box::new(authenticate)))
             }
 
             MESSAGE_TYPE_ABORT => {
