@@ -186,7 +186,6 @@ func TestProgressiveCallInvocation(t *testing.T) {
 	forEachSerializer(func(name string, serializerSpec xconn.SerializerSpec) {
 		t.Run("With"+name, func(t *testing.T) {
 			callee, caller := connectedLocalSessions(t, serializerSpec.Serializer())
-			// Each chunk's handler runs in its own goroutine.
 			var mu sync.Mutex
 			progressUpdates := make([]int, 0)
 			registerResponse := callee.Register("foo.bar.progress",
@@ -228,7 +227,6 @@ func TestCallProgressiveProgress(t *testing.T) {
 	forEachSerializer(func(name string, serializerSpec xconn.SerializerSpec) {
 		t.Run("With"+name, func(t *testing.T) {
 			callee, caller := connectedLocalSessions(t, serializerSpec.Serializer())
-			// Each chunk's handler runs in its own goroutine.
 			var mu sync.Mutex
 			progressUpdates := make([]int, 0)
 			registerResponse := callee.Register("foo.bar.progress",
