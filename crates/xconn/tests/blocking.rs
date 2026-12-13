@@ -226,3 +226,48 @@ fn legacy_websocket_workers_exchange_frames_and_observe_remote_close() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn blocking_join_returns_the_first_read_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use xconn::sync::{TRANSPORT_WEB_SOCKET, TransportType, joiner, peer::Peer};
+
+    #[derive(Debug, Default)]
+    struct DisconnectedPeer {
+        read_attempted: AtomicBool,
+    }
+
+    impl Peer for DisconnectedPeer {
+        fn kind(&self) -> TransportType {
+            TRANSPORT_WEB_SOCKET
+        }
+
+        fn write(&self, _: Vec<u8>) -> std::result::Result<(), Error> {
+            Ok(())
+        }
+
+        fn read(&self) -> std::result::Result<Vec<u8>, Error> {
+            assert!(
+                !self.read_attempted.swap(true, Ordering::Relaxed),
+                "retried a failed read"
+            );
+            Err(Error::application(WampError {
+                uri: "example.closed".into(),
+                args: Some(vec![Value::Int(42)]),
+                ..Default::default()
+            }))
+        }
+    }
+
+    let error = joiner::join(
+        Box::new(DisconnectedPeer::default()),
+        "realm",
+        Box::new(Codec::Json),
+        Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
+    )
+    .unwrap_err();
+    assert_eq!(error.message, "failed to read: example.closed");
+    let application = error.application.unwrap();
+    assert_eq!(application.uri, "example.closed");
+    assert_eq!(application.args, Some(vec![Value::Int(42)]));
+}

@@ -85,7 +85,7 @@ pub fn join(
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
-    let mut proto = joiner::Joiner::new(realm, serializer.clone(), authenticator);
+    let mut proto = joiner::Joiner::new(realm, serializer, authenticator);
 
     let hello_raw = proto
         .send_hello()
@@ -93,18 +93,18 @@ pub fn join(
     peer.write(hello_raw)?;
 
     loop {
-        if let Ok(reply) = peer.read() {
-            match proto.receive(reply) {
-                Ok(Some(to_send)) => peer.write(to_send)?,
-                Ok(None) => {
-                    if let Ok(Some(details)) = proto.session_details() {
-                        let details = SessionDetails::from_protocol(details);
-
-                        return Ok((peer, details));
-                    }
+        let reply = peer.read().map_err(|e| Error {
+            message: format!("failed to read: {e}"),
+            ..e
+        })?;
+        match proto.receive(reply) {
+            Ok(Some(to_send)) => peer.write(to_send)?,
+            Ok(None) => {
+                if let Ok(Some(details)) = proto.session_details() {
+                    return Ok((peer, SessionDetails::from_protocol(details)));
                 }
-                Err(e) => return Err(Error::new(format!("failed to join: {e}"))),
             }
+            Err(e) => return Err(Error::new(format!("failed to join: {e}"))),
         }
     }
 }
