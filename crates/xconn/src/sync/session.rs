@@ -133,22 +133,22 @@ impl Session {
     }
 
     pub(crate) fn execute_register(&self, request: RegisterRequest) -> Result<RegisterResponse, Error> {
-        let handler = request.callback();
-        let request = crate::types::RegisterRequest::new(request.procedure(), move |invocation| async move {
+        let handler = request.callback;
+        let request = crate::types::RegisterRequest::new(request.procedure, move |invocation| async move {
             tokio::task::spawn_blocking(move || handler(invocation))
                 .await
                 .unwrap_or_else(|_| crate::RpcResult::error("wamp.error.runtime_error"))
         })
-        .with_options(request.options().clone());
+        .with_options(request.options);
         block_on(self.inner.execute_register(request))
     }
 
     pub(crate) fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
-        let handler = request.callback();
-        let request = crate::types::SubscribeRequest::new(request.topic(), move |event| async move {
+        let handler = request.callback;
+        let request = crate::types::SubscribeRequest::new(request.topic, move |event| async move {
             let _ = tokio::task::spawn_blocking(move || handler(event)).await;
         })
-        .with_options(request.options().clone());
+        .with_options(request.options);
         block_on(self.inner.execute_subscribe(request))
     }
 

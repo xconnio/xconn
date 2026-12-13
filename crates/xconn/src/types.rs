@@ -37,10 +37,9 @@ impl EventFn {
 }
 
 pub(crate) struct RegisterRequest {
-    procedure: String,
-    options: HashMap<String, Value>,
-
-    callback: RegisterFn,
+    pub(super) procedure: String,
+    pub(super) options: HashMap<String, Value>,
+    pub(super) callback: RegisterFn,
 }
 
 impl RegisterRequest {
@@ -66,25 +65,13 @@ impl RegisterRequest {
         self.options = options;
         self
     }
-
-    pub fn options(&self) -> &HashMap<String, Value> {
-        &self.options
-    }
-
-    pub fn procedure(&self) -> String {
-        self.procedure.clone()
-    }
-
-    pub fn callback(&self) -> RegisterFn {
-        self.callback.clone()
-    }
 }
 
 #[derive(Debug)]
 pub(crate) struct SubscribeRequest {
-    topic: String,
-    options: HashMap<String, Value>,
-    callback: EventFn,
+    pub(super) topic: String,
+    pub(super) options: HashMap<String, Value>,
+    pub(super) callback: EventFn,
 }
 
 impl SubscribeRequest {
@@ -109,18 +96,6 @@ impl SubscribeRequest {
     pub fn with_options(mut self, options: HashMap<String, Value>) -> Self {
         self.options = options;
         self
-    }
-
-    pub fn options(&self) -> &HashMap<String, Value> {
-        &self.options
-    }
-
-    pub fn topic(&self) -> String {
-        self.topic.clone()
-    }
-
-    pub fn callback(&self) -> EventFn {
-        self.callback.clone()
     }
 }
 
