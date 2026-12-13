@@ -209,6 +209,35 @@ async fn disconnect_unblocks_pending_call() {
     .await;
 }
 
+#[tokio::test]
+async fn cancelled_returns_after_reply() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let callee = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        callee
+            .register_context("done", HashMap::new(), move |context| {
+                let tx = tx.clone();
+                async move {
+                    tokio::spawn(async move {
+                        context.cancelled().await;
+                        let _ = tx.send(context.is_cancelled());
+                    });
+                    RpcResult::arg(0)
+                }
+            })
+            .await
+            .unwrap();
+        assert!(caller.call("done").send().await.unwrap().error.is_none());
+        assert_eq!(rx.recv().await, Some(false));
+        caller.leave().await.unwrap();
+        callee.leave().await.unwrap();
+    })
+    .await;
+}
+
 struct Policy;
 impl ServerAuthenticator for Policy {
     fn methods(&self) -> Vec<String> {
