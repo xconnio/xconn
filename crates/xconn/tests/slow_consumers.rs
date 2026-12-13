@@ -234,6 +234,31 @@ async fn call_stalled_callee(server: &Server, calls: usize, options: &[(&str, Va
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_to_a_full_callee_are_refused_and_time_out() {
+    let (router, server) = router(MIB, Duration::from_secs(60)).await;
+    let _stalled = stalled(&server, r#"[64,1,{},"stalled.echo"]"#).await;
+
+    let errors = call_stalled_callee(&server, 600, &[("timeout", Value::Int(2000))]).await;
+    assert!(
+        errors
+            .iter()
+            .all(|e| e == "wamp.error.unavailable" || e == "wamp.error.canceled"),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e == "wamp.error.unavailable"),
+        "no call was refused"
+    );
+    assert!(errors.iter().any(|e| e == "wamp.error.canceled"), "no call timed out");
+
+    // The callee is still registered, so it is still connected.
+    let caller = session(&server).await;
+    let result = caller.call("stalled.echo").send().await.unwrap();
+    assert_eq!(result.error.unwrap().uri, "wamp.error.unavailable");
+    router.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_to_a_stalled_callee_end_at_the_write_deadline() {
     let (router, server) = router(64 * MIB, Duration::from_secs(1)).await;
     let stalled = stalled(&server, r#"[64,1,{},"stalled.echo"]"#).await;
@@ -263,5 +288,49 @@ async fn calls_end_when_their_timeout_expires() {
         .expect("the call outlived its timeout")
         .unwrap();
     assert_eq!(result.error.unwrap().uri, "wamp.error.canceled");
+    router.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_that_does_not_read_results_is_slowed_down() {
+    const CALLS: usize = 1000;
+    let (router, server) = router(MIB, Duration::from_secs(1)).await;
+    let (_callee, invoked) = echo(&server, "healthy.echo").await;
+
+    let stream = TcpStream::connect(server.local_addr).await.unwrap();
+    let caller = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
+    caller
+        .write(r#"[1,"realm",{"roles":{"caller":{}}}]"#.into())
+        .await
+        .unwrap();
+    assert!(caller.read().await.unwrap().starts_with(b"[2,"), "not welcomed");
+
+    // Each call is 64 KiB, so the calls far exceed the queue limit and the socket buffers.
+    let filler = "x".repeat(64 * 1024);
+    let writer = tokio::spawn(async move {
+        for i in 1..=CALLS {
+            let call = format!(r#"[48,{i},{{}},"healthy.echo",["{filler}"]]"#);
+            if caller.write(call.into_bytes()).await.is_err() {
+                break;
+            }
+        }
+        caller
+    });
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let invoked = invoked.load(Ordering::Relaxed);
+    assert!(
+        invoked < CALLS / 2,
+        "the router kept reading calls: {invoked} of {CALLS} were invoked"
+    );
+
+    let other = session(&server).await;
+    let result = timeout(Duration::from_secs(5), other.call("healthy.echo").arg(1).send())
+        .await
+        .expect("other callers were slowed down")
+        .unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+
+    writer.abort();
     router.close();
 }
