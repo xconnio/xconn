@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use std::time::Duration;
+#[cfg(feature = "wamp")]
 use xconn::Result as RpcResult;
 use xconn_webrtc::{Connection, MTU, webrtc::data_channel::RTCDataChannelInit};
 
