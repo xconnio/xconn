@@ -1142,3 +1142,36 @@ async fn memory_writes_wait_for_capacity_and_wake_on_close() {
         assert!(sender.write(vec![3]).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn join_preserves_peer_error_details() {
+    #[derive(Debug)]
+    struct ClosedPeer;
+
+    #[async_trait::async_trait]
+    impl peer::Peer for ClosedPeer {
+        fn kind(&self) -> TransportType {
+            TRANSPORT_WEB_SOCKET
+        }
+
+        async fn write(&self, _: Vec<u8>) -> std::result::Result<(), Error> {
+            Ok(())
+        }
+
+        async fn read(&self) -> std::result::Result<Vec<u8>, Error> {
+            Err(Error::application(WampError {
+                uri: "example.closed".into(),
+                args: Some(vec![Value::Int(42)]),
+                ..Default::default()
+            }))
+        }
+    }
+
+    let error = joiner::join(Box::new(ClosedPeer), "realm", Box::new(Codec::Json), auth())
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "failed to read: example.closed");
+    let application = error.application.unwrap();
+    assert_eq!(application.uri, "example.closed");
+    assert_eq!(application.args, Some(vec![Value::Int(42)]));
+}
