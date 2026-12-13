@@ -28,10 +28,15 @@ async fn quic_sessions_and_authenticated_raw_stream() {
             .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
+        // Pause a secondary handshake while another session joins.
+        let pending = connection.open_session("realm", Box::new(Codec::Json), auth());
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
         let second = connection
             .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
+        pending.await.unwrap().leave().await.unwrap();
         second
             .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()
@@ -79,10 +84,15 @@ async fn webtransport_sessions_and_authenticated_raw_stream() {
             .open_session("realm", Box::new(Codec::Json), auth())
             .await
             .unwrap();
+        // Pause a secondary handshake while another session joins.
+        let pending = connection.open_session("realm", Box::new(Codec::Json), auth());
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
         let second = connection
             .open_session("realm", Box::new(Codec::Cbor), auth())
             .await
             .unwrap();
+        pending.await.unwrap().leave().await.unwrap();
         second
             .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
             .send()

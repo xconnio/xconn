@@ -17,6 +17,13 @@ pub struct AuthenticatedStream {
     pub session: SessionDetails,
 }
 
+// Only the first successful join needs exclusive access to the stream capability.
+#[cfg(all(feature = "rpc-streams", any(feature = "quic", feature = "webtransport")))]
+pub(crate) async fn reserve_primary(claimed: &tokio::sync::Mutex<bool>) -> Option<tokio::sync::MutexGuard<'_, bool>> {
+    let claimed = claimed.lock().await;
+    (!*claimed).then_some(claimed)
+}
+
 pub async fn serve_stream(
     router: Router,
     stream: BoxStream,
