@@ -13,7 +13,7 @@ use xconn::{
     *,
     {
         client::Client,
-        router::{RealmConfig, Router},
+        router::{Action, MatchPolicy, Permission, RealmConfig, Router},
         server::Server,
     },
 };
@@ -597,6 +597,71 @@ async fn portable_management_is_protected_and_controls_sessions() {
         guest.leave().await.unwrap();
         admin.leave().await.unwrap();
         management.close().await;
+        router.close();
+    })
+    .await;
+}
+
+#[test]
+fn permissions_grant_only_the_selected_actions_and_uris() {
+    let rule = Permission::exact("app.echo");
+    assert!(!rule.allows(Action::Call, "app.echo"));
+    let rule = rule.allow([Action::Call]).allow([Action::Register]);
+    assert!(rule.allows(Action::Call, "app.echo"));
+    assert!(rule.allows(Action::Register, "app.echo"));
+    assert!(!rule.allows(Action::Publish, "app.echo"));
+    assert!(!rule.allows(Action::Call, "app.echo.other"));
+
+    let rule = Permission::wildcard("device..status").allow([Action::Publish, Action::Subscribe]);
+    assert!(rule.allows(Action::Subscribe, "device.one.status"));
+    assert!(!rule.allows(Action::Publish, "device.one.name"));
+}
+
+#[tokio::test]
+async fn authorizer_receives_the_action_uri_and_requested_match_policy() {
+    bounded(async {
+        let router = Router::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = RealmConfig {
+            roles: HashMap::from([(
+                "anonymous".into(),
+                vec![Permission::prefix("public.").allow([Action::Call])],
+            )]),
+            authorizer: Some(Arc::new(move |_, request| {
+                tx.send((request.action, request.uri.to_owned(), request.matching))
+                    .unwrap();
+                request.action != Action::Call
+            })),
+            ..Default::default()
+        };
+        router.add_realm("realm", config).unwrap();
+        let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let sub = client
+            .subscribe("device.", |_| async {})
+            .option("match", "prefix")
+            .await
+            .unwrap();
+        assert!(sub.error.is_none());
+        client.publish("device.a").option("acknowledge", true).await.unwrap();
+        let reg = client
+            .register("public..echo", |_| async { RpcResult::default() })
+            .option("match", "wildcard")
+            .await
+            .unwrap();
+        assert!(reg.error.is_none());
+        assert!(client.call("public.a.echo").await.unwrap().error.is_none());
+        let denied = client.call("private.echo").await.unwrap();
+        assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
+        for (action, uri, policy) in [
+            (Action::Subscribe, "device.", MatchPolicy::Prefix),
+            (Action::Publish, "device.a", MatchPolicy::Exact),
+            (Action::Register, "public..echo", MatchPolicy::Wildcard),
+            (Action::Call, "private.echo", MatchPolicy::Exact),
+        ] {
+            assert_eq!(rx.try_recv().unwrap(), (action, uri.to_owned(), policy));
+        }
+        assert!(rx.try_recv().is_err());
+        client.leave().await.unwrap();
         router.close();
     })
     .await;
