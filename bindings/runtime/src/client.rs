@@ -22,7 +22,7 @@ use xconn::{
     {client::Client, session::Session},
 };
 
-pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
+pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Result<Output> {
     let plain = |value| Ok(Output::plain(value));
 
     match method {
@@ -123,8 +123,8 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 )));
             }
 
-            let bytes = match f.get("bytes") {
-                Some(Value::Bytes(bytes)) => bytes.0.clone(),
+            let bytes = match f.remove("bytes") {
+                Some(Value::Bytes(bytes)) => bytes.0,
                 _ => return Err("expected bytes".into()),
             };
 
@@ -182,8 +182,8 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     },
                 },
                 "stream_input" => {
-                    let args = request_args(&f)?;
-                    let kwargs = request_kwargs(&f)?;
+                    let args = request_args(&mut f)?.unwrap_or_default();
+                    let kwargs = request_kwargs(&mut f)?.unwrap_or_default();
 
                     if f.get("finish") == Some(&Value::Bool(true)) {
                         call.end(args, kwargs).await
@@ -209,7 +209,10 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 .cloned()
                 .ok_or("invocation no longer active")?;
             context
-                .send_progress(request_args(&f)?, request_kwargs(&f)?)
+                .send_progress(
+                    request_args(&mut f)?.unwrap_or_default(),
+                    request_kwargs(&mut f)?.unwrap_or_default(),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             plain(Value::Null)
@@ -222,36 +225,20 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 .unwrap()
                 .remove(&handle_field(&f, "id")?)
                 .ok_or("invocation no longer active")?;
-            let error = match f.get("error") {
+            let error = match f.remove("error") {
                 None | Some(Value::Null) => None,
                 Some(value) => {
-                    let e = dictionary(value)?;
+                    let mut e = crate::values::into_dictionary(value)?;
                     Some(WampError {
                         uri: string_field(&e, "uri")?,
-                        args: if matches!(e.get("args"), None | Some(Value::Null)) {
-                            None
-                        } else {
-                            Some(request_args(&e)?)
-                        },
-                        kwargs: if matches!(e.get("kwargs"), None | Some(Value::Null)) {
-                            None
-                        } else {
-                            Some(request_kwargs(&e)?)
-                        },
+                        args: request_args(&mut e)?,
+                        kwargs: request_kwargs(&mut e)?,
                     })
                 }
             };
             tx.send(RpcResult {
-                args: if matches!(f.get("args"), None | Some(Value::Null)) {
-                    None
-                } else {
-                    Some(request_args(&f)?)
-                },
-                kwargs: if matches!(f.get("kwargs"), None | Some(Value::Null)) {
-                    None
-                } else {
-                    Some(request_kwargs(&f)?)
-                },
+                args: request_args(&mut f)?,
+                kwargs: request_kwargs(&mut f)?,
                 error,
                 details: HashMap::new(),
             })
@@ -288,26 +275,26 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                         },
                         timeout: duration_field(&f, "timeout", None)?,
                     };
-                    let call = request(&s.session, &f)?
+                    let call = request(&s.session, &mut f)?
                         .stream_with(options)
                         .await
                         .map_err(|error| error.to_string())?;
                     Ok(Output::resource(Resource::Stream(call), HashMap::new()))
                 }
                 "call" => {
-                    let response = request(&s.session, &f)?.send().await.map_err(|e| e.to_string())?;
+                    let response = request(&s.session, &mut f)?.send().await.map_err(|e| e.to_string())?;
                     plain(call_response(response))
                 }
                 "publish" => {
                     let mut request = s
                         .session
                         .publish(&string_field(&f, "uri")?)
-                        .options(request_options(&f)?);
-                    if f.get("args").is_some_and(|value| !matches!(value, Value::Null)) {
-                        request = request.args(request_args(&f)?);
+                        .options(request_options(&mut f)?);
+                    if let Some(args) = request_args(&mut f)? {
+                        request = request.args(args);
                     }
-                    if f.get("kwargs").is_some_and(|value| !matches!(value, Value::Null)) {
-                        request = request.kwargs(request_kwargs(&f)?);
+                    if let Some(kwargs) = request_kwargs(&mut f)? {
+                        request = request.kwargs(kwargs);
                     }
                     let response = request.send().await.map_err(|e| e.to_string())?;
                     plain(object_value([("error", wamp_error(response.and_then(|r| r.error)))]))
@@ -315,9 +302,11 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 "register" => {
                     let token = handle_field(&f, "token")?;
                     let weak = Arc::downgrade(&s);
+                    let uri = string_field(&f, "uri")?;
+                    let options = request_options(&mut f)?;
                     let response = s
                         .session
-                        .register_context(string_field(&f, "uri")?, request_options(&f)?, move |context| {
+                        .register_context(uri, options, move |mut context| {
                             let weak = weak.clone();
                             async move {
                                 let Some(s) = weak.upgrade() else {
@@ -326,26 +315,30 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                                 let inv_id = id();
                                 let (tx, rx) = oneshot::channel();
                                 s.invocations.lock().unwrap().insert(inv_id, tx);
-                                s.invocation_contexts.lock().unwrap().insert(inv_id, context.clone());
                                 let _guard = InvocationGuard {
                                     session: s.clone(),
                                     id: inv_id,
+                                };
+                                let args = if context.payload_args().is_some() {
+                                    Value::List(std::mem::take(&mut context.invocation.args))
+                                } else {
+                                    Value::Null
+                                };
+                                let kwargs = if context.payload_kwargs().is_some() {
+                                    Value::Dict(std::mem::take(&mut context.invocation.kwargs))
+                                } else {
+                                    Value::Null
                                 };
                                 let event = object_value([
                                     ("kind", Value::Str("invocation".into())),
                                     ("token", Value::UInt(token)),
                                     ("id", Value::UInt(inv_id)),
                                     ("request", Value::Int(context.request_id)),
-                                    (
-                                        "args",
-                                        context.payload_args().clone().map(Value::List).unwrap_or(Value::Null),
-                                    ),
-                                    (
-                                        "kwargs",
-                                        context.payload_kwargs().clone().map(Value::Dict).unwrap_or(Value::Null),
-                                    ),
-                                    ("details", Value::Dict(context.invocation.details.clone())),
+                                    ("args", args),
+                                    ("kwargs", kwargs),
+                                    ("details", Value::Dict(std::mem::take(&mut context.invocation.details))),
                                 ]);
+                                s.invocation_contexts.lock().unwrap().insert(inv_id, Arc::new(context));
 
                                 if s.events.send(event).await.is_err() {
                                     return RpcResult::error("wamp.error.canceled");
@@ -373,7 +366,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     let weak = Arc::downgrade(&s);
                     let response = s
                         .session
-                        .subscribe_context(string_field(&f, "uri")?, request_options(&f)?, move |event| {
+                        .subscribe_context(string_field(&f, "uri")?, request_options(&mut f)?, move |event| {
                             let weak = weak.clone();
                             async move {
                                 if let Some(s) = weak.upgrade() {

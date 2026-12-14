@@ -175,7 +175,7 @@ impl Drop for PendingChannel {
     }
 }
 
-fn options(f: &HashMap<String, Value>) -> Result<RTCDataChannelInit> {
+fn options(f: &mut HashMap<String, Value>) -> Result<RTCDataChannelInit> {
     let f = request_options(f)?;
     let integer = |name| -> Result<Option<u16>> {
         f.get(name)
@@ -199,7 +199,7 @@ fn options(f: &HashMap<String, Value>) -> Result<RTCDataChannelInit> {
     })
 }
 
-pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
+pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Result<Output> {
     if method.starts_with("webrtc_peer_") {
         return peer::dispatch(method, f).await;
     }
@@ -289,7 +289,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
         "webrtc_channel_open" => {
             let connection = connection(handle_field(&f, "handle")?)?;
             let channel = connection
-                .open_raw_channel(&string_field(&f, "label")?, options(&f)?)
+                .open_raw_channel(&string_field(&f, "label")?, options(&mut f)?)
                 .await
                 .map_err(|e| e.to_string())?;
             let mut pending = PendingChannel(Some(channel.clone()));
