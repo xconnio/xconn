@@ -36,6 +36,7 @@ use wampproto::{
     types::SessionDetails,
 };
 
+pub use wampproto::broker::{EventHistory, HistoryRule};
 pub use wampproto::routing::MatchPolicy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +177,8 @@ pub struct RealmConfig {
     pub meta_api: bool,
     pub disclose_caller: bool,
     pub disclose_publisher: bool,
+    /// Topics whose events are kept for `wamp.subscription.get_events`. Disabled by default.
+    pub event_history: EventHistory,
 }
 
 impl Default for RealmConfig {
@@ -190,6 +193,7 @@ impl Default for RealmConfig {
             meta_api: false,
             disclose_caller: false,
             disclose_publisher: false,
+            event_history: EventHistory::default(),
         }
     }
 }
@@ -212,6 +216,7 @@ enum Outgoing {
 
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
+const GET_EVENTS: &str = "wamp.subscription.get_events";
 /// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
@@ -417,6 +422,7 @@ impl Realm {
     fn new(config: RealmConfig, managed_name: Option<String>) -> Self {
         let mut broker = Broker::new();
         broker.auto_disclose_publisher(config.disclose_publisher);
+        broker.set_event_history(config.event_history.clone());
         let dealer = ConcurrentDealer::new(config.disclose_caller);
         Self {
             #[cfg(feature = "rpc-streams")]
@@ -775,6 +781,11 @@ fn dispatch_message(
     dynamic_authorized: bool,
 ) -> Result<bool, Error> {
     let call = msg.as_any().downcast_ref::<Call>();
+    if let Some(call) = call.filter(|c| c.procedure == GET_EVENTS)
+        && get_events(realm, id, attachment, call, dynamic_authorized)?
+    {
+        return Ok(true);
+    }
     let timeout = call.and_then(call_timeout);
     let shared =
         matches!(code, 8 | 70) || call.is_some_and(|c| timeout.is_none() && !c.procedure.starts_with("wamp.session."));
@@ -799,6 +810,110 @@ fn dispatch_message(
         Dispatch::Deliver(out) => deliver_rpc(realm, guard, id, out)?,
         Dispatch::Continue => {}
     }
+    Ok(true)
+}
+
+/// Answer `wamp.subscription.get_events` when the realm keeps event history; otherwise return
+/// false so the call is routed as usual. The caller must be allowed to subscribe to the
+/// subscription, by its roles or else the realm authorizer, which runs outside the realm lock.
+fn get_events(
+    realm: &RwLock<Realm>,
+    id: i64,
+    attachment: &Arc<()>,
+    call: &Call,
+    dynamic_authorized: bool,
+) -> Result<bool, Error> {
+    let reply = |guard: &Realm, result: Result<Vec<Value>, &str>| match result {
+        Ok(events) => guard.deliver(
+            id,
+            wampproto::messages::result::Result_ {
+                request_id: call.request_id,
+                details: HashMap::new(),
+                payload: Payload::new(Some(vec![Value::List(events)]), None),
+            },
+        ),
+        Err(uri) => guard.deliver(
+            id,
+            ProtocolError {
+                message_type: Value::Int(48),
+                request_id: call.request_id,
+                options: HashMap::new(),
+                uri: uri.into(),
+                payload: Payload::default(),
+            },
+        ),
+    };
+    let arguments = call
+        .payload
+        .args()
+        .and_then(|args| Ok((args.unwrap_or_default(), call.payload.kwargs()?)));
+    let (subscription, filters) = match arguments {
+        Ok(([Value::Int(id)], kwargs)) => (*id, kwargs.cloned().unwrap_or_default()),
+        Ok(([Value::UInt(id)], kwargs)) if i64::try_from(*id).is_ok() => {
+            (*id as i64, kwargs.cloned().unwrap_or_default())
+        }
+        _ => (0, HashMap::new()),
+    };
+    let check = {
+        let guard = realm.read().unwrap();
+        guard.check_attachment(id, attachment)?;
+
+        if !guard.broker.has_event_history() {
+            return Ok(false);
+        }
+
+        if !guard.authorize(id, 48, call, dynamic_authorized)? {
+            return Ok(true);
+        }
+
+        if subscription == 0 {
+            reply(&guard, Err("wamp.error.invalid_argument"))?;
+            return Ok(true);
+        }
+
+        let Some(sub) = guard.broker.subscriptions().find(|s| s.id == subscription) else {
+            reply(&guard, Err("wamp.error.no_such_subscription"))?;
+            return Ok(true);
+        };
+        let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
+        let allowed = guard
+            .config
+            .roles
+            .get(&client.details.auth_role)
+            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Subscribe, &sub.topic)));
+
+        match (allowed, &guard.config.authorizer) {
+            (true, _) => None,
+            (false, Some(authorizer)) => {
+                let options = match sub.match_policy {
+                    MatchPolicy::Exact => HashMap::new(),
+                    MatchPolicy::Prefix => HashMap::from([("match".into(), Value::Str("prefix".into()))]),
+                    MatchPolicy::Wildcard => HashMap::from([("match".into(), Value::Str("wildcard".into()))]),
+                };
+                let subscribe = Subscribe {
+                    request_id: call.request_id,
+                    options,
+                    topic: sub.topic.clone(),
+                };
+                Some((authorizer.clone(), client.details.clone(), subscribe))
+            }
+            (false, None) => {
+                reply(&guard, Err("wamp.error.not_authorized"))?;
+                return Ok(true);
+            }
+        }
+    };
+    let allowed = check.is_none_or(|(authorizer, details, subscribe)| {
+        authorizer(&details, &AuthorizationRequest::from_message(&subscribe).unwrap().0)
+    });
+    let guard = realm.read().unwrap();
+    guard.check_attachment(id, attachment)?;
+    let result = if allowed {
+        guard.broker.events(id, subscription, &filters)
+    } else {
+        Err("wamp.error.not_authorized")
+    };
+    reply(&guard, result)?;
     Ok(true)
 }
 
@@ -1002,6 +1117,7 @@ impl Router {
         managed: bool,
         authenticator: Option<Arc<dyn AsyncAuthenticator>>,
     ) -> Result<(), Error> {
+        config.event_history.validate()?;
         let mut realms = self.realms.lock().unwrap();
         if realms.contains_key(&name) {
             return Err(Error::new("realm already exists"));
@@ -1121,29 +1237,36 @@ impl Router {
                 .filter(|resolver| resolver.handles(&hello.realm)),
             None => None,
         };
-        let (factory, policy, meta_api): (AuthenticationFactory, Option<Arc<dyn AsyncAuthenticator>>, bool) =
-            match (&realm, &resolver) {
-                (Some(realm), _) => {
-                    let realm = realm.read().unwrap();
-                    let factory = self
-                        .authentication_override
-                        .clone()
-                        .unwrap_or_else(|| realm.config.authentication.clone());
-                    let policy = if self.authentication_override.is_none() {
-                        realm.async_authenticator.clone()
-                    } else {
-                        None
-                    };
-                    (factory, policy, realm.config.meta_api)
-                }
-                (None, Some(resolver)) => (
-                    Arc::new(|| Box::new(AnonymousAuthenticator)),
-                    Some(resolver.clone() as Arc<dyn AsyncAuthenticator>),
-                    false,
-                ),
-                (None, None) => return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await,
-            };
-        let mut acceptor = Acceptor::new(serializer.clone(), factory()).with_session_meta_api(meta_api);
+        let (factory, policy, meta_api, event_history): (
+            AuthenticationFactory,
+            Option<Arc<dyn AsyncAuthenticator>>,
+            bool,
+            bool,
+        ) = match (&realm, &resolver) {
+            (Some(realm), _) => {
+                let realm = realm.read().unwrap();
+                let factory = self
+                    .authentication_override
+                    .clone()
+                    .unwrap_or_else(|| realm.config.authentication.clone());
+                let policy = if self.authentication_override.is_none() {
+                    realm.async_authenticator.clone()
+                } else {
+                    None
+                };
+                (factory, policy, realm.config.meta_api, realm.broker.has_event_history())
+            }
+            (None, Some(resolver)) => (
+                Arc::new(|| Box::new(AnonymousAuthenticator)),
+                Some(resolver.clone() as Arc<dyn AsyncAuthenticator>),
+                false,
+                false,
+            ),
+            (None, None) => return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await,
+        };
+        let mut acceptor = Acceptor::new(serializer.clone(), factory())
+            .with_session_meta_api(meta_api)
+            .with_event_history(event_history);
         let policy = policy.map(|policy| {
             let methods = policy.methods(&hello.realm, &hello.authid);
             (policy, methods)
