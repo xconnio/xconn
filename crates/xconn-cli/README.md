@@ -84,7 +84,8 @@ is blocked or the NAT is symmetric, and 2 when the check can't run. `--json` for
 
 ## Router executable
 
-From the repository root, run `make build` to build `target/debug/xconn`.
+From the repository root, run `cargo build --locked -p xconn-cli` to build
+`target/debug/xconn`.
 To install the CLI on your PATH:
 
 ```sh
