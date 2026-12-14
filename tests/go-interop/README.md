@@ -16,14 +16,14 @@ ci/test-reference.sh /tmp/xconn-original-reference/xconn-go-reference
 
 The builder enforces CGO_ENABLED=0 and rejects Rust binding dependencies. The
 fixture's `provenance` command and adjacent manifest record source revisions and
-binary SHA-256. `ci/test-bindings.sh` lints this generated original fixture rather
-than compiling templates against unrelated migrated working trees.
+binary SHA-256. The [reference test script](../../ci/test-reference.sh) runs
+the Rust interoperability tests against that binary.
 
 Tests cover bidirectional WebSocket/RawSocket RPC and authentication across three
 codecs, PubSub, progressive inputs/results, cancellation/disconnect cleanup, QUIC,
 WebTransport, WebRTC and the standalone Rust router. Python/Dart test clients
 also use this fixture. Their packages expose no router/server APIs.
 
-Go's RawSocket unknown-realm behavior and path-glob matching differ from Rust in
-explicitly recorded ways; see [independent validation](../../docs/independent-validation.md).
-Browser/TURN/non-loopback deployments require separate validation.
+Go and Rust differ in how they handle unknown realms over RawSocket and
+how they match path globs. Browser, TURN and non-loopback deployments
+require separate validation.
