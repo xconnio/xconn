@@ -49,6 +49,7 @@ fn payload_envelopes_match_independent_wire_bytes() {
     for (id, data) in known_payloads() {
         assert_eq!(payload::decode(id, &data).unwrap(), expected);
         let encoded = payload::encode(id, &expected).unwrap().unwrap();
+        assert_eq!(encoded, data);
         assert_eq!(payload::decode(id, &encoded).unwrap(), expected);
     }
     let binary = Payload {

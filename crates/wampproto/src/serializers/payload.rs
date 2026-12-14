@@ -28,13 +28,12 @@ pub fn encode(id: u8, payload: &Payload) -> Result<Option<Vec<u8>>, Error> {
         };
     }
 
-    let mut fields = vec![Value::List(args.to_vec())];
-
-    if let Some(kwargs) = kwargs.filter(|v| !v.is_empty()) {
-        fields.push(Value::Dict(kwargs.clone()));
-    }
-
-    Ok(Some(codec(id)?.encode(&Value::List(fields))?))
+    let codec = codec(id)?;
+    let encoded = match kwargs.filter(|v| !v.is_empty()) {
+        Some(kwargs) => codec.encode(&(args, kwargs))?,
+        None => codec.encode(&(args,))?,
+    };
+    Ok(Some(encoded))
 }
 
 pub fn decode(id: u8, data: &[u8]) -> Result<Payload, Error> {
