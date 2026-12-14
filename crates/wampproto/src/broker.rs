@@ -48,6 +48,7 @@ pub struct Publication {
 /// Keeps the last `max_samples` events of each topic that matches `uri` under `match_policy`,
 /// for at most `max_age` when set.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HistoryRule {
     pub uri: String,
     pub match_policy: MatchPolicy,
@@ -99,6 +100,7 @@ impl HistoryRule {
 /// all kept events and their topics may take together. A history without rules keeps nothing
 /// and disables Event History.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct EventHistory {
     pub rules: Vec<HistoryRule>,
     pub max_bytes: usize,
@@ -159,6 +161,7 @@ type Identities<'a> = [(Option<&'a [Value]>, Option<&'a [Value]>); 2];
 type StoredIdentities = [(Option<Vec<Value>>, Option<Vec<Value>>); 2];
 
 struct StoredEvent {
+    size: usize,
     publication: i64,
     topic: Arc<str>,
     timestamp: OffsetDateTime,
@@ -167,26 +170,6 @@ struct StoredEvent {
     publisher: Option<(i64, String, String)>,
     /// The authid and authrole lists, applied to the session reading the history.
     identities: StoredIdentities,
-}
-
-impl StoredEvent {
-    /// The bytes the event counts against the budget: its payload as received, the disclosed
-    /// publisher, the identity lists, and the event's own fields.
-    fn size(&self) -> usize {
-        let publisher = self
-            .publisher
-            .as_ref()
-            .map_or(0, |(_, authid, authrole)| authid.len() + authrole.len());
-        let identities: usize = self
-            .identities
-            .iter()
-            .flat_map(|(excluded, eligible)| [excluded, eligible])
-            .flatten()
-            .flatten()
-            .map(Value::size_hint)
-            .sum();
-        size_of::<Self>() + self.payload.size_hint() + publisher + identities
-    }
 }
 
 /// The stored events of a realm, in at most `max_bytes`.
@@ -214,14 +197,44 @@ impl History {
 
     /// Keep `event` under `rule`, then drop events past the rule's limits and the realm's budget.
     /// An event that does not fit the budget with its topic is not kept.
-    fn insert(&mut self, rule: usize, event: StoredEvent) {
-        let size = event.size();
-        let topic = event.topic.clone();
-        if size + topic.len() > self.max_bytes {
+    fn insert(
+        &mut self,
+        rule: usize,
+        publication: i64,
+        publish: &Publish,
+        publisher: Option<&SessionDetails>,
+        identities: Identities<'_>,
+    ) {
+        let publisher_size = publisher.map_or(0, |s| s.authid.len() + s.auth_role.len());
+        let identity_size: usize = identities
+            .iter()
+            .flat_map(|(excluded, eligible)| [*excluded, *eligible])
+            .flatten()
+            .flatten()
+            .map(Value::retained_size)
+            .sum();
+        let size = size_of::<StoredEvent>() + publish.payload.history_size() + publisher_size + identity_size;
+        if size + publish.topic.len() > self.max_bytes {
             return;
         }
 
-        let (publication, cutoff) = (event.publication, self.rules[rule].cutoff(event.timestamp));
+        let topic = self.topics[rule]
+            .get_key_value(publish.topic.as_str())
+            .map_or_else(|| Arc::from(publish.topic.as_str()), |(topic, _)| topic.clone());
+        // Store timestamps at the precision returned to readers.
+        let now = OffsetDateTime::now_utc();
+        let timestamp = now.replace_millisecond(now.millisecond()).unwrap_or(now);
+        let cutoff = self.rules[rule].cutoff(timestamp);
+        let event = StoredEvent {
+            size,
+            publication,
+            topic: topic.clone(),
+            timestamp,
+            payload: publish.payload.history_copy(),
+            publisher: publisher.map(|s| (s.id, s.authid.clone(), s.auth_role.clone())),
+            identities: identities
+                .map(|(excluded, eligible)| (excluded.map(<[_]>::to_vec), eligible.map(<[_]>::to_vec))),
+        };
         match self.topics[rule].entry(topic.clone()) {
             Entry::Occupied(mut events) => events.get_mut().push_back(event),
             Entry::Vacant(entry) => {
@@ -256,7 +269,7 @@ impl History {
             return;
         };
         self.order.remove(&event.publication);
-        self.bytes -= event.size();
+        self.bytes -= event.size;
 
         if events.is_empty() {
             self.topics[rule].remove(topic);
@@ -331,7 +344,7 @@ impl Broker {
         self.subscriptions.values()
     }
 
-    /// Store events published to topics that match a rule of `history`.
+    /// Replace the history rules and discard all previously stored events.
     pub fn set_event_history(&mut self, history: EventHistory) {
         self.history = History::new(history);
     }
@@ -358,12 +371,7 @@ impl Broker {
             .subscriptions
             .get(&subscription)
             .ok_or("wamp.error.no_such_subscription")?;
-        self.read_history(
-            session,
-            |topic| sub.match_policy.matches(&sub.topic, topic),
-            Some(subscription),
-            filters,
-        )
+        self.read_history(session, &sub.topic, sub.match_policy, Some(subscription), filters)
     }
 
     /// The stored events of `topic` that `session` may read, whether or not it has subscribers.
@@ -374,15 +382,15 @@ impl Broker {
         topic: &str,
         filters: &HashMap<String, Value>,
     ) -> Result<Vec<Value>, &'static str> {
-        self.read_history(session, |stored| stored == topic, None, filters)
+        self.read_history(session, topic, MatchPolicy::Exact, None, filters)
     }
 
-    /// The stored events whose topic `matches` and that pass `filters` and the identity lists of
-    /// `session`.
+    /// Stored events matching the topic, filters and session identity.
     fn read_history(
         &self,
         session: i64,
-        matches: impl Fn(&str) -> bool,
+        pattern: &str,
+        policy: MatchPolicy,
         subscription: Option<i64>,
         filters: &HashMap<String, Value>,
     ) -> Result<Vec<Value>, &'static str> {
@@ -426,79 +434,100 @@ impl Broker {
         );
 
         let now = OffsetDateTime::now_utc();
-        let mut events: Vec<_> = self
-            .history
-            .rules
-            .iter()
-            .zip(&self.history.topics)
-            .flat_map(|(rule, topics)| {
-                // Events past the age limit stay until their topic is published again, but are not returned.
-                let cutoff = rule.cutoff(now);
-                topics
-                    .values()
-                    .flatten()
-                    .filter(move |e| cutoff.is_none_or(|t| e.timestamp >= t))
-            })
-            .filter(|e| {
-                matches(&e.topic)
-                    && topic.is_none_or(|topic| **topic == *e.topic)
-                    && from_time.is_none_or(|t| e.timestamp >= t)
-                    && after_time.is_none_or(|t| e.timestamp > t)
-                    && before_time.is_none_or(|t| e.timestamp < t)
-                    && until_time.is_none_or(|t| e.timestamp <= t)
-                    && from.is_none_or(|p| e.publication >= p)
-                    && after.is_none_or(|p| e.publication > p)
-                    && before.is_none_or(|p| e.publication < p)
-                    && until.is_none_or(|p| e.publication <= p)
-                    && identity_allowed(
-                        &e.identities
-                            .each_ref()
-                            .map(|(excluded, eligible)| (excluded.as_deref(), eligible.as_deref())),
-                        caller,
-                    )
-            })
-            .collect();
-        events.sort_by_key(|e| e.publication);
-
-        if reverse {
-            events.reverse();
-        }
-
         let format =
             time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
         // An event whose payload cannot be decoded, such as one in an opaque payload serializer, is left out.
-        Ok(events
-            .into_iter()
-            .filter_map(|e| {
-                let (args, kwargs) = e.payload.to_parts().ok()?;
-                let mut event = HashMap::from([
-                    ("timestamp".into(), Value::Str(e.timestamp.format(format).ok()?)),
-                    ("publication".into(), Value::Int(e.publication)),
-                    ("topic".into(), Value::Str(e.topic.to_string())),
-                ]);
+        let eligible = |e: &StoredEvent| {
+            from_time.is_none_or(|t| e.timestamp >= t)
+                && after_time.is_none_or(|t| e.timestamp > t)
+                && before_time.is_none_or(|t| e.timestamp < t)
+                && until_time.is_none_or(|t| e.timestamp <= t)
+                && from.is_none_or(|p| e.publication >= p)
+                && after.is_none_or(|p| e.publication > p)
+                && before.is_none_or(|p| e.publication < p)
+                && until.is_none_or(|p| e.publication <= p)
+                && identity_allowed(
+                    &e.identities
+                        .each_ref()
+                        .map(|(excluded, eligible)| (excluded.as_deref(), eligible.as_deref())),
+                    caller,
+                )
+        };
+        let to_event = |e: &StoredEvent| {
+            let (args, kwargs) = e.payload.to_parts().ok()?;
+            let mut event = HashMap::from([
+                ("timestamp".into(), Value::Str(e.timestamp.format(format).ok()?)),
+                ("publication".into(), Value::Int(e.publication)),
+            ]);
+            let mut details = HashMap::new();
+            if subscription.is_none() || policy != MatchPolicy::Exact || self.disclose {
+                details.insert("topic".into(), Value::Str(e.topic.to_string()));
+            }
+            if let Some((id, authid, authrole)) = &e.publisher {
+                details.insert("publisher".into(), Value::UInt(*id as u64));
+                details.insert("publisher_authid".into(), Value::Str(authid.clone()));
+                details.insert("publisher_authrole".into(), Value::Str(authrole.clone()));
+            }
 
-                if let Some(subscription) = subscription {
-                    event.insert("subscription".into(), Value::Int(subscription));
+            if let Some(subscription) = subscription {
+                event.insert("subscription".into(), Value::Int(subscription));
+                event.insert("details".into(), Value::Dict(details));
+            } else {
+                event.extend(details);
+            }
+            if let Some(args) = args {
+                event.insert("args".into(), Value::List(args));
+            }
+
+            if let Some(kwargs) = kwargs {
+                event.insert("kwargs".into(), Value::Dict(kwargs));
+            }
+
+            Some(Value::Dict(event))
+        };
+
+        // A single queue is already in publication order. Stop after enough visible events.
+        if let Some(exact) = topic
+            .map(String::as_str)
+            .or_else(|| (policy == MatchPolicy::Exact).then_some(pattern))
+        {
+            if !policy.matches(pattern, exact) {
+                return Ok(Vec::new());
+            }
+            for (rule, topics) in self.history.rules.iter().zip(&self.history.topics) {
+                if let Some(queue) = topics.get(exact) {
+                    let cutoff = rule.cutoff(now);
+                    let events = queue
+                        .iter()
+                        .filter(|e| cutoff.is_none_or(|t| e.timestamp >= t) && eligible(e));
+                    return Ok(if reverse {
+                        events.rev().filter_map(to_event).take(limit).collect()
+                    } else {
+                        events.filter_map(to_event).take(limit).collect()
+                    });
                 }
+            }
+            return Ok(Vec::new());
+        }
 
-                if let Some(args) = args {
-                    event.insert("args".into(), Value::List(args));
+        let mut events = Vec::new();
+        for (rule, topics) in self.history.rules.iter().zip(&self.history.topics) {
+            let cutoff = rule.cutoff(now);
+            for (name, queue) in topics {
+                if policy.matches(pattern, name) {
+                    events.extend(
+                        queue
+                            .iter()
+                            .filter(|e| cutoff.is_none_or(|t| e.timestamp >= t) && eligible(e)),
+                    );
                 }
-
-                if let Some(kwargs) = kwargs {
-                    event.insert("kwargs".into(), Value::Dict(kwargs));
-                }
-
-                if let Some((id, authid, authrole)) = &e.publisher {
-                    event.insert("publisher".into(), Value::UInt(*id as u64));
-                    event.insert("publisher_authid".into(), Value::Str(authid.clone()));
-                    event.insert("publisher_authrole".into(), Value::Str(authrole.clone()));
-                }
-
-                Some(Value::Dict(event))
-            })
-            .take(limit)
-            .collect())
+            }
+        }
+        events.sort_unstable_by_key(|e| e.publication);
+        if reverse {
+            events.reverse();
+        }
+        Ok(events.into_iter().filter_map(to_event).take(limit).collect())
     }
 
     pub fn receive_message(&mut self, session: i64, message: &dyn Message) -> Result<RoutedMessage, Error> {
@@ -645,20 +674,8 @@ impl Broker {
                 .position(|rule| rule.match_policy.matches(&rule.uri, &publish.topic))
         {
             let disclosed = self.disclose || routing::flag(opts, "disclose_me");
-            // Kept at the precision it is reported in, so a reported timestamp selects its own event.
-            let now = OffsetDateTime::now_utc();
-            self.history.insert(
-                rule,
-                StoredEvent {
-                    publication,
-                    topic: publish.topic.as_str().into(),
-                    timestamp: now.replace_millisecond(now.millisecond()).unwrap_or(now),
-                    payload: publish.payload.clone(),
-                    publisher: disclosed.then(|| (session, sender.authid.clone(), sender.auth_role.clone())),
-                    identities: identities
-                        .map(|(excluded, eligible)| (excluded.map(<[_]>::to_vec), eligible.map(<[_]>::to_vec))),
-                },
-            );
+            self.history
+                .insert(rule, publication, &publish, disclosed.then_some(sender), identities);
         }
 
         let ack = routing::flag(opts, "acknowledge").then(|| {

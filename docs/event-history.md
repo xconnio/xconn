@@ -10,7 +10,7 @@ use xconn::router::{EventHistory, HistoryRule, RealmConfig};
 
 let config = RealmConfig {
     event_history: EventHistory::new()
-        // The last value of the topic, as a latched topic.
+        // The last value of the topic, available to history queries.
         .rule(HistoryRule::exact("device.temperature"))
         .rule(
             HistoryRule::prefix("device.telemetry.")
@@ -39,10 +39,12 @@ needs its room.
 A pattern rule keeps a separate history for every topic it matches, so even
 `max_samples(1)` can keep an event for each of many topics. `max_bytes` bounds
 the whole realm's history, 16 MiB by default. It counts each stored topic's
-name once, and for each event its payload as received, the disclosed publisher's
-authid and authrole, its `authid` and `authrole` lists, and the fixed size of
-the event record. The count approximates memory use and does not include
-allocator or map overhead.
+name once. Each event contributes its fixed record size, retained payload,
+disclosed publisher identity and identity filters. The budget counts encoded
+bytes for encoded payloads and the size of the values for decoded payloads.
+It excludes spare container capacity, allocator and index overhead.
+For encoded publications, history copies only the payload. The router can
+release the original frame and cached decoded values after live delivery.
 
 When an event pushes the realm over its budget, the oldest events of the realm
 are dropped, by publication, whatever their topic, until it fits again. A topic
@@ -54,8 +56,7 @@ returned.
 ## Reading the history
 
 `Session::history` reads the events kept for a topic in one call. It does not
-subscribe, so no live events arrive while it runs, and it works whether or not
-the topic has subscribers.
+create a subscription and works even if nobody has subscribed to the topic.
 
 ```rust
 let events = session
@@ -85,8 +86,12 @@ The builder sets the filters below. An event must match all of them:
 
 Timestamps are UTC with millisecond precision, so a returned timestamp can be
 passed back as a filter. Publication IDs grow within a realm, so they order its
-events. To follow a topic after reading its history, subscribe and drop live
-events whose publication ID is not greater than the last one read.
+events.
+
+History queries and live subscriptions are independent. A publication between
+a query and a later subscription can be missed. Subscribing first can deliver
+live events before the query returns, and the two sets of events can overlap.
+There is no atomic transition from history to live delivery.
 
 `Session::history` calls the router procedure `io.xconn.history` with the topic
 as its one argument and the filters as keyword arguments. Its result has one
@@ -97,8 +102,10 @@ are present.
 
 The WAMP procedure reads the history of an existing subscription. Call it with
 a subscription ID and the same filters, plus `topic` to return only the events
-of one topic. Its events also have `subscription`. A pattern subscription
-returns the events of every stored topic that it matches.
+of one topic. Each event includes `subscription`, `publication`, `timestamp`,
+and a `details` dictionary, plus `args` and `kwargs` when present. As with live
+events, `details` includes the concrete topic for a pattern subscription and
+publisher information when disclosed.
 
 ```rust
 let subscription = session.subscribe("device.temperature", handler).send().await?;

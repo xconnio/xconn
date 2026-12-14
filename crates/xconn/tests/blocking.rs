@@ -37,6 +37,46 @@ fn blocking_api_uses_shared_runtime() {
 }
 
 #[test]
+fn blocking_history_reads_compact_payloads_across_codecs() {
+    use xconn::sync::router::{EventHistory, HistoryRule};
+
+    let router = Router::new();
+    let config = RealmConfig {
+        event_history: EventHistory::new().rule(HistoryRule::exact("device.status")),
+        ..Default::default()
+    };
+    router.add_realm("realm", config).unwrap();
+    let connect = |codec| {
+        router
+            .connect(
+                "realm",
+                Box::new(codec),
+                Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
+            )
+            .unwrap()
+    };
+    let reader = connect(Codec::Json);
+    for codec in [Codec::Json, Codec::Cbor, Codec::MsgPack] {
+        let publisher = connect(codec);
+        let text = format!("{codec:?} {}", "x".repeat(1024));
+        publisher
+            .publish("device.status")
+            .arg(text.clone())
+            .kwarg("unit", "test")
+            .option("acknowledge", true)
+            .send()
+            .unwrap();
+        publisher.leave().unwrap();
+        let events = reader.history("device.status").send().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].args, [Value::Str(text)]);
+        assert_eq!(events[0].kwargs["unit"], Value::Str("test".into()));
+    }
+    reader.leave().unwrap();
+    router.close();
+}
+
+#[test]
 fn blocking_progressive_results() {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
