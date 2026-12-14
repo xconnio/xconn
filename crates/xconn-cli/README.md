@@ -177,6 +177,22 @@ realms:
   An anonymous session that asks for the auth ID `anonymous`, or for the one
   set with `anonymous_authid`, gets it; any other gets a random auth ID.
 - A realm may set `meta_api: true` and `disclose_caller: true`.
+- A realm's `event_history.rules` lists topics whose recent events are kept
+  for `wamp.subscription.get_events`. Each rule has `uri`, `match` (`exact` by
+  default), `max_samples` kept for each matching topic (1 by default) and an
+  optional `max_age_secs`. `event_history.max_bytes` bounds all kept events
+  of the realm (16 MiB by default). See [event history](../../docs/event-history.md).
+
+  ```yaml
+  event_history:
+    max_bytes: 16777216
+    rules:
+      - uri: device.temperature
+      - uri: device.telemetry.
+        match: prefix
+        max_samples: 100
+        max_age_secs: 3600
+  ```
 
 `start` and `validate` look for `xconn/xconn.yaml` and `xconn.yaml` relative
 to the current directory, so they also work from inside `xconn/`. If both
