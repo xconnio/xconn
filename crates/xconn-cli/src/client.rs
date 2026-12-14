@@ -129,11 +129,13 @@ impl Arguments {
         self.options.iter().any(|(key, _)| key == name)
     }
 
-    fn payload(&self) -> Payload {
-        self.payload.clone().unwrap_or_else(|| Payload {
+    fn payloads(&self, repeat: u32) -> impl Iterator<Item = (Payload, HashMap<String, Value>)> {
+        let payload = self.payload.clone().unwrap_or_else(|| Payload {
             args: self.args.iter().map(|arg| parse_value(arg)).collect(),
             kwargs: self.kwargs.iter().cloned().collect(),
-        })
+        });
+        let options = self.options.iter().cloned().collect();
+        std::iter::repeat_n((payload, options), repeat as usize)
     }
 }
 
@@ -234,15 +236,13 @@ async fn run_session(connection: &Connection, operation: &Operation, mut stop: w
 async fn execute(session: &Session, operation: &Operation, output_error: &mpsc::Sender<io::Error>) -> Result<()> {
     match *operation {
         Operation::Call(ref procedure, ref args, repeat, in_flight, quiet) => {
-            let payload = args.payload();
-            let options: HashMap<String, Value> = args.options.iter().cloned().collect();
-            let mut calls = stream::iter(0..repeat)
-                .map(|_| {
+            let mut calls = stream::iter(args.payloads(repeat))
+                .map(|(payload, options)| {
                     session
                         .call(procedure)
-                        .args(payload.args.clone())
-                        .kwargs(payload.kwargs.clone())
-                        .options(options.clone())
+                        .args(payload.args)
+                        .kwargs(payload.kwargs)
+                        .options(options)
                         .send()
                 })
                 .buffer_unordered(in_flight as usize);
@@ -257,13 +257,12 @@ async fn execute(session: &Session, operation: &Operation, output_error: &mpsc::
             }
         }
         Operation::Publish(ref topic, ref args, repeat, no_ack) => {
-            for _ in 0..repeat {
-                let payload = args.payload();
+            for (payload, options) in args.payloads(repeat) {
                 let request = session
                     .publish(topic)
                     .args(payload.args)
                     .kwargs(payload.kwargs)
-                    .options(args.options.iter().cloned().collect())
+                    .options(options)
                     .option("acknowledge", !no_ack);
                 if let Some(response) = request.send().await?
                     && let Some(error) = response.error
