@@ -178,7 +178,7 @@ realms:
   set with `anonymous_authid`, gets it; any other gets a random auth ID.
 - A realm may set `meta_api: true` and `disclose_caller: true`.
 - A realm's `event_history.rules` lists topics whose recent events are kept
-  for `wamp.subscription.get_events`. Each rule has `uri`, `match` (`exact` by
+  for `io.xconn.history` and `wamp.subscription.get_events`. Each rule has `uri`, `match` (`exact` by
   default), `max_samples` kept for each matching topic (1 by default) and an
   optional `max_age_secs`. `event_history.max_bytes` bounds all kept events
   of the realm (16 MiB by default). See [event history](../../docs/event-history.md).

@@ -353,11 +353,40 @@ impl Broker {
         subscription: i64,
         filters: &HashMap<String, Value>,
     ) -> Result<Vec<Value>, &'static str> {
-        let caller = self.sessions.get(&session).ok_or("wamp.error.not_authorized")?;
+        self.sessions.get(&session).ok_or("wamp.error.not_authorized")?;
         let sub = self
             .subscriptions
             .get(&subscription)
             .ok_or("wamp.error.no_such_subscription")?;
+        self.read_history(
+            session,
+            |topic| sub.match_policy.matches(&sub.topic, topic),
+            Some(subscription),
+            filters,
+        )
+    }
+
+    /// The stored events of `topic` that `session` may read, whether or not it has subscribers.
+    /// Like [`Broker::events`], without a subscription in the events.
+    pub fn topic_events(
+        &self,
+        session: i64,
+        topic: &str,
+        filters: &HashMap<String, Value>,
+    ) -> Result<Vec<Value>, &'static str> {
+        self.read_history(session, |stored| stored == topic, None, filters)
+    }
+
+    /// The stored events whose topic `matches` and that pass `filters` and the identity lists of
+    /// `session`.
+    fn read_history(
+        &self,
+        session: i64,
+        matches: impl Fn(&str) -> bool,
+        subscription: Option<i64>,
+        filters: &HashMap<String, Value>,
+    ) -> Result<Vec<Value>, &'static str> {
+        let caller = self.sessions.get(&session).ok_or("wamp.error.not_authorized")?;
         let time = |key: &str| match filters.get(key) {
             None => Ok(None),
             Some(Value::Str(value)) => OffsetDateTime::parse(value, &Rfc3339)
@@ -411,7 +440,7 @@ impl Broker {
                     .filter(move |e| cutoff.is_none_or(|t| e.timestamp >= t))
             })
             .filter(|e| {
-                sub.match_policy.matches(&sub.topic, &e.topic)
+                matches(&e.topic)
                     && topic.is_none_or(|topic| **topic == *e.topic)
                     && from_time.is_none_or(|t| e.timestamp >= t)
                     && after_time.is_none_or(|t| e.timestamp > t)
@@ -444,10 +473,13 @@ impl Broker {
                 let (args, kwargs) = e.payload.to_parts().ok()?;
                 let mut event = HashMap::from([
                     ("timestamp".into(), Value::Str(e.timestamp.format(format).ok()?)),
-                    ("subscription".into(), Value::Int(subscription)),
                     ("publication".into(), Value::Int(e.publication)),
                     ("topic".into(), Value::Str(e.topic.to_string())),
                 ]);
+
+                if let Some(subscription) = subscription {
+                    event.insert("subscription".into(), Value::Int(subscription));
+                }
 
                 if let Some(args) = args {
                     event.insert("args".into(), Value::List(args));

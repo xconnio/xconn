@@ -177,7 +177,8 @@ pub struct RealmConfig {
     pub meta_api: bool,
     pub disclose_caller: bool,
     pub disclose_publisher: bool,
-    /// Topics whose events are kept for `wamp.subscription.get_events`. Disabled by default.
+    /// Topics whose events are kept for `io.xconn.history` and `wamp.subscription.get_events`.
+    /// Disabled by default.
     pub event_history: EventHistory,
 }
 
@@ -217,6 +218,8 @@ enum Outgoing {
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
 const GET_EVENTS: &str = "wamp.subscription.get_events";
+/// Reads the event history of a topic, as `wamp.subscription.get_events` does for a subscription.
+const HISTORY: &str = "io.xconn.history";
 /// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
@@ -781,8 +784,8 @@ fn dispatch_message(
     dynamic_authorized: bool,
 ) -> Result<bool, Error> {
     let call = msg.as_any().downcast_ref::<Call>();
-    if let Some(call) = call.filter(|c| c.procedure == GET_EVENTS)
-        && get_events(realm, id, attachment, call, dynamic_authorized)?
+    if let Some(call) = call.filter(|c| c.procedure == GET_EVENTS || c.procedure == HISTORY)
+        && read_history(realm, id, attachment, call, dynamic_authorized)?
     {
         return Ok(true);
     }
@@ -813,10 +816,11 @@ fn dispatch_message(
     Ok(true)
 }
 
-/// Answer `wamp.subscription.get_events` when the realm keeps event history; otherwise return
-/// false so the call is routed as usual. The caller must be allowed to subscribe to the
-/// subscription, by its roles or else the realm authorizer, which runs outside the realm lock.
-fn get_events(
+/// Answer `wamp.subscription.get_events` with a subscription ID, or `io.xconn.history` with a
+/// topic, when the realm keeps event history; otherwise return false so the call is routed as
+/// usual. The caller must be allowed to subscribe to the subscription or the topic, by its roles
+/// or else the realm authorizer, which runs outside the realm lock.
+fn read_history(
     realm: &RwLock<Realm>,
     id: i64,
     attachment: &Arc<()>,
@@ -847,12 +851,14 @@ fn get_events(
         .payload
         .args()
         .and_then(|args| Ok((args.unwrap_or_default(), call.payload.kwargs()?)));
-    let (subscription, filters) = match arguments {
-        Ok(([Value::Int(id)], kwargs)) => (*id, kwargs.cloned().unwrap_or_default()),
-        Ok(([Value::UInt(id)], kwargs)) if i64::try_from(*id).is_ok() => {
-            (*id as i64, kwargs.cloned().unwrap_or_default())
+    let by_topic = call.procedure == HISTORY;
+    let (subscription, topic, filters) = match arguments {
+        Ok(([Value::Int(id)], kwargs)) if !by_topic => (*id, None, kwargs.cloned().unwrap_or_default()),
+        Ok(([Value::UInt(id)], kwargs)) if !by_topic && i64::try_from(*id).is_ok() => {
+            (*id as i64, None, kwargs.cloned().unwrap_or_default())
         }
-        _ => (0, HashMap::new()),
+        Ok(([Value::Str(topic)], kwargs)) if by_topic => (0, Some(topic.clone()), kwargs.cloned().unwrap_or_default()),
+        _ => (0, None, HashMap::new()),
     };
     let check = {
         let guard = realm.read().unwrap();
@@ -866,26 +872,31 @@ fn get_events(
             return Ok(true);
         }
 
-        if subscription == 0 {
-            reply(&guard, Err("wamp.error.invalid_argument"))?;
-            return Ok(true);
-        }
-
-        let Some(sub) = guard.broker.subscriptions().find(|s| s.id == subscription) else {
-            reply(&guard, Err("wamp.error.no_such_subscription"))?;
-            return Ok(true);
+        let (uri, policy) = match &topic {
+            Some(topic) => (topic.clone(), MatchPolicy::Exact),
+            None if subscription == 0 => {
+                reply(&guard, Err("wamp.error.invalid_argument"))?;
+                return Ok(true);
+            }
+            None => match guard.broker.subscriptions().find(|s| s.id == subscription) {
+                Some(sub) => (sub.topic.clone(), sub.match_policy),
+                None => {
+                    reply(&guard, Err("wamp.error.no_such_subscription"))?;
+                    return Ok(true);
+                }
+            },
         };
         let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
         let allowed = guard
             .config
             .roles
             .get(&client.details.auth_role)
-            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Subscribe, &sub.topic)));
+            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Subscribe, &uri)));
 
         match (allowed, &guard.config.authorizer) {
             (true, _) => None,
             (false, Some(authorizer)) => {
-                let options = match sub.match_policy {
+                let options = match policy {
                     MatchPolicy::Exact => HashMap::new(),
                     MatchPolicy::Prefix => HashMap::from([("match".into(), Value::Str("prefix".into()))]),
                     MatchPolicy::Wildcard => HashMap::from([("match".into(), Value::Str("wildcard".into()))]),
@@ -893,7 +904,7 @@ fn get_events(
                 let subscribe = Subscribe {
                     request_id: call.request_id,
                     options,
-                    topic: sub.topic.clone(),
+                    topic: uri,
                 };
                 Some((authorizer.clone(), client.details.clone(), subscribe))
             }
@@ -908,10 +919,10 @@ fn get_events(
     });
     let guard = realm.read().unwrap();
     guard.check_attachment(id, attachment)?;
-    let result = if allowed {
-        guard.broker.events(id, subscription, &filters)
-    } else {
-        Err("wamp.error.not_authorized")
+    let result = match (allowed, &topic) {
+        (false, _) => Err("wamp.error.not_authorized"),
+        (true, Some(topic)) => guard.broker.topic_events(id, topic, &filters),
+        (true, None) => guard.broker.events(id, subscription, &filters),
     };
     reply(&guard, result)?;
     Ok(true)

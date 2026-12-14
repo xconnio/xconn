@@ -90,6 +90,74 @@ macro_rules! session_request_builders {
             }
         }
 
+        /// Prepare a read of a topic's event history. Call `send` to submit the request.
+        /// An event must match every filter set.
+        #[must_use = "Requests do nothing until sent"]
+        pub struct HistoryBuilder<'a> {
+            pub(super) session: &'a super::session::Session,
+            pub(super) request: crate::OutgoingRequest,
+        }
+
+        impl HistoryBuilder<'_> {
+            fn filter(mut self, key: &str, value: impl Into<crate::Value>) -> Self {
+                self.request
+                    .kwargs
+                    .get_or_insert_with(std::collections::HashMap::new)
+                    .insert(key.to_owned(), value.into());
+                self
+            }
+
+            /// Return at most `limit` events.
+            pub fn limit(self, limit: i64) -> Self {
+                self.filter("limit", limit)
+            }
+
+            /// Return the newest events first.
+            pub fn reverse(self, reverse: bool) -> Self {
+                self.filter("reverse", reverse)
+            }
+
+            /// Events published at or after an RFC 3339 time.
+            pub fn from_time(self, time: &str) -> Self {
+                self.filter("from_time", time)
+            }
+
+            /// Events published after an RFC 3339 time.
+            pub fn after_time(self, time: &str) -> Self {
+                self.filter("after_time", time)
+            }
+
+            /// Events published before an RFC 3339 time.
+            pub fn before_time(self, time: &str) -> Self {
+                self.filter("before_time", time)
+            }
+
+            /// Events published at or before an RFC 3339 time.
+            pub fn until_time(self, time: &str) -> Self {
+                self.filter("until_time", time)
+            }
+
+            pub fn from_publication(self, publication: i64) -> Self {
+                self.filter("from_publication", publication)
+            }
+
+            pub fn after_publication(self, publication: i64) -> Self {
+                self.filter("after_publication", publication)
+            }
+
+            pub fn before_publication(self, publication: i64) -> Self {
+                self.filter("before_publication", publication)
+            }
+
+            pub fn until_publication(self, publication: i64) -> Self {
+                self.filter("until_publication", publication)
+            }
+
+            pub $($asyncness)* fn send(self) -> Result<Vec<crate::HistoricalEvent>, crate::Error> {
+                crate::HistoricalEvent::from_result(self.session.execute_call(self.request)$($wait)*?)
+            }
+        }
+
         /// Prepare a subscription. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct SubscribeBuilder<'a> {
