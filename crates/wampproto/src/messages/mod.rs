@@ -24,6 +24,6 @@ pub mod unregister;
 pub mod unregistered;
 pub mod unsubscribe;
 pub mod unsubscribed;
-pub mod validator;
+mod validator;
 pub mod welcome;
 pub mod yield_;

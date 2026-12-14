@@ -1,19 +1,13 @@
 use crate::messages;
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 pub const MESSAGE_TYPE_HELLO: Value = Value::Int(1);
 pub const MESSAGE_NAME_HELLO: &str = "HELLO";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_HELLO,
-};
 
 #[derive(Debug)]
 pub struct Hello {
@@ -57,7 +51,7 @@ impl Message for Hello {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_HELLO, data)?;
         let realm = fields.str()?;
         let mut details = fields.dict()?;
 

@@ -3,16 +3,10 @@ use std::any::Any;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_PUBLISHED: Value = Value::Int(17);
 pub const MESSAGE_NAME_PUBLISHED: &str = "PUBLISHED";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_PUBLISHED,
-};
 
 #[derive(Debug)]
 pub struct Published {
@@ -42,7 +36,7 @@ impl Message for Published {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_PUBLISHED, data)?;
         Ok(Box::new(Published {
             request_id: fields.int()?,
             publication_id: fields.int()?,

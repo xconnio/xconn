@@ -1,4 +1,4 @@
-use crate::common::types::{Error, TRANSPORT_WEB_SOCKET, TransportType};
+use crate::common::types::Error;
 use crate::sync::peer::Peer;
 use mio::net::TcpStream as MioTcpStream;
 use mio::{Events, Interest, Poll, Token};
@@ -15,7 +15,6 @@ const CLIENT: Token = Token(0);
 
 #[derive(Debug, Clone)]
 pub struct WebSocketPeer {
-    kind: TransportType,
     reader: Arc<Mutex<mpsc::Receiver<Message>>>,
     writer: Arc<mpsc::Sender<Message>>,
     binary: bool,
@@ -41,10 +40,6 @@ impl TransportControl {
 }
 
 impl Peer for WebSocketPeer {
-    fn kind(&self) -> TransportType {
-        self.kind
-    }
-
     fn read(&self) -> Result<Vec<u8>, Error> {
         let reader = self.reader.lock().unwrap();
         let msg = reader.recv().map_err(|e| Error::new(format!("read error: {e}")))?;
@@ -163,7 +158,6 @@ impl WebSocketPeer {
         });
 
         Ok(Box::new(Self {
-            kind: TRANSPORT_WEB_SOCKET,
             reader: Arc::new(Mutex::new(front_reader)),
             writer: Arc::new(front_writer),
             binary,

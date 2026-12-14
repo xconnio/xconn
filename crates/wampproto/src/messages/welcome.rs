@@ -4,16 +4,10 @@ use std::collections::HashMap;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_WELCOME: Value = Value::Int(2);
 pub const MESSAGE_NAME_WELCOME: &str = "WELCOME";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_WELCOME,
-};
 
 #[derive(Debug)]
 pub struct Welcome {
@@ -42,7 +36,7 @@ impl Message for Welcome {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_WELCOME, data)?;
         let session_id = fields.int()?;
         let details = fields.dict()?;
 

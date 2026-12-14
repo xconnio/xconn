@@ -1,6 +1,6 @@
 use super::ping::PingState;
 use crate::peer::Peer;
-use crate::{Error, Serializer, TRANSPORT_RAW_SOCKET, TransportType};
+use crate::{Error, Serializer};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,10 +65,6 @@ impl RawSocketPeer {
 impl Peer for RawSocketPeer {
     fn send_limit(&self) -> usize {
         self.send_limit.min(rs::MAX_MESSAGE_LENGTH)
-    }
-
-    fn kind(&self) -> TransportType {
-        TRANSPORT_RAW_SOCKET
     }
 
     fn can_ping(&self) -> bool {

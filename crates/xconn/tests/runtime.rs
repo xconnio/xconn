@@ -1524,10 +1524,6 @@ async fn join_preserves_peer_error_details() {
 
     #[async_trait::async_trait]
     impl peer::Peer for ClosedPeer {
-        fn kind(&self) -> TransportType {
-            TRANSPORT_WEB_SOCKET
-        }
-
         async fn write(&self, _: Vec<u8>) -> std::result::Result<(), Error> {
             Ok(())
         }

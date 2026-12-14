@@ -1,6 +1,6 @@
 use super::ping::PingState;
+use crate::Error;
 use crate::peer::Peer;
-use crate::{Error, TRANSPORT_WEB_SOCKET, TransportType};
 use async_trait::async_trait;
 use futures_util::{
     SinkExt, StreamExt,
@@ -53,10 +53,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WebSocketPeer<S> {
 
 #[async_trait]
 impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<S> {
-    fn kind(&self) -> TransportType {
-        TRANSPORT_WEB_SOCKET
-    }
-
     fn can_ping(&self) -> bool {
         true
     }

@@ -384,10 +384,6 @@ async fn concurrent_call_ids_follow_wire_order() {
     }
     #[async_trait::async_trait]
     impl Peer for DelayedPeer {
-        fn kind(&self) -> usize {
-            xconn::TRANSPORT_WEB_SOCKET
-        }
-
         async fn read(&self) -> Result<Vec<u8>, Error> {
             std::future::pending().await
         }

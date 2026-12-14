@@ -207,6 +207,7 @@ pub struct HistoricalEvent {
     pub publisher_authrole: Option<String>,
 }
 
+#[cfg(feature = "async")]
 impl HistoricalEvent {
     /// Read the events of an event history result.
     pub(crate) fn from_result(result: Result) -> std::result::Result<Vec<Self>, Error> {
@@ -277,10 +278,6 @@ pub struct RegisterResponse {
     pub registration_id: i64,
     pub error: Option<WampError>,
 }
-
-pub type TransportType = usize;
-pub const TRANSPORT_WEB_SOCKET: TransportType = 1;
-pub const TRANSPORT_RAW_SOCKET: TransportType = 2;
 
 impl From<wampproto::messages::types::Error> for Error {
     fn from(value: wampproto::messages::types::Error) -> Self {

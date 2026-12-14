@@ -2,18 +2,12 @@ use crate::messages;
 use messages::message::{Field, Message};
 use messages::payload::Payload;
 use messages::types::{Error as XError, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 use std::any::Any;
 use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_ERROR: Value = Value::Int(8);
 pub const MESSAGE_NAME_ERROR: &str = "ERROR";
-
-const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 5,
-    max_length: 7,
-    name: MESSAGE_NAME_ERROR,
-};
 
 #[derive(Debug)]
 pub struct Error {
@@ -58,7 +52,7 @@ impl Message for Error {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, XError> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_ERROR, data)?;
         Ok(Box::new(Error {
             message_type: Value::Int(fields.int()?),
             request_id: fields.int()?,

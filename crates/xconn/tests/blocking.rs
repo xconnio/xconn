@@ -304,7 +304,7 @@ fn legacy_websocket_workers_exchange_frames_and_observe_remote_close() {
 #[test]
 fn blocking_join_returns_the_first_read_error() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use xconn::sync::{TRANSPORT_WEB_SOCKET, TransportType, joiner, peer::Peer};
+    use xconn::sync::{joiner, peer::Peer};
 
     #[derive(Debug, Default)]
     struct DisconnectedPeer {
@@ -312,10 +312,6 @@ fn blocking_join_returns_the_first_read_error() {
     }
 
     impl Peer for DisconnectedPeer {
-        fn kind(&self) -> TransportType {
-            TRANSPORT_WEB_SOCKET
-        }
-
         fn write(&self, _: Vec<u8>) -> std::result::Result<(), Error> {
             Ok(())
         }

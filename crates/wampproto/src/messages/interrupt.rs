@@ -1,18 +1,12 @@
 use crate::messages;
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 use std::any::Any;
 use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_INTERRUPT: Value = Value::Int(69);
 pub const MESSAGE_NAME_INTERRUPT: &str = "INTERRUPT";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_INTERRUPT,
-};
 
 #[derive(Debug)]
 pub struct Interrupt {
@@ -38,7 +32,7 @@ impl Message for Interrupt {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_INTERRUPT, data)?;
         Ok(Box::new(Interrupt {
             request_id: fields.int()?,
             options: fields.dict()?,

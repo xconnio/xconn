@@ -96,10 +96,6 @@ impl Session {
 
         #[async_trait::async_trait]
         impl crate::peer::Peer for Adapter {
-            fn kind(&self) -> usize {
-                self.0.kind()
-            }
-
             async fn read(&self) -> Result<Vec<u8>, Error> {
                 let peer = self.0.clone();
                 tokio::task::spawn_blocking(move || peer.read())

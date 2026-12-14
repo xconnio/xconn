@@ -8,7 +8,7 @@ use super::{
     router::Router,
     session::Session,
 };
-use crate::{Error, Serializer, TransportType};
+use crate::{Error, Serializer};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "rpc-streams")]
@@ -126,10 +126,6 @@ impl std::fmt::Debug for SessionPeer {
 impl Peer for SessionPeer {
     fn send_limit(&self) -> usize {
         self.peer.send_limit()
-    }
-
-    fn kind(&self) -> TransportType {
-        self.peer.kind()
     }
 
     async fn read(&self) -> Result<Vec<u8>, Error> {

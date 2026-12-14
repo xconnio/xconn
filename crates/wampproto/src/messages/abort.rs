@@ -1,19 +1,13 @@
 use crate::messages;
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 use std::any::Any;
 use std::collections::HashMap;
 use std::option::Option;
 
 pub const MESSAGE_TYPE_ABORT: Value = Value::Int(3);
 pub const MESSAGE_NAME_ABORT: &str = "ABORT";
-
-const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 5,
-    name: MESSAGE_NAME_ABORT,
-};
 
 #[derive(Debug)]
 pub struct Abort {
@@ -43,7 +37,7 @@ impl Message for Abort {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_ABORT, data)?;
         Ok(Box::new(Abort {
             details: fields.dict()?,
             reason: fields.str()?,

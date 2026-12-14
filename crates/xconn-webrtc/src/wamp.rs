@@ -98,10 +98,6 @@ struct WampPeer {
 
 #[async_trait]
 impl Peer for WampPeer {
-    fn kind(&self) -> usize {
-        0
-    }
-
     async fn read(&self) -> std::result::Result<Vec<u8>, Error> {
         self.channel.read_message().await.map_err(|e| Error::new(e.to_string()))
     }
