@@ -3,16 +3,10 @@ use std::any::Any;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_REGISTERED: Value = Value::Int(65);
 pub const MESSAGE_NAME_REGISTERED: &str = "REGISTERED";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_REGISTERED,
-};
 
 #[derive(Debug)]
 pub struct Registered {
@@ -42,7 +36,7 @@ impl Message for Registered {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_REGISTERED, data)?;
         Ok(Box::new(Registered {
             request_id: fields.int()?,
             registration_id: fields.int()?,

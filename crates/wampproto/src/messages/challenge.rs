@@ -4,16 +4,10 @@ use std::collections::HashMap;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_CHALLENGE: Value = Value::Int(4);
 pub const MESSAGE_NAME_CHALLENGE: &str = "CHALLENGE";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_CHALLENGE,
-};
 
 #[derive(Debug)]
 pub struct Challenge {
@@ -39,7 +33,7 @@ impl Message for Challenge {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_CHALLENGE, data)?;
         Ok(Box::new(Challenge {
             auth_method: fields.str()?,
             extra: fields.dict()?,

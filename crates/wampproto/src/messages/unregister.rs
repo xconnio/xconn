@@ -3,16 +3,10 @@ use std::any::Any;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_UNREGISTER: Value = Value::Int(66);
 pub const MESSAGE_NAME_UNREGISTER: &str = "UNREGISTER";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_UNREGISTER,
-};
 
 #[derive(Debug)]
 pub struct Unregister {
@@ -42,7 +36,7 @@ impl Message for Unregister {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_UNREGISTER, data)?;
         Ok(Box::new(Unregister {
             request_id: fields.int()?,
             registration_id: fields.int()?,

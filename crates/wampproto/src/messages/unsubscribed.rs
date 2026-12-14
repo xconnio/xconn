@@ -3,16 +3,10 @@ use std::any::Any;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_UNSUBSCRIBED: Value = Value::Int(35);
 pub const MESSAGE_NAME_UNSUBSCRIBED: &str = "UNSUBSCRIBED";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 2,
-    max_length: 2,
-    name: MESSAGE_NAME_UNSUBSCRIBED,
-};
 
 #[derive(Debug)]
 pub struct Unsubscribed {
@@ -37,7 +31,7 @@ impl Message for Unsubscribed {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_UNSUBSCRIBED, data)?;
         Ok(Box::new(Unsubscribed {
             request_id: fields.int()?,
         }))

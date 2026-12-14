@@ -4,16 +4,10 @@ use std::collections::HashMap;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_GOODBYE: Value = Value::Int(6);
 pub const MESSAGE_NAME_GOODBYE: &str = "GOODBYE";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_GOODBYE,
-};
 
 #[derive(Debug)]
 pub struct Goodbye {
@@ -39,7 +33,7 @@ impl Message for Goodbye {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_GOODBYE, data)?;
         Ok(Box::new(Goodbye {
             details: fields.dict()?,
             reason: fields.str()?,

@@ -4,16 +4,10 @@ use std::collections::HashMap;
 
 use messages::message::{Field, Message};
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 
 pub const MESSAGE_TYPE_CANCEL: Value = Value::Int(49);
 pub const MESSAGE_NAME_CANCEL: &str = "CANCEL";
-
-pub const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 3,
-    max_length: 3,
-    name: MESSAGE_NAME_CANCEL,
-};
 
 #[derive(Debug)]
 pub struct Cancel {
@@ -39,7 +33,7 @@ impl Message for Cancel {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_CANCEL, data)?;
         Ok(Box::new(Cancel {
             request_id: fields.int()?,
             options: fields.dict()?,

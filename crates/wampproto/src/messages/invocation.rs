@@ -2,18 +2,12 @@ use crate::messages;
 use messages::message::{Field, Message};
 use messages::payload::Payload;
 use messages::types::{Error, Value};
-use messages::validator::ValidationSpec;
+use messages::validator::Fields;
 use std::any::Any;
 use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_INVOCATION: Value = Value::Int(68);
 pub const MESSAGE_NAME_INVOCATION: &str = "INVOCATION";
-
-const VALIDATION_SPEC: ValidationSpec = ValidationSpec {
-    min_length: 4,
-    max_length: 6,
-    name: MESSAGE_NAME_INVOCATION,
-};
 
 #[derive(Debug)]
 pub struct Invocation {
@@ -56,7 +50,7 @@ impl Message for Invocation {
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {
-        let mut fields = VALIDATION_SPEC.fields(data)?;
+        let mut fields = Fields::parse(MESSAGE_NAME_INVOCATION, data)?;
         Ok(Box::new(Invocation {
             request_id: fields.int()?,
             registration_id: fields.int()?,

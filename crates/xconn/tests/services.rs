@@ -338,7 +338,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
     use xconn::{
-        Error, StreamOptions, TransportType,
+        Error, StreamOptions,
         {peer::Peer, session::Session},
     };
 
@@ -350,10 +350,6 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     }
     #[async_trait::async_trait]
     impl Peer for FinalReplyGate {
-        fn kind(&self) -> TransportType {
-            self.peer.kind()
-        }
-
         async fn read(&self) -> Result<Vec<u8>, Error> {
             self.peer.read().await
         }

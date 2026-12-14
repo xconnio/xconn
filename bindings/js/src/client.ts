@@ -1,4 +1,4 @@
-import { AnonymousAuthenticator, TicketAuthenticator, WAMPCRAAuthenticator, CryptoSignAuthenticator } from "./auth.js";
+import { TicketAuthenticator, WAMPCRAAuthenticator, CryptoSignAuthenticator } from "./auth.js";
 import type { ClientAuthenticator } from "./auth.js";
 import { getSubProtocol } from "./serializers.js";
 import type { Serializer } from "./serializers.js";

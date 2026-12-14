@@ -3,7 +3,7 @@ import { Discovery } from "./discovery.js";
 import { Call } from "./call.js";
 import type { StreamOptions } from "./call.js";
 import { CallRequest, PublishRequest, RegisterRequest, SubscribeRequest, type RequestOperations } from "./requests.js";
-import { getNative, rustCall } from "./native.js";
+import { getNative } from "./native.js";
 import { Code, URI } from "./constants.js";
 import { makeMessage, inspectMessage } from "./message.js";
 import type { Dictionary, WireMessage } from "./message.js";

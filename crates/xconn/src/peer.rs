@@ -1,4 +1,4 @@
-use crate::{Error, TransportType};
+use crate::Error;
 use async_trait::async_trait;
 use std::fmt::Debug;
 #[cfg(feature = "rpc-streams")]
@@ -12,8 +12,6 @@ pub type StreamOpener =
 
 #[async_trait]
 pub trait Peer: Debug + Send + Sync {
-    fn kind(&self) -> TransportType;
-
     /// Maximum encoded message size the remote peer accepts, if known.
     fn send_limit(&self) -> usize {
         usize::MAX
@@ -120,10 +118,6 @@ impl MemoryPeer {
 
 #[async_trait]
 impl Peer for MemoryPeer {
-    fn kind(&self) -> TransportType {
-        0
-    }
-
     fn in_process(&self) -> bool {
         true
     }
@@ -191,10 +185,6 @@ impl std::fmt::Debug for StreamPeer {
 impl Peer for StreamPeer {
     fn send_limit(&self) -> usize {
         self.peer.send_limit()
-    }
-
-    fn kind(&self) -> TransportType {
-        self.peer.kind()
     }
 
     fn stream_opener(&self) -> Option<StreamOpener> {
