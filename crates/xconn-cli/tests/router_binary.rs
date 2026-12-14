@@ -1496,7 +1496,7 @@ iam:
         let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         let registration = mailer
             .register("test.email.send", move |invocation| {
-                let _ = codes.send(invocation.args.clone());
+                let _ = codes.send(invocation.args);
                 async { RpcResult::default() }
             })
             .send()
@@ -1664,7 +1664,7 @@ iam:
         let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         mailer
             .register("test.email.send", move |invocation| {
-                let _ = codes.send(invocation.args.clone());
+                let _ = codes.send(invocation.args);
                 async { RpcResult::default() }
             })
             .send()
@@ -1935,7 +1935,7 @@ iam:
         let (codes, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         mailer
             .register("test.email.send", move |invocation| {
-                let _ = codes.send(invocation.args.clone());
+                let _ = codes.send(invocation.args);
                 async { RpcResult::default() }
             })
             .send()
@@ -2022,7 +2022,7 @@ iam:
         let (left, mut leaves) = tokio::sync::mpsc::unbounded_channel();
         machine
             .subscribe("wamp.session.on_leave", move |event| {
-                let _ = left.send(event.args.clone());
+                let _ = left.send(event.args);
                 async {}
             })
             .send()

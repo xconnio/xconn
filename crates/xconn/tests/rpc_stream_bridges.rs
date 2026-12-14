@@ -61,12 +61,11 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
             .await
             .unwrap();
         let payload = vec![42; 512 * 1024];
-        let expected = payload.clone();
         let (reference, mut input) = caller.offer_stream().await.unwrap();
         let writer = tokio::spawn(async move {
             input.write_all(&payload).await.unwrap();
             input.shutdown().await.unwrap();
-            input
+            payload
         });
         let result = caller
             .call("app.transfer")
@@ -76,7 +75,7 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
             .await
             .unwrap();
         assert!(result.error.is_none());
-        drop(writer.await.unwrap());
+        let expected = writer.await.unwrap();
         let args = result.args.unwrap();
         assert_eq!(args[0], "name".into());
         let mut output = caller.open_stream_argument(&args[1]).await.unwrap();
