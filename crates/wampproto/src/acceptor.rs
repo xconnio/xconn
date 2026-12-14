@@ -28,7 +28,7 @@ pub enum AcceptorState {
 }
 
 pub fn router_roles() -> HashMap<String, Value> {
-    crate::roles::router_roles(false)
+    crate::roles::router_roles(false, false)
 }
 
 /// The host can resolve application policy outside the protocol engine's lock.
@@ -47,6 +47,7 @@ pub struct Acceptor {
     details: Option<SessionDetails>,
     pending_extra: HashMap<String, Value>,
     session_meta_api: bool,
+    event_history: bool,
     clock: Box<dyn Fn() -> String + Send>,
 }
 
@@ -77,6 +78,7 @@ impl Acceptor {
             details: None,
             pending_extra: HashMap::new(),
             session_meta_api: false,
+            event_history: false,
             clock,
         }
     }
@@ -84,6 +86,12 @@ impl Acceptor {
     /// Announce the host's realm-provided Session Meta API on both router roles.
     pub fn with_session_meta_api(mut self, enabled: bool) -> Self {
         self.session_meta_api = enabled;
+        self
+    }
+
+    /// Announce the host's Event History and its `wamp.subscription.get_events` procedure.
+    pub fn with_event_history(mut self, enabled: bool) -> Self {
+        self.event_history = enabled;
         self
     }
 
@@ -124,7 +132,7 @@ impl Acceptor {
     ) -> Result<Box<dyn Message>, Error> {
         let request = self.request.as_ref().unwrap();
         let id = generate_session_id()?;
-        let roles = crate::roles::router_roles(self.session_meta_api);
+        let roles = crate::roles::router_roles(self.session_meta_api, self.event_history);
         let mut extra = response.extra.clone();
         extra.extend(peer_extra);
         // Inserted last, so a client's own authextra cannot stand in for the key it proved.

@@ -51,7 +51,7 @@ pub(crate) fn client_roles() -> HashMap<String, Value> {
     ])
 }
 
-pub(crate) fn router_roles(session_meta_api: bool) -> HashMap<String, Value> {
+pub(crate) fn router_roles(session_meta_api: bool, event_history: bool) -> HashMap<String, Value> {
     let mut dealer = vec![
         "progressive_call_invocations",
         "progressive_call_results",
@@ -72,5 +72,16 @@ pub(crate) fn router_roles(session_meta_api: bool) -> HashMap<String, Value> {
         broker.push("session_meta_api");
     }
 
-    HashMap::from([("dealer".into(), role(&dealer)), ("broker".into(), role(&broker))])
+    if event_history {
+        broker.push("event_history");
+    }
+
+    let mut roles = HashMap::from([("dealer".into(), role(&dealer)), ("broker".into(), role(&broker))]);
+
+    // The spec asks a broker with event history to announce the callee role as well.
+    if event_history {
+        roles.insert("callee".into(), role(&[]));
+    }
+
+    roles
 }
