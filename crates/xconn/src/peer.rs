@@ -14,6 +14,11 @@ pub type StreamOpener =
 pub trait Peer: Debug + Send + Sync {
     fn kind(&self) -> TransportType;
 
+    /// Maximum encoded message size the remote peer accepts, if known.
+    fn send_limit(&self) -> usize {
+        usize::MAX
+    }
+
     /// Optional RPC stream carrier bound to this peer's authenticated session.
     #[cfg(feature = "rpc-streams")]
     fn stream_opener(&self) -> Option<StreamOpener> {
@@ -184,6 +189,10 @@ impl std::fmt::Debug for StreamPeer {
 #[cfg(feature = "rpc-streams")]
 #[async_trait]
 impl Peer for StreamPeer {
+    fn send_limit(&self) -> usize {
+        self.peer.send_limit()
+    }
+
     fn kind(&self) -> TransportType {
         self.peer.kind()
     }

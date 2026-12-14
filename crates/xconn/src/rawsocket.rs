@@ -63,6 +63,10 @@ impl RawSocketPeer {
 
 #[async_trait]
 impl Peer for RawSocketPeer {
+    fn send_limit(&self) -> usize {
+        self.send_limit.min(rs::MAX_MESSAGE_LENGTH)
+    }
+
     fn kind(&self) -> TransportType {
         TRANSPORT_RAW_SOCKET
     }
@@ -141,7 +145,7 @@ impl Peer for RawSocketPeer {
 
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
         if let Some(held) = self.held.lock().unwrap().as_mut() {
-            if data.len() > self.send_limit.min(rs::MAX_MESSAGE_LENGTH) {
+            if data.len() > self.send_limit() {
                 return Err(Error::new("rawsocket send limit exceeded"));
             }
             held.extend_from_slice(&rs::send_message_header(&rs::MessageHeader::new(
@@ -189,7 +193,7 @@ impl Peer for RawSocketPeer {
             return Err(Error::new("connection closed"));
         }
 
-        let limit = self.send_limit.min(rs::MAX_MESSAGE_LENGTH);
+        let limit = self.send_limit();
         let error = |e: std::io::Error| Error::new(e.to_string());
         let mut writer = self.writer.lock().await;
         let mut buffer = Vec::new();

@@ -224,6 +224,7 @@ const WRITE_BATCH_BYTES: usize = 64 * 1024;
 /// The writer sends queued items in order and encodes messages outside the realm lock.
 enum Outgoing {
     Frame(Vec<u8>),
+    History(Box<wampproto::messages::result::Result_>),
     Message(Arc<dyn Message>),
     /// Replaces everything still queued. The writer stops after sending it.
     Goodbye(Arc<dyn Message>),
@@ -242,7 +243,7 @@ impl Outgoing {
     fn is_reply(&self) -> bool {
         match self {
             Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
-            Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
+            Outgoing::History(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
         }
     }
 
@@ -250,6 +251,7 @@ impl Outgoing {
     fn size(&self) -> usize {
         match self {
             Outgoing::Frame(data) => data.len(),
+            Outgoing::History(result) => 64 + result.payload.size_hint(),
             Outgoing::Message(message) | Outgoing::Goodbye(message) => {
                 64 + message.payload().map_or(0, Payload::size_hint)
             }
@@ -463,18 +465,18 @@ impl Realm {
 
     /// Queue a message for encoding by the writer. Reject unsupported values here to keep the session open.
     fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, false)
+        self.queue(recipient, Outgoing::Message(message), false)
     }
 
     /// Queues a message the router sends on its own account, which is never refused.
     fn deliver_own(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, message, true)
+        self.queue(recipient, Outgoing::Message(message), true)
     }
 
     /// Queues `message` for `recipient`, as `Queue::push` does.
-    fn queue(&self, recipient: i64, message: Arc<dyn Message>, own: bool) -> Result<(), Error> {
+    fn queue(&self, recipient: i64, message: Outgoing, own: bool) -> Result<(), Error> {
         if let Some(client) = self.clients.get(&recipient) {
-            return client.outgoing.lock().unwrap().push(Outgoing::Message(message), own);
+            return client.outgoing.lock().unwrap().push(message, own);
         }
 
         Ok(())
@@ -830,6 +832,16 @@ fn dispatch_message(
     Ok(true)
 }
 
+fn history_error(request_id: i64, uri: &str) -> ProtocolError {
+    ProtocolError {
+        message_type: Value::Int(48),
+        request_id,
+        options: HashMap::new(),
+        uri: uri.into(),
+        payload: Payload::default(),
+    }
+}
+
 /// Both interfaces require topic history access. The WAMP procedure additionally
 /// requires permission to call the procedure and subscribe to the full pattern.
 fn read_history(
@@ -840,24 +852,16 @@ fn read_history(
     dynamic_authorized: bool,
 ) -> Result<bool, Error> {
     let reply = |guard: &Realm, result: Result<Vec<Value>, &str>| match result {
-        Ok(events) => guard.deliver(
+        Ok(events) => guard.queue(
             id,
-            wampproto::messages::result::Result_ {
+            Outgoing::History(Box::new(wampproto::messages::result::Result_ {
                 request_id: call.request_id,
                 details: HashMap::new(),
                 payload: Payload::new(Some(vec![Value::List(events)]), None),
-            },
+            })),
+            false,
         ),
-        Err(uri) => guard.deliver(
-            id,
-            ProtocolError {
-                message_type: Value::Int(48),
-                request_id: call.request_id,
-                options: HashMap::new(),
-                uri: uri.into(),
-                payload: Payload::default(),
-            },
-        ),
+        Err(uri) => guard.deliver(id, history_error(call.request_id, uri)),
     };
     let arguments = call
         .payload
@@ -1568,6 +1572,15 @@ impl Router {
                         }
                         _ if writer_state.closing.load(Ordering::Acquire) => continue,
                         Outgoing::Frame(data) => data,
+                        Outgoing::History(result) => {
+                            let data = output_serializer.serialize(result.as_ref())?;
+                            if data.len() > output_peer.send_limit() {
+                                output_serializer
+                                    .serialize(&history_error(result.request_id, "io.xconn.error.history_too_large"))?
+                            } else {
+                                data
+                            }
+                        }
                         Outgoing::Message(message) => match output_serializer.serialize(message.as_ref()) {
                             Ok(data) => data,
                             Err(e) => {

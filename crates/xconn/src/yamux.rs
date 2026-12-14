@@ -124,6 +124,10 @@ impl std::fmt::Debug for SessionPeer {
 
 #[async_trait::async_trait]
 impl Peer for SessionPeer {
+    fn send_limit(&self) -> usize {
+        self.peer.send_limit()
+    }
+
     fn kind(&self) -> TransportType {
         self.peer.kind()
     }
