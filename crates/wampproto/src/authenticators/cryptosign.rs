@@ -48,12 +48,12 @@ impl CryptoSignAuthenticator {
         match signing_key_from_hex(private_key) {
             Ok(key) => {
                 let pub_key: String = key.verifying_key().encode_hex();
-                let mut cloned = extra.clone();
-                cloned.insert("pubkey".to_string(), Value::Str(pub_key));
+                let mut extra = extra;
+                extra.insert("pubkey".to_string(), Value::Str(pub_key));
                 Ok(CryptoSignAuthenticator {
                     authid: authid.to_string(),
                     private_key: key,
-                    extra: cloned,
+                    extra,
                 })
             }
             Err(err) => Err(Error::new(format!("{err}"))),
