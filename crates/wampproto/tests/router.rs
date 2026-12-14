@@ -1,7 +1,7 @@
 use serde_json::{Value as Json, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use wampproto::{
-    broker::Broker,
+    broker::{Broker, EventHistory, HistoryRule},
     dealer::{ConcurrentDealer, Dealer},
     messages::{cancel::Cancel, message::Message, publish::Publish, types::Value},
     serializers::{codec::Codec, serializer::Serializer},
@@ -97,6 +97,193 @@ fn broker_distinguishes_policies_and_discloses_publisher() {
     b.remove_session(1).unwrap();
     assert_eq!(b.subscriptions().count(), 0);
     assert!(b.receive_publish(1, p()).is_err());
+}
+
+#[test]
+fn broker_keeps_bounded_event_history_per_topic() {
+    let mut b = Broker::new();
+    b.set_event_history(EventHistory::new().rule(HistoryRule::prefix("foo.").max_samples(2)));
+    assert!(b.has_event_history());
+    b.add_session(session(1)).unwrap();
+    b.add_session(SessionDetails::new(
+        2,
+        "realm".into(),
+        "alice".into(),
+        "guest".into(),
+        false,
+    ))
+    .unwrap();
+    let sub = |b: &mut Broker, session, options: Json, topic| {
+        let routed = b
+            .receive_message(session, msg(json!([32, 1, options, topic])).as_ref())
+            .unwrap();
+        wire(routed.message.as_ref())[2].as_i64().unwrap()
+    };
+    let exact = sub(&mut b, 1, json!({}), "foo.a");
+    let prefix = sub(&mut b, 2, json!({"match": "prefix"}), "foo.");
+    let bar = sub(&mut b, 1, json!({}), "bar");
+    let events = |b: &Broker, session, subscription, filters: Json| {
+        let Value::Dict(filters) = serde_json::from_value::<Value>(filters).unwrap() else {
+            unreachable!()
+        };
+        b.events(session, subscription, &filters)
+            .map(|events| serde_json::to_value(events).unwrap())
+    };
+
+    for (i, (options, topic)) in [
+        (json!({}), "foo.a"),
+        (json!({"disclose_me": true}), "foo.b"),
+        (json!({"exclude": [2]}), "foo.a"),
+        (json!({"eligible_authrole": ["user"]}), "foo.a"),
+        (json!({}), "foo.b"),
+        (json!({}), "bar"),
+        (json!({}), "foo.a"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        b.receive_publish(1, publish(json!([16, 10, options, topic, [i]])))
+            .unwrap();
+    }
+
+    // Each topic keeps its last two events, `exclude` was not stored and `bar` has no rule.
+    let all = events(&b, 1, prefix, json!({})).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    assert_eq!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["args"][0].clone())
+            .collect::<Vec<_>>(),
+        [json!(1), json!(3), json!(4), json!(6)]
+    );
+    assert_eq!(all[0]["topic"], "foo.b");
+    assert_eq!(all[0]["subscription"], prefix);
+    assert_eq!(all[0]["publisher_authid"], "user1");
+    assert!(all[1].get("publisher").is_none());
+    assert!(all[0]["timestamp"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(events(&b, 1, bar, json!({})).unwrap(), json!([]));
+    // An exact subscription sees only its topic, and authid and authrole lists apply to the reader.
+    assert_eq!(events(&b, 1, exact, json!({})).unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(events(&b, 2, prefix, json!({})).unwrap().as_array().unwrap().len(), 3);
+
+    let publication = |e: &Json| e["publication"].as_i64().unwrap();
+    let (first, last) = (publication(&all[0]), publication(&all[3]));
+    let newest = events(&b, 1, prefix, json!({"reverse": true, "limit": 1})).unwrap();
+    assert_eq!(publication(&newest[0]), last);
+    let after = events(&b, 1, prefix, json!({"after_publication": first, "topic": "foo.a"})).unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert_eq!(
+        events(
+            &b,
+            1,
+            prefix,
+            json!({"until_publication": first, "from_time": all[0]["timestamp"], "until_time": all[0]["timestamp"]})
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len(),
+        1
+    );
+    assert_eq!(
+        events(&b, 1, prefix, json!({"before_time": "2000-01-01T00:00:00Z"})).unwrap(),
+        json!([])
+    );
+
+    for filters in [
+        json!({"limit": 0}),
+        json!({"reverse": 1}),
+        json!({"after_time": "yesterday"}),
+        json!({"from_publication": "1"}),
+    ] {
+        assert_eq!(events(&b, 1, prefix, filters), Err("wamp.error.invalid_argument"));
+    }
+    assert_eq!(events(&b, 1, 999, json!({})), Err("wamp.error.no_such_subscription"));
+}
+
+#[test]
+fn broker_event_history_expires_after_max_age() {
+    let mut b = Broker::new();
+    b.set_event_history(
+        EventHistory::new()
+            .rule(HistoryRule::exact("short").max_age(Duration::from_millis(50)))
+            .rule(HistoryRule::exact("long").max_age(Duration::MAX)),
+    );
+    b.add_session(session(1)).unwrap();
+    let mut subscriptions = Vec::new();
+    for topic in ["short", "long"] {
+        let routed = b.receive_message(1, msg(json!([32, 1, {}, topic])).as_ref()).unwrap();
+        subscriptions.push(wire(routed.message.as_ref())[2].as_i64().unwrap());
+        b.receive_publish(1, publish(json!([16, 10, {}, topic]))).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let count = |subscription| b.events(1, subscription, &HashMap::new()).unwrap().len();
+    assert_eq!(count(subscriptions[0]), 0);
+    assert_eq!(count(subscriptions[1]), 1);
+}
+
+#[test]
+fn broker_event_history_drops_the_oldest_events_of_the_realm_past_max_bytes() {
+    let mut b = Broker::new();
+    b.set_event_history(EventHistory::new().rule(HistoryRule::prefix("t.")).max_bytes(4096));
+    b.add_session(session(1)).unwrap();
+    let routed = b
+        .receive_message(1, msg(json!([32, 1, {"match": "prefix"}, "t."])).as_ref())
+        .unwrap();
+    let subscription = wire(routed.message.as_ref())[2].as_i64().unwrap();
+    let stored = |b: &Broker| {
+        b.events(1, subscription, &HashMap::new())
+            .unwrap()
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap()["topic"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // One sample per topic is still unbounded across topics: the budget keeps the newest.
+    let filler = "x".repeat(100);
+    for i in 0..1000 {
+        b.receive_publish(1, publish(json!([16, 10, {}, format!("t.{i}"), [filler]])))
+            .unwrap();
+    }
+    let topics = stored(&b);
+    assert!(!topics.is_empty() && topics.len() < 1000);
+    assert_eq!(topics.last().unwrap(), "t.999");
+    let first = 1000 - topics.len();
+    assert_eq!(topics, (first..1000).map(|i| format!("t.{i}")).collect::<Vec<_>>());
+    let bytes = b.event_history_bytes();
+    assert!(bytes <= 4096);
+
+    // An event larger than the budget is not kept and drops nothing.
+    b.receive_publish(1, publish(json!([16, 10, {}, "t.big", ["x".repeat(8192)]])))
+        .unwrap();
+    assert_eq!(stored(&b), topics);
+    assert_eq!(b.event_history_bytes(), bytes);
+}
+
+#[test]
+fn event_history_rejects_rules_that_keep_nothing() {
+    assert!(!EventHistory::new().is_enabled());
+    assert!(EventHistory::new().rule(HistoryRule::exact("a")).validate().is_ok());
+    assert!(
+        EventHistory::new()
+            .rule(HistoryRule::exact("a").max_samples(0))
+            .validate()
+            .is_err()
+    );
+    assert!(
+        EventHistory::new()
+            .rule(HistoryRule::exact("a").max_age(Duration::ZERO))
+            .validate()
+            .is_err()
+    );
+    assert!(
+        EventHistory::new()
+            .rule(HistoryRule::exact("a"))
+            .max_bytes(0)
+            .validate()
+            .is_err()
+    );
 }
 
 #[test]
