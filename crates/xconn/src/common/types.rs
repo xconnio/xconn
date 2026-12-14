@@ -221,34 +221,35 @@ impl HistoricalEvent {
             Some(Value::UInt(n)) => i64::try_from(*n).ok(),
             _ => None,
         };
-        let text = |value: Option<&Value>| match value {
-            Some(Value::Str(text)) => Some(text.clone()),
+        let text = |value: Option<Value>| match value {
+            Some(Value::Str(text)) => Some(text),
             _ => None,
         };
-        let Some([Value::List(events)]) = result.args.as_deref() else {
+        let args = result.args.ok_or_else(invalid)?;
+        let Ok([Value::List(events)]) = <[Value; 1]>::try_from(args) else {
             return Err(invalid());
         };
         events
-            .iter()
+            .into_iter()
             .map(|event| {
-                let Value::Dict(event) = event else {
+                let Value::Dict(mut event) = event else {
                     return Err(invalid());
                 };
                 Ok(Self {
                     publication: integer(event.get("publication")).ok_or_else(invalid)?,
-                    topic: text(event.get("topic")).ok_or_else(invalid)?,
-                    timestamp: text(event.get("timestamp")).ok_or_else(invalid)?,
-                    args: match event.get("args") {
-                        Some(Value::List(args)) => args.clone(),
+                    topic: text(event.remove("topic")).ok_or_else(invalid)?,
+                    timestamp: text(event.remove("timestamp")).ok_or_else(invalid)?,
+                    args: match event.remove("args") {
+                        Some(Value::List(args)) => args,
                         _ => Vec::new(),
                     },
-                    kwargs: match event.get("kwargs") {
-                        Some(Value::Dict(kwargs)) => kwargs.clone(),
+                    kwargs: match event.remove("kwargs") {
+                        Some(Value::Dict(kwargs)) => kwargs,
                         _ => HashMap::new(),
                     },
                     publisher: integer(event.get("publisher")),
-                    publisher_authid: text(event.get("publisher_authid")),
-                    publisher_authrole: text(event.get("publisher_authrole")),
+                    publisher_authid: text(event.remove("publisher_authid")),
+                    publisher_authrole: text(event.remove("publisher_authrole")),
                 })
             })
             .collect()
