@@ -8,7 +8,7 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 use xconn::services::bridge::{Bridge, BridgeRoute, SessionFactory};
 
-pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Result<Output> {
+pub(super) async fn dispatch(method: &str, mut fields: HashMap<String, Value>) -> Result<Output> {
     match method {
         "service_discovery_start" => {
             use xconn::services::discovery::{DiscoveryAction, DiscoveryService};
@@ -57,7 +57,7 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
             let session = get_session(handle_field(&fields, "session")?)?;
             let prefix = string_field(&fields, "prefix")?;
             let action = string_field(&fields, "action")?;
-            let args = crate::values::request_args(&fields)?;
+            let args = crate::values::request_args(&mut fields)?.unwrap_or_default();
             let client = DiscoveryClient::new(session.session.clone(), prefix).map_err(|error| error.to_string())?;
             let value = match client.request(&action, args).await {
                 Ok(value) => value,

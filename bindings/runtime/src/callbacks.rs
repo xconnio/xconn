@@ -445,7 +445,7 @@ pub(super) fn authenticator(fields: &HashMap<String, Value>) -> Result<Box<dyn C
     })
 }
 
-pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
+pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Result<Output> {
     let plain = |value| Ok(Output::plain(value));
 
     match method {
@@ -472,7 +472,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 .ok_or("callback already finished")?;
             let result = match f.get("error") {
                 Some(Value::Str(error)) => Err(error.clone()),
-                _ => Ok(f.get("value").cloned().unwrap_or(Value::Null)),
+                _ => Ok(f.remove("value").unwrap_or(Value::Null)),
             };
             let _ = sender.send(result);
             plain(Value::Null)

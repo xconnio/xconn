@@ -162,7 +162,7 @@ pub(super) struct ForeignSession {
     pub(super) events: mpsc::Sender<Value>,
     pub(super) receiver: tokio::sync::Mutex<mpsc::Receiver<Value>>,
     pub(super) invocations: Mutex<HashMap<u64, oneshot::Sender<RpcResult>>>,
-    pub(super) invocation_contexts: Mutex<HashMap<u64, xconn::session::InvocationContext>>,
+    pub(super) invocation_contexts: Mutex<HashMap<u64, Arc<xconn::session::InvocationContext>>>,
     pub(super) subscriptions: Mutex<HashMap<u64, Arc<Subscription>>>,
     // A managed session's direct peer: the session ends once this has closed too.
     pub(super) direct: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
