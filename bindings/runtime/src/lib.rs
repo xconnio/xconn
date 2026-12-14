@@ -89,7 +89,7 @@ fn id() -> u64 {
 }
 
 async fn dispatch(request_value: Value) -> Result<resources::Output> {
-    let f = values::dictionary(&request_value)?;
+    let f = values::into_dictionary(request_value)?;
     let timeout = values::duration_field(&f, "operation_timeout", None)?;
     match timeout.filter(|duration| !duration.is_zero()) {
         Some(timeout) => tokio::time::timeout(timeout, dispatch_fields(f))
@@ -99,7 +99,7 @@ async fn dispatch(request_value: Value) -> Result<resources::Output> {
     }
 }
 
-async fn dispatch_fields(f: HashMap<String, Value>) -> Result<resources::Output> {
+async fn dispatch_fields(mut f: HashMap<String, Value>) -> Result<resources::Output> {
     let method = values::string_field(&f, "method")?;
 
     #[cfg(not(feature = "webrtc"))]
@@ -153,7 +153,7 @@ async fn dispatch_fields(f: HashMap<String, Value>) -> Result<resources::Output>
             )?)))
         }
         "protocol_call" => {
-            let args = f.get("args").cloned().unwrap_or(Value::List(vec![]));
+            let args = f.remove("args").unwrap_or(Value::List(vec![]));
             plain(protocol::call(Value::List(vec![
                 Value::Str(string_field(&f, "name")?),
                 args,

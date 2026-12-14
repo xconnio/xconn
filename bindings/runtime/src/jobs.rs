@@ -1,10 +1,5 @@
 //! Pending jobs, completion notification and cancellation ownership.
-use crate::{
-    Result, Value, dispatch, id, is_server_method,
-    resources::Output,
-    runtime, server_runtime,
-    values::{dictionary, string_field},
-};
+use crate::{Result, Value, dispatch, id, is_server_method, resources::Output, runtime, server_runtime};
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -45,14 +40,20 @@ pub fn submit(request: Value) -> u64 {
 }
 
 pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u64 {
-    let method = dictionary(&request).ok().and_then(|f| string_field(&f, "method").ok());
+    let method = match &request {
+        Value::Dict(fields) => match fields.get("method") {
+            Some(Value::Str(method)) => Some(method.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
     // Tasks a job spawns run where the job does, so a listener's sessions stay off the client runtime.
-    let runtime = match method.as_deref() {
+    let runtime = match method {
         Some(method) if is_server_method(method) => server_runtime(),
         _ => runtime(),
     };
     let abortable = !matches!(
-        method.as_deref(),
+        method,
         Some(
             "connect"
                 | "connect_local"
@@ -160,7 +161,7 @@ mod tests {
     use crate::{
         close,
         resources::{get_resource, get_router},
-        values::{handle_field, object_value},
+        values::{dictionary, handle_field, object_value},
     };
 
     #[test]

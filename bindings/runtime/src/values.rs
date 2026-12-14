@@ -17,6 +17,14 @@ pub(super) fn session_fields(details: &xconn::SessionDetails) -> HashMap<String,
     ])
 }
 
+pub(super) fn into_dictionary(value: Value) -> Result<HashMap<String, Value>> {
+    match value {
+        Value::Dict(v) => Ok(v),
+        Value::Null => Ok(HashMap::new()),
+        _ => Err("expected object".into()),
+    }
+}
+
 pub(super) fn dictionary(value: &Value) -> Result<HashMap<String, Value>> {
     match value {
         Value::Dict(v) => Ok(v.clone()),
@@ -40,20 +48,24 @@ pub(super) fn handle_field(fields: &HashMap<String, Value>, key: &str) -> Result
     }
 }
 
-pub(super) fn request_options(fields: &HashMap<String, Value>) -> Result<HashMap<String, Value>> {
-    dictionary(fields.get("options").unwrap_or(&Value::Null))
+pub(super) fn request_options(fields: &mut HashMap<String, Value>) -> Result<HashMap<String, Value>> {
+    into_dictionary(fields.remove("options").unwrap_or(Value::Null))
 }
 
-pub(super) fn request_args(fields: &HashMap<String, Value>) -> Result<Vec<Value>> {
-    match fields.get("args") {
-        Some(Value::List(v)) => Ok(v.clone()),
-        None | Some(Value::Null) => Ok(Vec::new()),
+pub(super) fn request_args(fields: &mut HashMap<String, Value>) -> Result<Option<Vec<Value>>> {
+    match fields.remove("args") {
+        Some(Value::List(v)) => Ok(Some(v)),
+        None | Some(Value::Null) => Ok(None),
         _ => Err("expected args array".into()),
     }
 }
 
-pub(super) fn request_kwargs(fields: &HashMap<String, Value>) -> Result<HashMap<String, Value>> {
-    dictionary(fields.get("kwargs").unwrap_or(&Value::Null))
+pub(super) fn request_kwargs(fields: &mut HashMap<String, Value>) -> Result<Option<HashMap<String, Value>>> {
+    match fields.remove("kwargs") {
+        Some(Value::Dict(v)) => Ok(Some(v)),
+        None | Some(Value::Null) => Ok(None),
+        _ => Err("expected object".into()),
+    }
 }
 
 pub(super) fn object_value(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
@@ -71,21 +83,16 @@ pub(super) fn wamp_error(error: Option<WampError>) -> Value {
     }
 }
 
-pub(super) fn request<'a>(session: &'a Session, fields: &HashMap<String, Value>) -> Result<CallBuilder<'a>> {
+pub(super) fn request<'a>(session: &'a Session, fields: &mut HashMap<String, Value>) -> Result<CallBuilder<'a>> {
     let mut request = session
         .call(&string_field(fields, "uri")?)
         .options(request_options(fields)?);
 
-    if let Some(value) = fields.get("args")
-        && !matches!(value, Value::Null)
-    {
-        request = request.args(request_args(fields)?);
+    if let Some(args) = request_args(fields)? {
+        request = request.args(args);
     }
-
-    if let Some(value) = fields.get("kwargs")
-        && !matches!(value, Value::Null)
-    {
-        request = request.kwargs(request_kwargs(fields)?);
+    if let Some(kwargs) = request_kwargs(fields)? {
+        request = request.kwargs(kwargs);
     }
 
     Ok(request)
@@ -130,4 +137,26 @@ pub(super) fn duration_field(
     std::time::Duration::try_from_secs_f64(seconds)
         .map(Some)
         .map_err(|_| format!("invalid {key}"))
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    #[test]
+    fn empty_containers_remain_distinct_from_absent_arguments() {
+        let mut fields = HashMap::from([
+            ("args".into(), Value::List(vec![])),
+            ("kwargs".into(), Value::Dict(HashMap::new())),
+        ]);
+        assert_eq!(request_args(&mut fields).unwrap(), Some(vec![]));
+        assert_eq!(request_kwargs(&mut fields).unwrap(), Some(HashMap::new()));
+        assert!(fields.is_empty());
+        assert_eq!(request_args(&mut fields).unwrap(), None);
+        assert_eq!(request_kwargs(&mut fields).unwrap(), None);
+        fields.insert("args".into(), Value::Null);
+        fields.insert("kwargs".into(), Value::Null);
+        assert_eq!(request_args(&mut fields).unwrap(), None);
+        assert_eq!(request_kwargs(&mut fields).unwrap(), None);
+    }
 }
