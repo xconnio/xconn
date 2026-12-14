@@ -130,6 +130,29 @@ impl Payload {
         Self::from_encoded(codec, frame, range, count, false)
     }
 
+    /// Retain only the payload bytes, without pinning the original frame or its decode cache.
+    pub(crate) fn history_copy(&self) -> Self {
+        let Repr::Encoded(encoded) = &self.repr else {
+            return self.clone();
+        };
+        let bytes = encoded.bytes().to_vec();
+        let range = 0..bytes.len();
+        let mut copy = Self::from_encoded(encoded.codec, bytes, range, encoded.count, encoded.wrapped);
+        copy.serializer = self.serializer;
+        copy
+    }
+
+    /// Heap storage retained by a history copy. Its decoded parts are never cached.
+    pub(crate) fn history_size(&self) -> usize {
+        match &self.repr {
+            Repr::Encoded(encoded) => size_of::<Encoded>() + encoded.bytes().len(),
+            Repr::Values { args, kwargs } => {
+                args.iter().flatten().map(Value::retained_size).sum::<usize>()
+                    + kwargs.as_ref().map_or(0, Value::dict_size)
+            }
+        }
+    }
+
     /// A static serializer's payload: `data` encoded by serializer `id`, or one binary
     /// argument for `NONE_SERIALIZER_ID`. It is decoded when first read.
     pub fn from_serializer(id: u8, data: Vec<u8>) -> Result<Self, Error> {
@@ -273,5 +296,27 @@ impl Payload {
 impl PartialEq for Payload {
     fn eq(&self, other: &Self) -> bool {
         matches!((self.parts_ref(), other.parts_ref()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_copy_releases_frame_and_cached_values() {
+        let mut frame = vec![0; 128 * 1024];
+        let start = frame.len();
+        frame.extend_from_slice(b"[42]");
+        let payload = Payload::encoded(Codec::Json, frame, start..start + 4, 1);
+        let expected = payload.args().unwrap();
+        let copy = payload.history_copy();
+        let Repr::Encoded(encoded) = &copy.repr else {
+            panic!("expected encoded payload")
+        };
+        assert_eq!(encoded.frame.len(), 4);
+        assert_eq!(payload.history_size(), copy.history_size());
+        assert!(encoded.parts.get().is_none());
+        assert_eq!(copy.args().unwrap(), expected);
     }
 }

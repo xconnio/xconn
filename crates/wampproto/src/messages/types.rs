@@ -36,6 +36,25 @@ pub enum Value {
 }
 
 impl Value {
+    /// Size of a retained value and its contents, excluding spare container capacity.
+    pub(crate) fn retained_size(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Str(text) => text.len(),
+                Self::Bytes(bytes) => bytes.len(),
+                Self::List(items) => items.iter().map(Self::retained_size).sum(),
+                Self::Dict(entries) => Self::dict_size(entries),
+                _ => 0,
+            }
+    }
+
+    pub(crate) fn dict_size(entries: &HashMap<String, Value>) -> usize {
+        entries
+            .iter()
+            .map(|(k, v)| size_of::<String>() + k.len() + v.retained_size())
+            .sum()
+    }
+
     /// Returns roughly how many bytes the value takes encoded.
     pub fn size_hint(&self) -> usize {
         match self {

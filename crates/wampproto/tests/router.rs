@@ -157,14 +157,17 @@ fn broker_keeps_bounded_event_history_per_topic() {
             .collect::<Vec<_>>(),
         [json!(1), json!(3), json!(4), json!(6)]
     );
-    assert_eq!(all[0]["topic"], "foo.b");
+    assert_eq!(all[0]["details"]["topic"], "foo.b");
     assert_eq!(all[0]["subscription"], prefix);
-    assert_eq!(all[0]["publisher_authid"], "user1");
-    assert!(all[1].get("publisher").is_none());
+    assert_eq!(all[0]["details"]["publisher_authid"], "user1");
+    assert!(all[1]["details"].get("publisher").is_none());
     assert!(all[0]["timestamp"].as_str().unwrap().ends_with('Z'));
     assert_eq!(events(&b, 1, bar, json!({})).unwrap(), json!([]));
     // An exact subscription sees only its topic, and authid and authrole lists apply to the reader.
-    assert_eq!(events(&b, 1, exact, json!({})).unwrap().as_array().unwrap().len(), 2);
+    let exact_events = events(&b, 1, exact, json!({})).unwrap();
+    assert_eq!(exact_events.as_array().unwrap().len(), 2);
+    assert_eq!(exact_events[0]["details"], json!({}));
+    assert_eq!(events(&b, 1, exact, json!({"topic":"foo.b"})).unwrap(), json!([]));
     assert_eq!(events(&b, 2, prefix, json!({})).unwrap().as_array().unwrap().len(), 3);
 
     let publication = |e: &Json| e["publication"].as_i64().unwrap();
@@ -214,6 +217,8 @@ fn broker_keeps_bounded_event_history_per_topic() {
     assert_eq!(foo_a[0]["args"][0], 6);
     assert!(foo_a[0].get("subscription").is_none());
     assert_eq!(by_topic(2, "foo.a", json!({})).unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(by_topic(2, "foo.a", json!({"limit":1})).unwrap()[0]["args"][0], 6);
+    assert_eq!(by_topic(1, "foo.b", json!({})).unwrap()[0]["publisher_authid"], "user1");
     assert_eq!(by_topic(1, "foo.", json!({})).unwrap(), json!([]));
     assert_eq!(
         by_topic(1, "foo.a", json!({"limit": 0})),
@@ -255,7 +260,12 @@ fn broker_event_history_drops_the_oldest_events_of_the_realm_past_max_bytes() {
         b.events(1, subscription, &HashMap::new())
             .unwrap()
             .into_iter()
-            .map(|e| serde_json::to_value(e).unwrap()["topic"].as_str().unwrap().to_owned())
+            .map(|e| {
+                serde_json::to_value(e).unwrap()["details"]["topic"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect::<Vec<_>>()
     };
 
@@ -272,6 +282,13 @@ fn broker_event_history_drops_the_oldest_events_of_the_realm_past_max_bytes() {
     assert_eq!(topics, (first..1000).map(|i| format!("t.{i}")).collect::<Vec<_>>());
     let bytes = b.event_history_bytes();
     assert!(bytes <= 4096);
+
+    // Decoded values can occupy considerably more space than their wire encoding.
+    let mut decoded = publish(json!([16, 10, {}, "t.decoded"]));
+    decoded.payload =
+        wampproto::messages::payload::Payload::new(Some(vec![Value::Null; 4096 / size_of::<Value>() + 1]), None);
+    b.receive_publish(1, decoded).unwrap();
+    assert_eq!(stored(&b), topics);
 
     // An event larger than the budget is not kept and drops nothing.
     b.receive_publish(1, publish(json!([16, 10, {}, "t.big", ["x".repeat(8192)]])))
