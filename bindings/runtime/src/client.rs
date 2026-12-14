@@ -319,16 +319,8 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                                     session: s.clone(),
                                     id: inv_id,
                                 };
-                                let args = if context.payload_args().is_some() {
-                                    Value::List(std::mem::take(&mut context.invocation.args))
-                                } else {
-                                    Value::Null
-                                };
-                                let kwargs = if context.payload_kwargs().is_some() {
-                                    Value::Dict(std::mem::take(&mut context.invocation.kwargs))
-                                } else {
-                                    Value::Null
-                                };
+                                let args = context.take_payload_args().map(Value::List).unwrap_or(Value::Null);
+                                let kwargs = context.take_payload_kwargs().map(Value::Dict).unwrap_or(Value::Null);
                                 let event = object_value([
                                     ("kind", Value::Str("invocation".into())),
                                     ("token", Value::UInt(token)),
@@ -366,7 +358,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                     let weak = Arc::downgrade(&s);
                     let response = s
                         .session
-                        .subscribe_context(string_field(&f, "uri")?, request_options(&mut f)?, move |event| {
+                        .subscribe_context(string_field(&f, "uri")?, request_options(&mut f)?, move |mut event| {
                             let weak = weak.clone();
                             async move {
                                 if let Some(s) = weak.upgrade() {
@@ -375,8 +367,8 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                                         .send(object_value([
                                             ("kind", Value::Str("event".into())),
                                             ("token", Value::UInt(token)),
-                                            ("args", event.args.map(Value::List).unwrap_or(Value::Null)),
-                                            ("kwargs", event.kwargs.map(Value::Dict).unwrap_or(Value::Null)),
+                                            ("args", event.take_args().map(Value::List).unwrap_or(Value::Null)),
+                                            ("kwargs", event.take_kwargs().map(Value::Dict).unwrap_or(Value::Null)),
                                             ("details", Value::Dict(event.event.details)),
                                         ]))
                                         .await;

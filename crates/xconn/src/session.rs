@@ -47,11 +47,33 @@ enum SubscriptionHandler {
     Context(EventContextFn),
 }
 
-/// Incoming event with optional payload containers retained for foreign APIs.
+/// Incoming event that remembers whether its args and kwargs were sent, for foreign APIs.
 pub struct EventContext {
     pub event: Event,
-    pub args: Option<Vec<Value>>,
-    pub kwargs: Option<HashMap<String, Value>>,
+    has_args: bool,
+    has_kwargs: bool,
+}
+
+impl EventContext {
+    /// The event's args, or `None` if the publisher sent none.
+    pub fn args(&self) -> Option<&[Value]> {
+        self.has_args.then_some(self.event.args.as_slice())
+    }
+
+    /// The event's kwargs, or `None` if the publisher sent none.
+    pub fn kwargs(&self) -> Option<&HashMap<String, Value>> {
+        self.has_kwargs.then_some(&self.event.kwargs)
+    }
+
+    /// Moves the event's args out, or returns `None` if the publisher sent none.
+    pub fn take_args(&mut self) -> Option<Vec<Value>> {
+        std::mem::take(&mut self.has_args).then(|| std::mem::take(&mut self.event.args))
+    }
+
+    /// Moves the event's kwargs out, or returns `None` if the publisher sent none.
+    pub fn take_kwargs(&mut self) -> Option<HashMap<String, Value>> {
+        std::mem::take(&mut self.has_kwargs).then(|| std::mem::take(&mut self.event.kwargs))
+    }
 }
 
 enum PendingAction {
@@ -196,8 +218,8 @@ pub struct InvocationContext {
     receive_progress: bool,
     #[cfg(feature = "rpc-streams")]
     stream_opener: Option<super::peer::StreamOpener>,
-    pub(crate) payload_args: Option<Vec<Value>>,
-    pub(crate) payload_kwargs: Option<HashMap<String, Value>>,
+    has_args: bool,
+    has_kwargs: bool,
 }
 
 impl InvocationContext {
@@ -230,12 +252,24 @@ impl InvocationContext {
         super::rpc_streams::offer(open).await
     }
 
-    pub fn payload_args(&self) -> &Option<Vec<Value>> {
-        &self.payload_args
+    /// The invocation's args, or `None` if the caller sent none.
+    pub fn payload_args(&self) -> Option<&[Value]> {
+        self.has_args.then_some(self.invocation.args.as_slice())
     }
 
-    pub fn payload_kwargs(&self) -> &Option<HashMap<String, Value>> {
-        &self.payload_kwargs
+    /// The invocation's kwargs, or `None` if the caller sent none.
+    pub fn payload_kwargs(&self) -> Option<&HashMap<String, Value>> {
+        self.has_kwargs.then_some(&self.invocation.kwargs)
+    }
+
+    /// Moves the invocation's args out, or returns `None` if the caller sent none.
+    pub fn take_payload_args(&mut self) -> Option<Vec<Value>> {
+        std::mem::take(&mut self.has_args).then(|| std::mem::take(&mut self.invocation.args))
+    }
+
+    /// Moves the invocation's kwargs out, or returns `None` if the caller sent none.
+    pub fn take_payload_kwargs(&mut self) -> Option<HashMap<String, Value>> {
+        std::mem::take(&mut self.has_kwargs).then(|| std::mem::take(&mut self.invocation.kwargs))
     }
 
     /// Returns once the invocation is interrupted or its reply has been sent.
@@ -548,11 +582,9 @@ impl Session {
                         };
                         let receive_progress = v.details.get("receive_progress") == Some(&Value::Bool(true));
                         let cancelled = state.invocations.entry(v.request_id).or_default().clone();
-                        let (payload_args, payload_kwargs) = match &handler {
-                            Handler::Basic(_) => (None, None),
-                            Handler::Context(_) => (args.clone(), kwargs.clone()),
-                        };
                         let context = InvocationContext {
+                            has_args: args.is_some(),
+                            has_kwargs: kwargs.is_some(),
                             invocation: Invocation {
                                 args: args.unwrap_or_default(),
                                 kwargs: kwargs.unwrap_or_default(),
@@ -561,8 +593,6 @@ impl Session {
                             request_id: v.request_id,
                             #[cfg(feature = "rpc-streams")]
                             stream_opener: state.stream_opener.clone(),
-                            payload_args,
-                            payload_kwargs,
                             cancelled,
                             peer: peer.clone(),
                             serializer: serializer.clone(),
@@ -672,10 +702,7 @@ impl Session {
             // The last handler takes the original payload.
             let payloads = std::iter::repeat_n((args, kwargs, message.details), handlers.len());
             for ((_, handler), (args, kwargs, details)) in handlers.into_iter().zip(payloads) {
-                let (payload_args, payload_kwargs) = match &handler {
-                    SubscriptionHandler::Basic(_) => (None, None),
-                    SubscriptionHandler::Context(_) => (args.clone(), kwargs.clone()),
-                };
+                let (has_args, has_kwargs) = (args.is_some(), kwargs.is_some());
                 let event = Event {
                     args: args.unwrap_or_default(),
                     kwargs: kwargs.unwrap_or_default(),
@@ -687,8 +714,8 @@ impl Session {
                         SubscriptionHandler::Context(handler) => {
                             handler(EventContext {
                                 event,
-                                args: payload_args,
-                                kwargs: payload_kwargs,
+                                has_args,
+                                has_kwargs,
                             })
                             .await;
                         }

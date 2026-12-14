@@ -1582,14 +1582,18 @@ async fn shared_event_handlers_receive_the_same_payload() {
             .await
             .unwrap();
         let event = events.recv().await.unwrap();
-        let context = contexts.recv().await.unwrap();
+        let mut context = contexts.recv().await.unwrap();
         assert_eq!(event.args, vec![Value::Int(1), Value::Int(42)]);
         assert_eq!(event.kwargs["first"], Value::Bool(true));
         assert_eq!(event.kwargs["key"], Value::Str("value".into()));
         assert_eq!(context.event.args, event.args);
         assert_eq!(context.event.kwargs, event.kwargs);
-        assert_eq!(context.args, Some(event.args));
-        assert_eq!(context.kwargs, Some(event.kwargs));
+        assert_eq!(context.args(), Some(event.args.as_slice()));
+        assert_eq!(context.kwargs(), Some(&event.kwargs));
+        assert_eq!(context.take_args(), Some(event.args));
+        assert_eq!(context.take_kwargs(), Some(event.kwargs));
+        assert!(context.args().is_none());
+        assert!(context.kwargs().is_none());
 
         session
             .publish("topic")
@@ -1598,8 +1602,8 @@ async fn shared_event_handlers_receive_the_same_payload() {
             .await
             .unwrap();
         let context = contexts.recv().await.unwrap();
-        assert!(context.args.is_none());
-        assert!(context.kwargs.is_none());
+        assert!(context.args().is_none());
+        assert!(context.kwargs().is_none());
         router.close();
     })
     .await;
