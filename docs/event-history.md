@@ -53,12 +53,55 @@ returned.
 
 ## Reading the history
 
-Call `wamp.subscription.get_events` with a subscription ID. The subscription
-must exist, so subscribe first and then read the history, using the publication
-IDs to drop events received both ways.
+`Session::history` reads the events kept for a topic in one call. It does not
+subscribe, so no live events arrive while it runs, and it works whether or not
+the topic has subscribers.
 
 ```rust
-let subscription = session.subscribe("com.example.a", handler).send().await?;
+let events = session
+    .history("device.temperature")
+    .limit(10)
+    .reverse(true)
+    .send()
+    .await?;
+for event in events {
+    println!("{} {} {:?}", event.publication, event.timestamp, event.args);
+}
+```
+
+It returns `HistoricalEvent`s, oldest first unless `reverse`, each with its
+`publication`, `topic`, `timestamp`, `args` and `kwargs`, and `publisher`,
+`publisher_authid` and `publisher_authrole` when the publisher was disclosed.
+The builder sets the filters below. An event must match all of them:
+
+| Filter | Meaning |
+| --- | --- |
+| `limit` | Return at most this many events. |
+| `reverse` | Newest first. With `limit`, returns the newest events. |
+| `from_time`, `after_time` | Published at or after, or after, an RFC 3339 time. |
+| `before_time`, `until_time` | Published before, or at or before, an RFC 3339 time. |
+| `from_publication`, `after_publication` | Publication ID at or after, or after, the given ID. |
+| `before_publication`, `until_publication` | Publication ID before, or at or before, the given ID. |
+
+Timestamps are UTC with millisecond precision, so a returned timestamp can be
+passed back as a filter. Publication IDs grow within a realm, so they order its
+events. To follow a topic after reading its history, subscribe and drop live
+events whose publication ID is not greater than the last one read.
+
+`Session::history` calls the router procedure `io.xconn.history` with the topic
+as its one argument and the filters as keyword arguments. Its result has one
+argument: a list of event dictionaries with the keys of `HistoricalEvent` that
+are present.
+
+### wamp.subscription.get_events
+
+The WAMP procedure reads the history of an existing subscription. Call it with
+a subscription ID and the same filters, plus `topic` to return only the events
+of one topic. Its events also have `subscription`. A pattern subscription
+returns the events of every stored topic that it matches.
+
+```rust
+let subscription = session.subscribe("device.temperature", handler).send().await?;
 let history = session
     .call("wamp.subscription.get_events")
     .arg(subscription.subscription_id)
@@ -67,40 +110,21 @@ let history = session
     .await?;
 ```
 
-The result has one argument: a list of events, oldest first. Each event is a
-dictionary with `timestamp`, `subscription`, `publication`, `topic`, and `args`
-and `kwargs` when present. Events whose publisher was disclosed also have
-`publisher`, `publisher_authid` and `publisher_authrole`. A pattern subscription
-returns the events of every stored topic that it matches.
-
-All keyword arguments are optional, and an event must match all of them:
-
-| Keyword | Meaning |
-| --- | --- |
-| `limit` | Return at most this many events. |
-| `reverse` | Newest first. With `limit`, returns the newest events. |
-| `from_time`, `after_time` | Published at or after, or after, an RFC 3339 time. |
-| `before_time`, `until_time` | Published before, or at or before, an RFC 3339 time. |
-| `from_publication`, `after_publication` | Publication ID at or after, or after, the given ID. |
-| `before_publication`, `until_publication` | Publication ID before, or at or before, the given ID. |
-| `topic` | Only events published to this topic. |
-
-Timestamps are UTC with millisecond precision, so a returned timestamp can be
-passed back as a filter. Publication IDs grow within a realm, so they order its
-events.
-
 ## Errors
+
+`Session::history` returns these as an `Error` whose `application` has the URI.
 
 | Error | When |
 | --- | --- |
-| `wamp.error.not_authorized` | The caller may not subscribe to the subscription's topic. |
+| `wamp.error.not_authorized` | The caller may not subscribe to the topic or subscription. |
 | `wamp.error.no_such_subscription` | No subscription has the given ID. |
-| `wamp.error.invalid_argument` | A missing subscription ID or a filter of the wrong type. |
+| `wamp.error.invalid_argument` | A missing topic or subscription ID, or a filter of the wrong type or a `limit` below 1. |
 
-The caller needs permission to call `wamp.subscription.get_events` and to
-subscribe to the subscription's topic and match policy, through its role or
-else the realm authorizer. In a realm without history rules the procedure is
-routed like any other call.
+The caller needs permission to call the procedure and to subscribe to its topic,
+or to the subscription's topic and match policy, through its role or else the
+realm authorizer. `io.xconn.history` checks an exact subscription to the topic.
+In a realm without history rules both procedures are routed like any other
+call, which usually fails with `wamp.error.no_such_procedure`.
 
 ## What is not returned
 

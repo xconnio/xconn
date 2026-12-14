@@ -200,6 +200,25 @@ fn broker_keeps_bounded_event_history_per_topic() {
         assert_eq!(events(&b, 1, prefix, filters), Err("wamp.error.invalid_argument"));
     }
     assert_eq!(events(&b, 1, 999, json!({})), Err("wamp.error.no_such_subscription"));
+
+    // A topic is read without a subscription, with the same filters and identity lists.
+    let by_topic = |session, topic, filters: Json| {
+        let Value::Dict(filters) = serde_json::from_value::<Value>(filters).unwrap() else {
+            unreachable!()
+        };
+        b.topic_events(session, topic, &filters)
+            .map(|events| serde_json::to_value(events).unwrap())
+    };
+    let foo_a = by_topic(1, "foo.a", json!({"reverse": true})).unwrap();
+    assert_eq!(foo_a.as_array().unwrap().len(), 2);
+    assert_eq!(foo_a[0]["args"][0], 6);
+    assert!(foo_a[0].get("subscription").is_none());
+    assert_eq!(by_topic(2, "foo.a", json!({})).unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(by_topic(1, "foo.", json!({})).unwrap(), json!([]));
+    assert_eq!(
+        by_topic(1, "foo.a", json!({"limit": 0})),
+        Err("wamp.error.invalid_argument")
+    );
 }
 
 #[test]

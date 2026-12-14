@@ -779,6 +779,99 @@ async fn event_history_is_read_through_get_events() {
 }
 
 #[tokio::test]
+async fn event_history_is_read_by_topic_before_anyone_subscribes() {
+    bounded(async {
+        let router = Router::new();
+        let reader = Permission::exact("io.xconn.history").allow([Action::Call]);
+        router
+            .add_realm(
+                "realm",
+                RealmConfig {
+                    event_history: EventHistory::new().rule(HistoryRule::prefix("com.").max_samples(2)),
+                    roles: HashMap::from([
+                        ("anonymous".into(), vec![Permission::all()]),
+                        ("reader".into(), vec![reader]),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        router.add_realm("plain", RealmConfig::default()).unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        for i in 0..3 {
+            session
+                .publish("com.b")
+                .arg(i)
+                .option("acknowledge", true)
+                .option("disclose_me", i == 2)
+                .send()
+                .await
+                .unwrap();
+        }
+
+        let events = session.history("com.b").await.unwrap();
+        let args: Vec<_> = events.iter().map(|e| e.args.clone()).collect();
+        assert_eq!(args, [vec![Value::Int(1)], vec![Value::Int(2)]]);
+        assert!(events[0].publication < events[1].publication);
+        assert_eq!(events[0].topic, "com.b");
+        assert!(events[0].timestamp.ends_with('Z'));
+        assert_eq!(
+            (events[0].publisher, events[1].publisher),
+            (None, Some(session.details().id()))
+        );
+        let newest = session.history("com.b").reverse(true).limit(1).await.unwrap();
+        assert_eq!(newest.len(), 1);
+        assert_eq!(newest[0].args, [Value::Int(2)]);
+        let after = session
+            .history("com.b")
+            .after_publication(events[0].publication)
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert!(session.history("com.none").await.unwrap().is_empty());
+        let uri =
+            |result: std::result::Result<Vec<HistoricalEvent>, Error>| result.unwrap_err().application.map(|e| e.uri);
+        assert_eq!(
+            uri(session.history("com.b").limit(0).await).as_deref(),
+            Some("wamp.error.invalid_argument")
+        );
+
+        // The topic needs subscribe permission, from the roles or else the realm authorizer.
+        let reader = router
+            .connect_own("realm", "reader", "reader", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        assert_eq!(
+            uri(reader.history("com.b").await).as_deref(),
+            Some("wamp.error.not_authorized")
+        );
+        router
+            .set_authorizer(
+                "realm",
+                Arc::new(|_, msg| {
+                    msg.message()
+                        .as_any()
+                        .downcast_ref::<wampproto::messages::subscribe::Subscribe>()
+                        .is_some_and(|s| s.topic == "com.b" && s.options.is_empty())
+                }),
+            )
+            .unwrap();
+        assert_eq!(reader.history("com.b").await.unwrap().len(), 2);
+
+        let plain = router.connect("plain", Box::new(Codec::Json), auth()).await.unwrap();
+        assert_eq!(
+            uri(plain.history("com.b").await).as_deref(),
+            Some("wamp.error.no_such_procedure")
+        );
+        for session in [session, reader, plain] {
+            session.leave().await.unwrap();
+        }
+        router.close();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn authorization_callbacks_can_query_router() {
     bounded(async {
         let router = Router::new();
