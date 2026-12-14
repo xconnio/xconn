@@ -46,6 +46,7 @@ pub enum Action {
     Subscribe,
     Register,
     Call,
+    History,
 }
 
 pub struct AuthorizationRequest<'a> {
@@ -63,6 +64,9 @@ impl<'a> AuthorizationRequest<'a> {
         } else if let Some(m) = any.downcast_ref::<Subscribe>() {
             (Action::Subscribe, &m.topic, m.request_id, m.options.get("match"))
         } else if let Some(m) = any.downcast_ref::<Call>() {
+            if m.procedure == HISTORY {
+                return None;
+            }
             (Action::Call, &m.procedure, m.request_id, None)
         } else {
             let m = any.downcast_ref::<Register>()?;
@@ -161,11 +165,21 @@ impl Permission {
     }
 
     pub fn all() -> Self {
-        Self::prefix("").allow([Action::Publish, Action::Subscribe, Action::Register, Action::Call])
+        Self::prefix("").allow([
+            Action::Publish,
+            Action::Subscribe,
+            Action::Register,
+            Action::Call,
+            Action::History,
+        ])
     }
 
     pub fn allows(&self, action: Action, uri: &str) -> bool {
-        self.actions.contains(&action) && self.matching.matches(&self.uri, uri)
+        self.allows_pattern(action, uri, MatchPolicy::Exact)
+    }
+
+    fn allows_pattern(&self, action: Action, uri: &str, policy: MatchPolicy) -> bool {
+        self.actions.contains(&action) && self.matching.covers(&self.uri, policy, uri)
     }
 }
 
@@ -646,7 +660,7 @@ impl Realm {
                 AuthorizationRequest::from_message(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
             let allowed = dynamic_authorized || request.allowed_by(&self.config.roles, &client.details.auth_role);
-            if !allowed {
+            if !allowed || (request.action == Action::Register && request.uri == HISTORY) {
                 let ack = code != 16
                     || msg
                         .as_any()
@@ -816,10 +830,8 @@ fn dispatch_message(
     Ok(true)
 }
 
-/// Answer `wamp.subscription.get_events` with a subscription ID, or `io.xconn.history` with a
-/// topic, when the realm keeps event history; otherwise return false so the call is routed as
-/// usual. The caller must be allowed to subscribe to the subscription or the topic, by its roles
-/// or else the realm authorizer, which runs outside the realm lock.
+/// Both interfaces require topic history access. The WAMP procedure additionally
+/// requires permission to call the procedure and subscribe to the full pattern.
 fn read_history(
     realm: &RwLock<Realm>,
     id: i64,
@@ -860,69 +872,72 @@ fn read_history(
         Ok(([Value::Str(topic)], kwargs)) if by_topic => (0, Some(topic.clone()), kwargs.cloned().unwrap_or_default()),
         _ => (0, None, HashMap::new()),
     };
-    let check = {
-        let guard = realm.read().unwrap();
-        guard.check_attachment(id, attachment)?;
+    let mut guard = realm.read().unwrap();
+    guard.check_attachment(id, attachment)?;
 
-        if !guard.broker.has_event_history() {
-            return Ok(false);
+    if !guard.broker.has_event_history() {
+        if by_topic {
+            reply(&guard, Err("wamp.error.no_such_procedure"))?;
         }
+        return Ok(by_topic);
+    }
 
-        if !guard.authorize(id, 48, call, dynamic_authorized)? {
+    let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
+    let rules = guard.config.roles.get(&client.details.auth_role);
+    let allowed = |action, uri: &str, policy| {
+        rules.is_some_and(|rules| rules.iter().any(|p| p.allows_pattern(action, uri, policy)))
+    };
+    if !by_topic && !dynamic_authorized && !allowed(Action::Call, GET_EVENTS, MatchPolicy::Exact) {
+        reply(&guard, Err("wamp.error.not_authorized"))?;
+        return Ok(true);
+    }
+
+    let (uri, policy) = match &topic {
+        Some(topic) => (topic.clone(), MatchPolicy::Exact),
+        None if subscription == 0 => {
+            reply(&guard, Err("wamp.error.invalid_argument"))?;
             return Ok(true);
         }
-
-        let (uri, policy) = match &topic {
-            Some(topic) => (topic.clone(), MatchPolicy::Exact),
-            None if subscription == 0 => {
-                reply(&guard, Err("wamp.error.invalid_argument"))?;
+        None => match guard.broker.subscriptions().find(|s| s.id == subscription) {
+            Some(sub) => (sub.topic.clone(), sub.match_policy),
+            None => {
+                reply(&guard, Err("wamp.error.no_such_subscription"))?;
                 return Ok(true);
             }
-            None => match guard.broker.subscriptions().find(|s| s.id == subscription) {
-                Some(sub) => (sub.topic.clone(), sub.match_policy),
-                None => {
-                    reply(&guard, Err("wamp.error.no_such_subscription"))?;
-                    return Ok(true);
-                }
-            },
-        };
-        let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
-        let allowed = guard
-            .config
-            .roles
-            .get(&client.details.auth_role)
-            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Subscribe, &uri)));
-
-        match (allowed, &guard.config.authorizer) {
-            (true, _) => None,
-            (false, Some(authorizer)) => {
-                let options = match policy {
-                    MatchPolicy::Exact => HashMap::new(),
-                    MatchPolicy::Prefix => HashMap::from([("match".into(), Value::Str("prefix".into()))]),
-                    MatchPolicy::Wildcard => HashMap::from([("match".into(), Value::Str("wildcard".into()))]),
-                };
-                let subscribe = Subscribe {
-                    request_id: call.request_id,
-                    options,
-                    topic: uri,
-                };
-                Some((authorizer.clone(), client.details.clone(), subscribe))
-            }
-            (false, None) => {
-                reply(&guard, Err("wamp.error.not_authorized"))?;
-                return Ok(true);
-            }
-        }
+        },
     };
-    let allowed = check.is_none_or(|(authorizer, details, subscribe)| {
-        authorizer(&details, &AuthorizationRequest::from_message(&subscribe).unwrap().0)
-    });
-    let guard = realm.read().unwrap();
-    guard.check_attachment(id, attachment)?;
-    let result = match (allowed, &topic) {
-        (false, _) => Err("wamp.error.not_authorized"),
-        (true, Some(topic)) => guard.broker.topic_events(id, topic, &filters),
-        (true, None) => guard.broker.events(id, subscription, &filters),
+    let history = allowed(Action::History, &uri, policy);
+    let subscribe = by_topic || allowed(Action::Subscribe, &uri, policy);
+    if !history || !subscribe {
+        let Some(authorize) = guard.config.authorizer.clone() else {
+            reply(&guard, Err("wamp.error.not_authorized"))?;
+            return Ok(true);
+        };
+        let details = client.details.clone();
+        // The authorizer may call back into the router.
+        drop(guard);
+        let check = |action| {
+            authorize(
+                &details,
+                &AuthorizationRequest {
+                    action,
+                    uri: &uri,
+                    matching: policy,
+                    message: call,
+                },
+            )
+        };
+        let allowed = (subscribe || check(Action::Subscribe)) && (history || check(Action::History));
+        guard = realm.read().unwrap();
+        guard.check_attachment(id, attachment)?;
+        if !allowed {
+            reply(&guard, Err("wamp.error.not_authorized"))?;
+            return Ok(true);
+        }
+    }
+    let result = match &topic {
+        Some(topic) => guard.broker.topic_events(id, topic, &filters),
+        None => guard.broker.events(id, subscription, &filters),
     };
     reply(&guard, result)?;
     Ok(true)

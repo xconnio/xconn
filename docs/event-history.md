@@ -117,21 +117,51 @@ let history = session
     .await?;
 ```
 
+## Permissions
+
+Grant `history` on the topics a role may read. A client can query stored events
+without permission to subscribe or call arbitrary procedures. For example,
+this role can read the history of one topic and receive no live updates.
+
+```yaml
+roles:
+  analyst:
+    - uri: device.temperature
+      match: exact
+      allow: [history]
+```
+
+Use `allow: [subscribe, history]` for both kinds of access. Rust's
+`Permission::all()` includes history. For a history-only grant, use
+`Permission::exact("device.temperature").allow([Action::History])`.
+
+The WAMP procedure also requires `call` on `wamp.subscription.get_events`
+and `subscribe` on the subscription. Both topic permissions must cover the
+whole subscription even when a query supplies a narrower `topic` filter.
+A prefix grant covers narrower prefixes and wildcard patterns whose fixed
+prefix it covers. A wildcard grant covers an identical wildcard pattern.
+An exact grant only covers an exact subscription.
+
+If a role does not grant history access, the authorizer receives
+`Action::History` with the requested topic and match policy. For the WAMP
+procedure, it can also receive `Action::Call` and `Action::Subscribe` for
+permissions the role lacks. Each check retains the original call in
+`request.message()`.
+
 ## Errors
 
 `Session::history` returns these as an `Error` whose `application` has the URI.
 
 | Error | When |
 | --- | --- |
-| `wamp.error.not_authorized` | The caller may not subscribe to the topic or subscription. |
+| `wamp.error.not_authorized` | The caller lacks a required permission. |
+| `wamp.error.no_such_procedure` | History is disabled in the realm. |
 | `wamp.error.no_such_subscription` | No subscription has the given ID. |
 | `wamp.error.invalid_argument` | A missing topic or subscription ID, or a filter of the wrong type or a `limit` below 1. |
 
-The caller needs permission to call the procedure and to subscribe to its topic,
-or to the subscription's topic and match policy, through its role or else the
-realm authorizer. `io.xconn.history` checks an exact subscription to the topic.
-In a realm without history rules both procedures are routed like any other
-call, which usually fails with `wamp.error.no_such_procedure`.
+`io.xconn.history` is reserved even when history is disabled. In that case
+the router returns `wamp.error.no_such_procedure` and routes
+`wamp.subscription.get_events` as an ordinary call.
 
 ## What is not returned
 

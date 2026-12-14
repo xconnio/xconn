@@ -667,6 +667,98 @@ async fn authorizer_receives_the_action_uri_and_requested_match_policy() {
     .await;
 }
 
+fn get_events(session: &Session, subscription: i64) -> xconn::requests::CallBuilder<'_> {
+    session.call("wamp.subscription.get_events").arg(subscription)
+}
+
+#[tokio::test]
+async fn history_permissions_cover_the_entire_subscription_pattern() {
+    bounded(async {
+        let router = Router::new();
+        let reader = vec![
+            Permission::prefix("").allow([Action::Call, Action::Subscribe]),
+            Permission::exact("com.").allow([Action::History]),
+            Permission::exact("com..status").allow([Action::History]),
+        ];
+        let archive = vec![Permission::prefix("com.").allow([Action::History])];
+        router
+            .add_realm(
+                "realm",
+                RealmConfig {
+                    event_history: EventHistory::new().rule(HistoryRule::prefix("com.")),
+                    roles: HashMap::from([
+                        ("anonymous".into(), vec![Permission::all()]),
+                        ("reader".into(), reader),
+                        ("archive".into(), archive),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let reader = router
+            .connect_own("realm", "reader", "reader", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        let archive = router
+            .connect_own("realm", "archive", "archive", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        session
+            .publish("com.a.status")
+            .arg(1)
+            .option("acknowledge", true)
+            .await
+            .unwrap();
+        assert_eq!(archive.history("com.a.status").await.unwrap().len(), 1);
+        assert!(
+            archive
+                .subscribe("com.a.status", |_| async {})
+                .await
+                .unwrap()
+                .error
+                .is_some()
+        );
+        assert!(reader.history("com.a.status").await.is_err());
+        for (topic, policy) in [("com.", "prefix"), ("com..status", "wildcard")] {
+            let sub = session
+                .subscribe(topic, |_| async {})
+                .option("match", policy)
+                .await
+                .unwrap();
+            let result = get_events(&session, sub.subscription_id).await.unwrap();
+            assert!(matches!(&result.args.unwrap()[0], Value::List(events) if events.len() == 1));
+            for denied in [&reader, &archive] {
+                let result = get_events(denied, sub.subscription_id).await.unwrap();
+                assert_eq!(result.error.unwrap().uri, "wamp.error.not_authorized");
+            }
+            let matching = if policy == "prefix" {
+                MatchPolicy::Prefix
+            } else {
+                MatchPolicy::Wildcard
+            };
+            router
+                .set_authorizer(
+                    "realm",
+                    Arc::new(move |_, request| {
+                        request.action == Action::History
+                            && request.uri == topic
+                            && request.matching == matching
+                            && request.message().as_any().is::<wampproto::messages::call::Call>()
+                    }),
+                )
+                .unwrap();
+            let result = get_events(&reader, sub.subscription_id).await.unwrap();
+            assert!(matches!(&result.args.unwrap()[0], Value::List(events) if events.len() == 1));
+        }
+        for s in [archive, reader, session] {
+            s.leave().await.unwrap();
+        }
+        router.close();
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn event_history_is_read_through_get_events() {
     bounded(async {
@@ -693,7 +785,10 @@ async fn event_history_is_read_through_get_events() {
         assert!(router.add_realm("empty", empty).is_err());
         let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
         let features = &session.details().roles()["broker"];
-        assert!(matches!(features, Value::Dict(broker) if matches!(&broker["features"], Value::Dict(f) if f.contains_key("event_history"))));
+        let Value::Dict(broker) = features else {
+            panic!("missing broker role")
+        };
+        assert!(matches!(&broker["features"], Value::Dict(f) if f.contains_key("event_history")));
         let subscription = session.subscribe("com.a", |_| async {}).send().await.unwrap();
         for i in 0..3 {
             session
@@ -703,9 +798,6 @@ async fn event_history_is_read_through_get_events() {
                 .send()
                 .await
                 .unwrap();
-        }
-        fn get_events(session: &Session, subscription: i64) -> xconn::requests::CallBuilder<'_> {
-            session.call("wamp.subscription.get_events").arg(subscription)
         }
         let events = get_events(&session, subscription.subscription_id).send().await.unwrap();
         let Some(Value::List(events)) = events.args.unwrap().first().cloned() else {
@@ -718,7 +810,10 @@ async fn event_history_is_read_through_get_events() {
                 _ => panic!("an event is a dictionary"),
             })
             .collect();
-        assert_eq!(args, vec![Value::List(vec![Value::Int(1)]), Value::List(vec![Value::Int(2)])]);
+        assert_eq!(
+            args,
+            vec![Value::List(vec![Value::Int(1)]), Value::List(vec![Value::Int(2)])]
+        );
         let newest = get_events(&session, subscription.subscription_id)
             .kwarg("reverse", true)
             .kwarg("limit", 1)
@@ -744,14 +839,24 @@ async fn event_history_is_read_through_get_events() {
             error(get_events(&reader, subscription.subscription_id).send().await.unwrap()).as_deref(),
             Some("wamp.error.not_authorized")
         );
-        // The realm authorizer can allow the subscription when the roles do not.
+        // A grant for a live subscription alone does not grant historical access.
         router
             .set_authorizer(
                 "realm",
-                Arc::new(|_, msg| {
-                    msg.message().as_any()
-                        .downcast_ref::<wampproto::messages::subscribe::Subscribe>()
-                        .is_some_and(|s| s.topic == "com.a")
+                Arc::new(|_, request| request.action == Action::Subscribe && request.uri == "com.a"),
+            )
+            .unwrap();
+        assert_eq!(
+            error(get_events(&reader, subscription.subscription_id).await.unwrap()).as_deref(),
+            Some("wamp.error.not_authorized")
+        );
+        router
+            .set_authorizer(
+                "realm",
+                Arc::new(|_, request| {
+                    matches!(request.action, Action::Subscribe | Action::History)
+                        && request.uri == "com.a"
+                        && request.matching == MatchPolicy::Exact
                 }),
             )
             .unwrap();
@@ -836,7 +941,7 @@ async fn event_history_is_read_by_topic_before_anyone_subscribes() {
             Some("wamp.error.invalid_argument")
         );
 
-        // The topic needs subscribe permission, from the roles or else the realm authorizer.
+        // Permission to call the procedure alone does not grant topic history access.
         let reader = router
             .connect_own("realm", "reader", "reader", Box::new(Codec::Json))
             .await
@@ -848,17 +953,17 @@ async fn event_history_is_read_by_topic_before_anyone_subscribes() {
         router
             .set_authorizer(
                 "realm",
-                Arc::new(|_, msg| {
-                    msg.message()
-                        .as_any()
-                        .downcast_ref::<wampproto::messages::subscribe::Subscribe>()
-                        .is_some_and(|s| s.topic == "com.b" && s.options.is_empty())
-                }),
+                Arc::new(|_, request| request.action == Action::History && request.uri == "com.b"),
             )
             .unwrap();
         assert_eq!(reader.history("com.b").await.unwrap().len(), 2);
 
         let plain = router.connect("plain", Box::new(Codec::Json), auth()).await.unwrap();
+        let registration = plain
+            .register("io.xconn.history", |_| async { RpcResult::default() })
+            .await
+            .unwrap();
+        assert!(registration.error.is_some());
         assert_eq!(
             uri(plain.history("com.b").await).as_deref(),
             Some("wamp.error.no_such_procedure")

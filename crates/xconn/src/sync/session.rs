@@ -53,8 +53,7 @@ impl Session {
     }
 
     /// Build a read of the events the router keeps for `topic`, without subscribing to it.
-    /// The realm must keep event history for the topic, and the session must be allowed to
-    /// call `io.xconn.history` and to subscribe to the topic.
+    /// Requires history access to the topic, independently of live subscription access.
     pub fn history(&self, topic: &str) -> super::requests::HistoryBuilder<'_> {
         let mut request = OutgoingRequest::new("io.xconn.history");
         request.args = Some(vec![topic.into()]);

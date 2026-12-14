@@ -170,7 +170,9 @@ realms:
   QUIC refuses to start.
 - `serializers` defaults to JSON, CBOR and MessagePack; list them to narrow it.
 - A permission's `match` is `prefix` by default, or `exact` or `wildcard`.
-  `allow` lists any of `call`, `register`, `publish` and `subscribe`.
+  `allow` lists any of `call`, `register`, `publish`, `subscribe` and `history`.
+  Grant `history` on a topic for `Session::history`. Grant `subscribe` separately
+  for live events.
 - A user logs in with each credential it has: `ticket`, `secret` (WAMP-CRA,
   optionally with `derive_secret`, `salt`, `iterations` and `keylen`) or
   `authorized_keys` (CryptoSign). Every user needs at least one.

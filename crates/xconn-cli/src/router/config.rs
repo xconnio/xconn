@@ -359,6 +359,7 @@ enum Action {
     Register,
     Publish,
     Subscribe,
+    History,
 }
 
 impl From<Action> for router::Action {
@@ -368,6 +369,7 @@ impl From<Action> for router::Action {
             Action::Register => Self::Register,
             Action::Publish => Self::Publish,
             Action::Subscribe => Self::Subscribe,
+            Action::History => Self::History,
         }
     }
 }
@@ -1709,12 +1711,21 @@ realms: {{realm1: {{{anonymous}roles: {{cli: [{{uri: '', allow: [call]}}]}}}}}}
             parse(&format!(
                 "version: '1'
 listen: {{websocket: 127.0.0.1:8080}}
-realms: {{realm1: {{anonymous_role: guest, roles: {{guest: []}}, event_history: {{{rules}}}}}}}
+realms:
+  realm1:
+    anonymous_role: guest
+    roles:
+      guest: [{{uri: com.a, allow: [history]}}]
+    event_history: {{{rules}}}
 "
             ))
         };
         let config =
             realm("rules: [{uri: com.a}, {uri: com.b., match: prefix, max_samples: 5, max_age_secs: 60}]").unwrap();
+        let permissions = config.realms[0].roles[0].rules().unwrap();
+        assert!(permissions[0].allows(router::Action::History, "com.a"));
+        assert!(!permissions[0].allows(router::Action::Subscribe, "com.a"));
+        assert!(!permissions[0].allows(router::Action::Call, "com.a"));
         let history = &config.realms[0].event_history;
         assert_eq!(history.max_bytes, wampproto::broker::DEFAULT_HISTORY_MAX_BYTES);
         let rules = &history.rules;

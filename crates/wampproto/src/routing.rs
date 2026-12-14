@@ -87,6 +87,26 @@ impl MatchPolicy {
             Self::Wildcard => wildcard_match(pattern, uri),
         }
     }
+
+    /// True when the grant covers the entire requested pattern.
+    pub fn covers(self, pattern: &str, policy: Self, uri: &str) -> bool {
+        match policy {
+            MatchPolicy::Exact => self.matches(pattern, uri),
+            MatchPolicy::Prefix => self == MatchPolicy::Prefix && uri.starts_with(pattern),
+            MatchPolicy::Wildcard => match self {
+                MatchPolicy::Exact => false,
+                MatchPolicy::Wildcard => pattern == uri,
+                MatchPolicy::Prefix => {
+                    // A prefix must end before the first wildcard component or glob.
+                    pattern.is_empty()
+                        || (uri.starts_with(pattern)
+                            && !pattern.starts_with('.')
+                            && !pattern.contains("..")
+                            && !pattern.contains(['*', '?', '[', '\\']))
+                }
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
