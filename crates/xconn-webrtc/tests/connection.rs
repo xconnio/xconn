@@ -109,13 +109,13 @@ async fn real_data_channels_and_multiple_streams() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let (a, b, local, remote) = pair().await;
         let payload = vec![42; MTU * 5];
-        let expected = payload.clone();
         let writer = tokio::spawn(async move {
             local.write_message(&payload).await.unwrap();
-            local
+            (local, payload)
         });
-        assert_eq!(remote.read_message().await.unwrap(), expected);
-        let local = writer.await.unwrap();
+        let received = remote.read_message().await.unwrap();
+        let (local, expected) = writer.await.unwrap();
+        assert_eq!(received, expected);
         remote.write_message(&[]).await.unwrap();
         assert!(local.read_message().await.unwrap().is_empty());
         let extra = a.open_channel("file").await.unwrap();
