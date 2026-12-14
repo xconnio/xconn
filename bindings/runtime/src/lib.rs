@@ -79,9 +79,7 @@ fn is_server_method(method: &str) -> bool {
             | "realm_remove"
             | "role_add"
             | "role_remove"
-            | "router_detach"
             | "router_new"
-            | "router_stop"
     )
 }
 
@@ -166,22 +164,10 @@ async fn dispatch_fields(f: HashMap<String, Value>) -> Result<resources::Output>
             plain(Value::Null)
         }
         "callbacks_new" | "callbacks_next" | "callbacks_reply" => callbacks::dispatch(&method, f).await,
-        "listen"
-        | "permission_match"
-        | "protocol_select"
-        | "realm_add"
-        | "realm_alias"
-        | "realm_authorizer"
-        | "realm_has"
-        | "realm_meta"
-        | "realm_remove"
-        | "role_add"
-        | "role_has"
-        | "role_remove"
-        | "router_detach"
-        | "router_new"
-        | "router_stop"
-        | "websocket_protocols" => router::dispatch(&method, f).await,
+        "listen" | "permission_match" | "realm_add" | "realm_alias" | "realm_authorizer" | "realm_has"
+        | "realm_meta" | "realm_remove" | "role_add" | "role_has" | "role_remove" | "router_new" => {
+            router::dispatch(&method, f).await
+        }
         _ => client::dispatch(&method, f).await,
     }
 }
