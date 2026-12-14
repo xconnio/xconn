@@ -915,8 +915,9 @@ async fn event_history_is_read_by_topic_before_anyone_subscribes() {
         }
 
         let events = session.history("com.b").await.unwrap();
-        let args: Vec<_> = events.iter().map(|e| e.args.clone()).collect();
-        assert_eq!(args, [vec![Value::Int(1)], vec![Value::Int(2)]]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].args, [Value::Int(1)]);
+        assert_eq!(events[1].args, [Value::Int(2)]);
         assert!(events[0].publication < events[1].publication);
         assert_eq!(events[0].topic, "com.b");
         assert!(events[0].timestamp.ends_with('Z'));
