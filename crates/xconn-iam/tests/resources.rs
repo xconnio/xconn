@@ -7,7 +7,7 @@ use uuid::Uuid;
 use xconn_iam::{
     Events,
     error::{ACCESS_NOT_FOUND, RESOURCE_EXISTS, RESOURCE_NOT_FOUND, USER_NOT_AUTHORIZED},
-    model::{Account, Resource, Role},
+    model::{Account, Principal, Resource, Role},
 };
 
 const ALICE: &str = "alice@example.com";
@@ -204,7 +204,7 @@ async fn access_keys_list_verified_accounts_with_unexpired_keys() {
     let bob_key = "d".repeat(64);
     h.iam.verify_login(BOB, &h.outbox.code(BOB), &bob_key).await.unwrap();
 
-    let mut keys = h.iam.access_keys(&laptop).await.unwrap();
+    let mut keys = h.iam.access_keys(&laptop, &[]).await.unwrap();
     keys.sort_by(|a, b| a.0.email.cmp(&b.0.email));
     let summary: Vec<_> = keys
         .iter()
@@ -212,8 +212,23 @@ async fn access_keys_list_verified_accounts_with_unexpired_keys() {
         .collect();
     assert_eq!(summary, [(ALICE, Role::Owner, 0), (BOB, Role::Member, 1)]);
 
+    // A key with its own role, listed only for the roles let into resources.
+    let files_key = "e".repeat(64);
+    h.iam
+        .grant_principal(BOB, &files_key, None, Some("files"))
+        .await
+        .unwrap();
+    let bob_keys = |keys: Vec<(Account, Role, Vec<Principal>)>| {
+        let (_, _, keys) = keys.into_iter().find(|(account, ..)| account.email == BOB).unwrap();
+        keys.into_iter().map(|key| key.role).collect::<Vec<_>>()
+    };
+    assert_eq!(bob_keys(h.iam.access_keys(&laptop, &[]).await.unwrap()), [None]);
+    let mut roles = bob_keys(h.iam.access_keys(&laptop, &["files".into()]).await.unwrap());
+    roles.sort();
+    assert_eq!(roles, [None, Some("files".into())]);
+
     h.advance_secs(31 * 24 * 60 * 60);
-    let keys = h.iam.access_keys(&laptop).await.unwrap();
+    let keys = h.iam.access_keys(&laptop, &[]).await.unwrap();
     let bob = keys.iter().find(|(account, ..)| account.email == BOB).unwrap();
     assert_eq!(bob.2.len(), 0, "an expired key is left out");
 }

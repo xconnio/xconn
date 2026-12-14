@@ -153,9 +153,14 @@ pub struct Roles {
     /// Trusted services, which may grant keys (`principal.grant`), look keys and resources up,
     /// and read any account by naming it (`email`). None disables it.
     pub service: Option<String>,
-    /// The roles a service may grant a key (`principal.grant` with `role`). A key with one
-    /// may only remove itself here; the realm's permissions for the role say what else it may call.
+    /// The roles a service may grant a key (`principal.grant` with `role`). A key with one may
+    /// read who it is (`account.get`), and rotate and remove itself, but not list the account's
+    /// keys or its access; the realm's permissions for the role say which of those, and what
+    /// else, it may call.
     pub key_roles: Vec<String>,
+    /// The key roles let into resources, of `key_roles`: only these may list the account's
+    /// resources (`resource.list`), whose realms they join.
+    pub resource_key_roles: Vec<String>,
 }
 
 /// Serves an [`Iam`] as WAMP procedures. The hosting realm must disclose callers;
@@ -259,7 +264,10 @@ async fn handle(
                 .await?;
             account_value(&account)
         }
-        Procedure::Get => account_value(&iam.account(&subject(invocation, roles, &params)?).await?),
+        Procedure::Get => account_value(
+            &iam.account(&subject(invocation, roles, &params, |r| &r.key_roles)?)
+                .await?,
+        ),
         Procedure::Update => {
             let name = params.optional_string("name")?;
             let password = params.optional_string("password")?;
@@ -327,7 +335,9 @@ async fn handle(
             principal_value(&principal)
         }
         Procedure::ListPrincipals => {
-            let principals = iam.principals(&subject(invocation, roles, &params)?).await?;
+            let principals = iam
+                .principals(&subject(invocation, roles, &params, no_key_roles)?)
+                .await?;
             Value::List(principals.iter().map(principal_value).collect())
         }
         Procedure::RotatePrincipal => {
@@ -408,7 +418,9 @@ async fn handle(
             resource_value(&resource, Some(Role::Owner))
         }
         Procedure::ListResources => {
-            let resources = iam.resources(&subject(invocation, roles, &params)?).await?;
+            let resources = iam
+                .resources(&subject(invocation, roles, &params, |r| &r.resource_key_roles)?)
+                .await?;
             let values = resources
                 .iter()
                 .map(|(resource, role)| resource_value(resource, Some(*role)));
@@ -446,7 +458,10 @@ async fn handle(
         }
         Procedure::GetAccess => {
             let access = iam
-                .my_access(&subject(invocation, roles, &params)?, params.uuid("resource_id")?)
+                .my_access(
+                    &subject(invocation, roles, &params, no_key_roles)?,
+                    params.uuid("resource_id")?,
+                )
                 .await?;
             access_value(&access, None)
         }
@@ -661,14 +676,27 @@ fn trusted(invocation: &Invocation, roles: Option<&Roles>) -> Result<(), IamErro
     Ok(())
 }
 
-/// The account a read is for: the caller's, or the one a trusted service names.
-fn subject(invocation: &Invocation, roles: Option<&Roles>, params: &Params) -> Result<String, IamError> {
+fn no_key_roles(_: &Roles) -> &[String] {
+    &[]
+}
+
+/// The account a read is for: the caller's, or the one a trusted service names, or for a key
+/// with one of the `key_roles` given, its own.
+fn subject(
+    invocation: &Invocation,
+    roles: Option<&Roles>,
+    params: &Params,
+    key_roles: fn(&Roles) -> &[String],
+) -> Result<String, IamError> {
     match params.optional_string("email")? {
         Some(email) => {
             trusted(invocation, roles)?;
             Ok(email)
         }
-        None => caller(invocation, roles),
+        None => caller(invocation, roles).or_else(|error| {
+            let key_role = roles.is_some_and(|roles| key_roles(roles).iter().any(|role| has_role(invocation, role)));
+            if key_role { authid(invocation) } else { Err(error) }
+        }),
     }
 }
 

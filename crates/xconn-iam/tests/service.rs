@@ -252,7 +252,7 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             disclose_caller: true,
             ..Default::default()
         };
-        for role in ["user", "password"] {
+        for role in ["user", "password", "share", "files"] {
             config.roles.insert(role.into(), vec![xconn::router::Permission::all()]);
         }
         router.add_realm("lab", config).unwrap();
@@ -266,7 +266,8 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             account: "user".into(),
             password: Some("password".into()),
             service: Some("trusted".into()),
-            key_roles: vec!["share".into()],
+            key_roles: vec!["share".into(), "files".into()],
+            resource_key_roles: vec!["files".into()],
         };
         let service = IamService::start(connect("trusted").await.unwrap(), h.iam.clone(), None, Some(roles))
             .await
@@ -283,6 +284,42 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             get(connect("password").await.unwrap()).await,
             Err(error::USER_NOT_AUTHORIZED.into())
         );
+        assert!(
+            get(connect("share").await.unwrap()).await.is_ok(),
+            "a key role reads its own account"
+        );
+        let update = call(
+            &connect("share").await.unwrap(),
+            "io.xconn.iam.account.update",
+            vec!["Mallory".into()],
+            HashMap::new(),
+        )
+        .await;
+        assert_eq!(update, Err(error::USER_NOT_AUTHORIZED.into()), "but changes nothing");
+        let list = |role| async move {
+            call(
+                &connect(role).await.unwrap(),
+                "io.xconn.iam.resource.list",
+                vec![],
+                HashMap::new(),
+            )
+            .await
+        };
+        // The account isn't verified, so the list itself is refused, past the role check.
+        assert_eq!(
+            list("files").await,
+            Err(error::USER_NOT_VERIFIED.into()),
+            "a key role let into resources may list them"
+        );
+        assert_eq!(
+            list("share").await,
+            Err(error::USER_NOT_AUTHORIZED.into()),
+            "others don't"
+        );
+        for procedure in ["io.xconn.iam.principal.list", "io.xconn.iam.resource.access.get"] {
+            let read = call(&connect("share").await.unwrap(), procedure, vec![], HashMap::new()).await;
+            assert_eq!(read, Err(error::USER_NOT_AUTHORIZED.into()), "nor sees {procedure}");
+        }
         let get_for = |session: Session| async move {
             call(&session, "io.xconn.iam.account.get", vec![EMAIL.into()], HashMap::new()).await
         };
@@ -294,6 +331,11 @@ async fn a_service_role_keeps_other_identities_off_accounts() {
             get_for(connect("user").await.unwrap()).await,
             Err(error::USER_NOT_AUTHORIZED.into()),
             "an account can't name another"
+        );
+        assert_eq!(
+            get_for(connect("share").await.unwrap()).await,
+            Err(error::USER_NOT_AUTHORIZED.into()),
+            "nor can a key role"
         );
         let password = connect("password").await.unwrap();
         let login = call(
