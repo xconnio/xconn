@@ -158,6 +158,7 @@ permissions the role lacks. Each check retains the original call in
 | `wamp.error.no_such_procedure` | History is disabled in the realm. |
 | `wamp.error.no_such_subscription` | No subscription has the given ID. |
 | `wamp.error.invalid_argument` | A missing topic or subscription ID, or a filter of the wrong type or a `limit` below 1. |
+| `io.xconn.error.history_too_large` | The encoded reply exceeds the negotiated transport limit. Retry with a smaller `limit` or a narrower time range. |
 
 `io.xconn.history` is reserved even when history is disabled. In that case
 the router returns `wamp.error.no_such_procedure` and routes

@@ -37,6 +37,40 @@ fn blocking_api_uses_shared_runtime() {
 }
 
 #[test]
+fn oversized_history_can_be_retried_on_the_same_connection() {
+    use xconn::sync::router::{EventHistory, HistoryRule};
+    let router = Router::new();
+    router
+        .add_realm(
+            "test",
+            RealmConfig {
+                event_history: EventHistory::new().rule(HistoryRule::exact("a").max_samples(2)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let server = router.rawsocket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let client = Client::new(
+        Box::new(Codec::Json),
+        Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
+    )
+    .connect(&format!("rs://{}", server.local_addr()), "test")
+    .unwrap();
+    for _ in 0..2 {
+        client
+            .publish("a")
+            .arg("a".repeat(540000))
+            .option("acknowledge", true)
+            .send()
+            .unwrap();
+    }
+    let err = client.history("a").send().unwrap_err();
+    assert_eq!(err.application.unwrap().uri, "io.xconn.error.history_too_large");
+    assert_eq!(client.history("a").limit(1).send().unwrap().len(), 1);
+    router.close();
+}
+
+#[test]
 fn blocking_history_reads_compact_payloads_across_codecs() {
     use xconn::sync::router::{EventHistory, HistoryRule};
 
