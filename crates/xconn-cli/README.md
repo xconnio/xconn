@@ -349,12 +349,24 @@ iam:
     ticket: com.example.ticket.check   # optional
     forward: [com.example.share.authorize]   # optional
     meta_api: true               # wamp.session.* events and procedures, as a realm's meta_api
+    key_roles: [files]           # optional; key roles let into resources, see below
 ```
+
+Only keys the IAM service issued sign in with a role of `iam.key_roles` on
+the IAM realm: no anonymous login or static user there may have one.
+
+A key with its own role (`iam.key_roles`) isn't let into resource realms,
+unless its role is in `resources.key_roles`: then it joins the resources its
+account may access with that role rather than the account's, and `roles`
+must give the role permissions of its own. A site whose key may only use
+part of a resource, such as only its files, gets such a key. It joins with
+that role whatever the account's own role there, so keep its permissions
+within what `member` may do.
 
 With `ticket`, a client may also join with a ticket. The router calls the
 procedure in the IAM realm with `[authid, ticket, realm]`; it returns
 `{authid, authrole}` or an error. The role must be one of the extra roles,
-not `owner`, `admin`, `member` or `resource`.
+not `owner`, `admin`, `member`, `resource` or one of `resources.key_roles`.
 
 Procedures in `forward` can be called in each resource's realm while it is
 open; the router calls the same procedure in the IAM realm, where a service
@@ -366,7 +378,11 @@ the same URIs. A forwarded call fails after 30 seconds.
 
 In its realm, the resource can call `<prefix>.resource.access.keys` for each
 account with access, as `{authid, authrole, authorized_keys,
-key_expires_at}`, and subscribe to `<prefix>.resource.access.on_change`
+key_expires_at}`. An account with only role keys still gets an entry, with
+empty `authorized_keys`. Keys with a role let in (`resources.key_roles`) are
+left out by default, since a resource may keep one entry per `authid`. Pass the
+keyword `key_roles: true` to get them too, each role in an entry of its own
+with that role and the same `authid`. It can also subscribe to `<prefix>.resource.access.on_change`
 (`[email, role or null]`) to refetch when an account's access or keys change.
 Revoking access or changing a role ends that account's sessions there.
 

@@ -1605,16 +1605,24 @@ realms:
         - {uri: io.xconn.iam., allow: [call, subscribe]}
       share:
         - {uri: io.xconn.iam., allow: [call]}
+      files:
+        - {uri: io.xconn.iam.principal., allow: [call]}
     users:
       - {authid: backend, role: backend, ticket: backend-secret}
 iam:
   realm: realm
   role: user
   service_role: backend
-  key_roles: [share]
+  key_roles: [share, files]
   sender: {procedure: test.email.send}
   resources:
-    roles: {owner: [], admin: [], member: [], resource: []}
+    key_roles: [files]
+    roles:
+      owner: []
+      admin: []
+      member: []
+      resource: [{uri: io.xconn.iam.resource.access.keys, match: exact, allow: [call]}]
+      files: []
 ",
         )
         .unwrap();
@@ -1743,10 +1751,14 @@ iam:
         let share = connect(signer("62"), "realm".into()).await.unwrap();
         assert_eq!(share.details().authid(), email);
         assert_eq!(share.details().auth_role(), "share");
+        assert!(
+            call(&share, "io.xconn.iam.account.get", vec![]).await.is_ok(),
+            "it reads its own account, as its role's permissions allow"
+        );
         assert_eq!(
-            call(&share, "io.xconn.iam.account.get", vec![]).await,
+            call(&share, "io.xconn.iam.account.update", vec!["Mallory".into()]).await,
             Err("io.xconn.error.user_not_authorized".into()),
-            "the account's own procedures need the account role"
+            "but changing it needs the account role"
         );
         assert_eq!(
             call(&share, "io.xconn.iam.principal.delete", vec![public_key("63").into()]).await,
@@ -1760,6 +1772,49 @@ iam:
         );
         let offline = connect(signer("41"), realm.clone()).await.unwrap_err().to_string();
         assert!(offline.contains("resource_offline"), "{offline}");
+
+        // A key role let into resources joins its account's, with its own role.
+        grant("files", "65").await.unwrap();
+        let machine_signer =
+            Box::new(CryptoSignAuthenticator::try_new("machine-1", &"51".repeat(32), HashMap::new()).unwrap());
+        let laptop = connect(machine_signer, realm.clone()).await.unwrap();
+        let files = connect(signer("65"), realm.clone()).await.unwrap();
+        assert_eq!(files.details().authid(), email);
+        assert_eq!(files.details().auth_role(), "files");
+        let listed = |with_key_roles: bool| {
+            let kwargs = HashMap::from([("key_roles".to_owned(), Value::Bool(with_key_roles))]);
+            let laptop = laptop.clone();
+            async move {
+                let reply = laptop
+                    .call("io.xconn.iam.resource.access.keys")
+                    .kwargs(kwargs)
+                    .send()
+                    .await
+                    .unwrap();
+                match reply.args.unwrap_or_default().into_iter().next() {
+                    Some(Value::List(entries)) => entries,
+                    other => panic!("expected a list: {other:?}"),
+                }
+            }
+        };
+        let roles = |entries: &[Value]| entries.iter().map(|entry| field(entry, "authrole")).collect::<Vec<_>>();
+        assert_eq!(
+            roles(&listed(false).await),
+            [Value::Str("owner".into())],
+            "left out for a resource that doesn't ask"
+        );
+        let entries = listed(true).await;
+        assert_eq!(
+            roles(&entries),
+            [Value::Str("owner".into()), Value::Str("files".into())]
+        );
+        assert_eq!(
+            field(&entries[1], "authorized_keys"),
+            Value::List(vec![public_key("65").into()]),
+            "only the files key, not the share keys"
+        );
+        files.leave().await.unwrap();
+        laptop.leave().await.unwrap();
         // Replacing or removing a key ends its sessions, this one included, so the reply may not arrive.
         let rotate = vec![public_key("62").into(), public_key("64").into()];
         let _ = share.call("io.xconn.iam.principal.rotate").args(rotate).send().await;
@@ -1821,15 +1876,20 @@ realms:
         - {uri: test.share.authorize, match: exact, allow: [register]}
       user:
         - {uri: io.xconn.iam., allow: [call]}
+      files: []
+      backend: []
 iam:
   realm: realm
   role: user
+  service_role: backend
+  key_roles: [files]
   sender: {procedure: test.email.send}
   resources:
     grace: 1
     ticket: test.ticket.check
     forward: [test.share.authorize]
     meta_api: true
+    key_roles: [files]
     roles:
       owner: [{uri: app., allow: [call]}]
       admin: [{uri: app., allow: [call]}]
@@ -1840,6 +1900,7 @@ iam:
         - {uri: test.share.authorize, match: exact, allow: [call]}
         - {uri: wamp.session.on_leave, match: exact, allow: [subscribe]}
       guest: [{uri: app.echo, match: exact, allow: [call]}]
+      files: [{uri: app.echo, match: exact, allow: [call]}]
 ",
         )
         .unwrap();
@@ -1886,7 +1947,7 @@ iam:
                     return RpcResult::error("test.error.args");
                 };
                 let role = match ticket.as_str() {
-                    "guest" | "owner" => ticket.clone(),
+                    "guest" | "owner" | "files" => ticket.clone(),
                     _ => return RpcResult::error("test.error.ticket"),
                 };
                 RpcResult::arg(Value::Dict(HashMap::from([
@@ -1987,6 +2048,7 @@ iam:
             connect(ticket("owner"), realm.clone()).await.is_err(),
             "a ticket gives no account role"
         );
+        assert!(connect(ticket("files"), realm.clone()).await.is_err(), "nor a key role");
 
         let owner = connect(signer("", "a1"), realm.clone()).await.unwrap();
         assert_eq!(owner.details().auth_role(), "owner");

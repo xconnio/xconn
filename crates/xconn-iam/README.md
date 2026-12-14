@@ -8,6 +8,8 @@ let roles = Roles {
     account: "user".into(),
     password: Some("password".into()),
     service: None,
+    key_roles: Vec::new(),
+    resource_key_roles: Vec::new(),
 };
 
 let service = IamService::start(session, iam, None, Some(roles)).await?;
@@ -71,9 +73,14 @@ account whose email is the caller's authid.
   with a `device_id`.
 - A key granted with a `role` (one of `Roles::key_roles`) signs in with that
   role instead of the account's, for a site that needs only part of the
-  account. It may rotate and remove itself; the realm's permissions for the
-  role say what else it may call. It isn't admitted to resource realms, and
-  stops signing in if its role leaves `key_roles`.
+  account. It may read who it is (`account.get`), and rotate and remove itself,
+  but not list the account's keys (`principal.list`) or read its access
+  (`resource.access.get`), nor change anything. Only one of
+  `Roles::resource_key_roles`, let into resources, may list them
+  (`resource.list`); the realm's permissions for the role say which of those, and what
+  else, it may call. It stops signing in if its role leaves
+  `key_roles`. `Iam::access_keys` leaves it out unless its role is one the
+  caller lets into resources.
 - Keys from `verify` and `login.verify` expire after `IssuedKeys::ttl` (30
   days). Rotation renews them up to `IssuedKeys::max_lifetime` (90 days) from
   first issue; after that, or once expired, the device signs in with a code.

@@ -173,8 +173,13 @@ impl Iam {
             .map(|access| access.role))
     }
 
-    /// Verified accounts only, with their unexpired keys. Keys with their own role are left out.
-    pub async fn access_keys(&self, resource: &Resource) -> Result<Vec<(Account, Role, Vec<Principal>)>, IamError> {
+    /// Verified accounts only, with their unexpired keys. Keys with their own role are left out,
+    /// but for those with one of `key_roles`, the roles let into resources.
+    pub async fn access_keys(
+        &self,
+        resource: &Resource,
+        key_roles: &[String],
+    ) -> Result<Vec<(Account, Role, Vec<Principal>)>, IamError> {
         let now = self.now();
         let mut keys = Vec::new();
         for access in self.store.accesses(resource.id).await? {
@@ -187,7 +192,7 @@ impl Iam {
             let principals = self.store.principals(account.id).await?;
             let principals = principals
                 .into_iter()
-                .filter(|key| key.role.is_none() && !key.is_expired(now))
+                .filter(|key| key.role.as_ref().is_none_or(|role| key_roles.contains(role)) && !key.is_expired(now))
                 .collect();
             keys.push((account, access.role, principals));
         }

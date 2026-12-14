@@ -81,6 +81,11 @@ impl IamRouter {
             password: config.password_role.clone(),
             service: config.service_role.clone(),
             key_roles: config.key_roles.clone(),
+            resource_key_roles: config
+                .resources
+                .as_ref()
+                .map(|r| r.key_roles.clone())
+                .unwrap_or_default(),
         };
         let service = IamService::start(session.clone(), iam.clone(), Some(&prefix), Some(roles)).await?;
         let sign_in = Arc::new(SignIn {
@@ -256,6 +261,8 @@ struct ResourceRealms {
     forward: Vec<String>,
     meta_api: bool,
     roles: HashMap<String, Vec<Rule>>,
+    /// Key roles let in, with that role.
+    key_roles: Arc<Vec<String>>,
     grace: Duration,
     prefix: String,
     sessions: ResourceSessions,
@@ -315,6 +322,7 @@ impl ResourceRealms {
             forward: config.forward.clone(),
             meta_api: config.meta_api,
             roles,
+            key_roles: Arc::new(config.key_roles.clone()),
             grace: Duration::from_secs(config.grace),
             prefix: events.prefix.clone(),
             sessions: events.sessions.clone(),
@@ -446,10 +454,14 @@ impl ResourceRealms {
     async fn serve_access_keys(&self, session: &Session, realm: &str) -> std::result::Result<(), xconn::Error> {
         let iam = self.sign_in.iam.clone();
         let realm = realm.to_owned();
+        let key_roles = self.key_roles.clone();
         let registered = session
-            .register(&format!("{}.resource.access.keys", self.prefix), move |_| {
-                let (iam, realm) = (iam.clone(), realm.clone());
-                async move { access_keys(&iam, &realm).await }
+            .register(&format!("{}.resource.access.keys", self.prefix), move |invocation| {
+                let (iam, realm, key_roles) = (iam.clone(), realm.clone(), key_roles.clone());
+                // Only to a resource that asks: one that keeps an entry per authid would let a
+                // key role's entry replace its account's.
+                let asked = invocation.kwargs.get("key_roles") == Some(&Value::Bool(true));
+                async move { access_keys(&iam, &realm, if asked { &key_roles } else { &[] }).await }
             })
             .send()
             .await?;
@@ -521,8 +533,9 @@ impl ResourceRealms {
         else {
             return Err(denied());
         };
-        // Tickets grant guest roles only.
-        let guest = !matches!(role.as_str(), RESOURCE_ROLE | IAM_ROLE | "owner" | "admin" | "member");
+        // Tickets grant guest roles only: not a key role, which only the account's own key has.
+        let guest = !matches!(role.as_str(), RESOURCE_ROLE | IAM_ROLE | "owner" | "admin" | "member")
+            && !self.key_roles.contains(role);
         if *authid != request.authid || !guest || !self.roles.contains_key(role) {
             return Err(denied());
         }
@@ -579,26 +592,47 @@ async fn forward(control: &Session, uri: &str, realm: &str, invocation: Invocati
     }
 }
 
-async fn access_keys(iam: &Iam, realm: &str) -> RpcResult {
+async fn access_keys(iam: &Iam, realm: &str, key_roles: &[String]) -> RpcResult {
     let keys = match iam.resource_for_realm(realm).await {
-        Ok(Some(resource)) => iam.access_keys(&resource).await,
+        Ok(Some(resource)) => iam.access_keys(&resource, key_roles).await,
         Ok(None) => Ok(Vec::new()),
         Err(error) => Err(error),
     };
     match keys {
-        Ok(keys) => RpcResult::arg(Value::List(keys.iter().map(access_entry).collect())),
+        Ok(keys) => RpcResult::arg(Value::List(keys.iter().flat_map(access_entries).collect())),
         Err(error) => RpcResult::error(error.uri),
     }
 }
 
-fn access_entry((account, role, principals): &(Account, Role, Vec<Principal>)) -> Value {
+/// An account's keys with its role, and those with a role of their own with that role, each
+/// role's in an entry of its own.
+fn access_entries((account, role, principals): &(Account, Role, Vec<Principal>)) -> Vec<Value> {
+    let mut roles: Vec<Option<&str>> = vec![None];
+    for key in principals {
+        if !roles.contains(&key.role.as_deref()) {
+            roles.push(key.role.as_deref());
+        }
+    }
+    roles
+        .into_iter()
+        .map(|key_role| {
+            let keys: Vec<_> = principals
+                .iter()
+                .filter(|key| key.role.as_deref() == key_role)
+                .collect();
+            access_entry(account, key_role.unwrap_or(role.as_str()), &keys)
+        })
+        .collect()
+}
+
+fn access_entry(account: &Account, role: &str, principals: &[&Principal]) -> Value {
     let keys = principals.iter().map(|key| Value::Str(key.public_key.clone()));
     let expiries = principals
         .iter()
         .filter_map(|key| Some((key.public_key.clone(), Value::Int(key.expires_at?))));
     Value::Dict(HashMap::from([
         ("authid".into(), Value::Str(account.email.clone())),
-        ("authrole".into(), Value::Str(role.as_str().into())),
+        ("authrole".into(), Value::Str(role.into())),
         ("authorized_keys".into(), Value::List(keys.collect())),
         ("key_expires_at".into(), Value::Dict(expiries.collect())),
     ]))
@@ -632,9 +666,11 @@ impl AsyncAuthenticator for ResourceRealms {
         if request.method == "wampcra" && !self.passwords {
             return Err(denied());
         }
-        let (account, cra) = match self.sign_in.account(request).await? {
-            (account, Credential::Password(cra)) => (account, Some(cra)),
-            (account, Credential::Key(None)) => (account, None),
+        let (account, cra, key_role) = match self.sign_in.account(request).await? {
+            (account, Credential::Password(cra)) => (account, Some(cra), None),
+            (account, Credential::Key(None)) => (account, None, None),
+            // Let in with its own role, where its account has access.
+            (account, Credential::Key(Some(role))) if self.key_roles.contains(&role) => (account, None, Some(role)),
             // Granted for one purpose on the IAM realm, not to reach resources.
             (_, Credential::Key(Some(_))) => return Err(denied()),
         };
@@ -644,7 +680,7 @@ impl AsyncAuthenticator for ResourceRealms {
         })?;
         // A closed realm is reported by `resolve`, once the account has proven itself.
         let role = role.ok_or_else(denied)?;
-        Ok(response(account, role.as_str(), cra))
+        Ok(response(account, key_role.as_deref().unwrap_or(role.as_str()), cra))
     }
 }
 
@@ -824,6 +860,7 @@ mod tests {
             ticket: None,
             forward: Vec::new(),
             meta_api: false,
+            key_roles: Vec::new(),
         };
         let sign_in = Arc::new(SignIn {
             iam: iam.clone(),

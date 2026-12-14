@@ -266,6 +266,10 @@ pub struct IamResources {
     /// Session meta events and procedures in the resources' realms, as a realm's `meta_api`.
     #[serde(default)]
     pub meta_api: bool,
+    /// Key roles (`iam.key_roles`) let into the resources their account may access, with that
+    /// role there: a role of `roles`, which says what it may do.
+    #[serde(default)]
+    pub key_roles: Vec<String>,
 }
 
 fn resource_grace() -> u64 {
@@ -655,6 +659,15 @@ impl Config {
                 if other.contains(&Some(role)) {
                     return Err(format!("iam key role {role} must differ from the account and service roles").into());
                 }
+                // Only IAM-issued keys sign in with it here: the account reads trust its role and authid.
+                let auth = &self.authenticators;
+                let static_login = [&auth.anonymous, &auth.ticket, &auth.wampcra, &auth.cryptosign]
+                    .into_iter()
+                    .flatten()
+                    .any(|item| item.realm == iam.realm && &item.role == role);
+                if static_login {
+                    return Err(format!("iam key role {role} is reserved for IAM-issued keys on {}", iam.realm).into());
+                }
             }
             if iam.prefix.as_deref().is_some_and(|prefix| !valid_uri(prefix)) {
                 return Err("iam prefix must be a URI".into());
@@ -680,6 +693,22 @@ impl Config {
                 }
                 for role in &resources.roles {
                     role.rules()?;
+                    // Else a ticket could grant it, and pass for the account's own key.
+                    if iam.key_roles.contains(&role.name) && !resources.key_roles.contains(&role.name) {
+                        return Err(format!(
+                            "iam resources role {} is an iam key role: list it in resources key_roles",
+                            role.name
+                        )
+                        .into());
+                    }
+                }
+                for role in &resources.key_roles {
+                    if !iam.key_roles.contains(role) {
+                        return Err(format!("iam resources key role {role} is not one of iam key_roles").into());
+                    }
+                    if RESOURCE_ROLES.contains(&role.as_str()) || !names.contains(role.as_str()) {
+                        return Err(format!("iam resources key role {role} needs a role of its own in roles").into());
+                    }
                 }
             }
         }
@@ -1453,6 +1482,26 @@ iam: {{{iam}}}
         };
         let guests = resources(", guest: []", ", ticket: com.example.ticket");
         assert!(config(disclose, &guests).is_ok());
+        let keyed = "disclose_caller: true, roles: {user: [], backend: [], files: []}";
+        let key_roles = |valid: &str, roles: &str, let_in: &str| {
+            format!(
+                "{valid}, service_role: backend, key_roles: [files], resources: \
+                 {{roles: {{owner: [], admin: [], member: [], resource: []{roles}}}, key_roles: [{let_in}]}}"
+            )
+        };
+        assert!(config(keyed, &key_roles(valid, ", files: []", "files")).is_ok());
+        for (iam, error) in [
+            (key_roles(valid, "", "files"), "needs a role of its own"),
+            (key_roles(valid, ", share: []", "share"), "is not one of iam key_roles"),
+            (key_roles(valid, "", "member"), "is not one of iam key_roles"),
+            (key_roles(valid, ", files: []", ""), "list it in resources key_roles"),
+        ] {
+            let message = config(keyed, &iam).err().map(|error| error.to_string());
+            assert!(
+                message.as_deref().is_some_and(|message| message.contains(error)),
+                "{iam}: {message:?}"
+            );
+        }
 
         for (realm, iam, error) in [
             ("roles: {user: []}", valid, "requires disclose_caller"),
@@ -1639,6 +1688,40 @@ realms: {{realm1: {{anonymous_role: guest, roles: {{guest: [{{uri: '', allow: [c
             assert!(
                 error.contains(&format!("is replaced by {replacement}")),
                 "{text}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn iam_key_roles_are_only_for_iam_issued_keys_on_the_iam_realm() {
+        let config = |iam_realm: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {{websocket: 127.0.0.1:8080}}
+realms:
+  realm1: {{disclose_caller: true, roles: {{user: [], backend: [], files: []}}{iam_realm}}}
+  realm2: {{anonymous_role: files, roles: {{files: []}}, users: [{{authid: alice@example.com, role: files, ticket: t}}]}}
+iam: {{realm: realm1, role: user, service_role: backend, key_roles: [files], sender: log}}
+"
+            ))
+        };
+        assert!(config("").is_ok(), "the same role name is fine on another realm");
+        for (login, what) in [
+            (
+                ", anonymous_role: files, anonymous_authid: alice@example.com",
+                "anonymous",
+            ),
+            (
+                ", users: [{authid: alice@example.com, role: files, ticket: t}]",
+                "static user",
+            ),
+        ] {
+            let message = config(login).err().map(|error| error.to_string());
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("reserved for IAM-issued keys")),
+                "{what}: {message:?}"
             );
         }
     }
