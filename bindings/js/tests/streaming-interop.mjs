@@ -1,16 +1,4 @@
-function check(condition, message) {
-    if (!condition) throw new Error(message);
-}
-
-async function failure(operation, fragment) {
-    try {
-        await operation();
-    } catch (error) {
-        check(String(error).includes(fragment), `Expected ${fragment}, got ${error}`);
-        return error;
-    }
-    throw new Error(`Expected ${fragment}`);
-}
+import { check, rejectsWithMessage } from "./helpers.mjs";
 
 export async function exerciseStreamingInterop(api, uri, variant) {
     if (!uri) return { skipped: "ci/test-browser.sh builds the Rust peer" };
@@ -55,7 +43,7 @@ export async function exerciseStreamingInterop(api, uri, variant) {
             try {
                 const before = await failed.receive();
                 check(before.progress && before.args[0] === "before-error", "progress before error was lost");
-                const error = await failure(() => failed.receive(), "example.failure");
+                const error = await rejectsWithMessage(() => failed.receive(), "example.failure");
                 check(
                     error instanceof api.ApplicationError && error.args[0] === "detail" && error.kwargs.enabled,
                     "Rust error payload changed",
@@ -74,7 +62,7 @@ export async function exerciseStreamingInterop(api, uri, variant) {
                 try {
                     check((await waiting.receive()).args[0] === "started", "Rust handler did not start");
                     if (kind === "cancel") await waiting.close();
-                    await failure(() => waiting.receive(), kind === "cancel" ? "cancelled" : "timed out");
+                    await rejectsWithMessage(() => waiting.receive(), kind === "cancel" ? "cancelled" : "timed out");
                     const deadline = Date.now() + 3000;
                     while (!(await session.call("rust.peer.cancelled").arg(token).send()).args[0]) {
                         check(Date.now() < deadline, "Rust handler did not observe cancellation");

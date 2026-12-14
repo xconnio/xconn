@@ -1,16 +1,4 @@
-function check(condition, message) {
-    if (!condition) throw new Error(message);
-}
-
-async function rejects(operation, fragment) {
-    try {
-        await operation();
-    } catch (error) {
-        check(String(error).includes(fragment), `Expected ${fragment}, got ${error}`);
-        return error;
-    }
-    throw new Error(`Expected rejection: ${fragment}`);
-}
+import { check, rejectsWithMessage } from "./helpers.mjs";
 
 export async function exerciseStreaming(api, uri) {
     if (!uri) return { skipped: true };
@@ -24,16 +12,16 @@ export async function exerciseStreaming(api, uri) {
             .send();
         const request = session.call("js.stream.duplex").arg("first");
         const call = await request.stream({ progressiveInput: true });
-        await rejects(() => request.stream(), "already started");
-        await rejects(() => request.send(), "already started");
-        await rejects(() => request, "already started");
+        await rejectsWithMessage(() => request.stream(), "already started");
+        await rejectsWithMessage(() => request.send(), "already started");
+        await rejectsWithMessage(() => request, "already started");
         const sentRequest = session.call("echo").arg("done");
         await sentRequest.send();
-        await rejects(() => sentRequest.stream(), "already started");
+        await rejectsWithMessage(() => sentRequest.stream(), "already started");
         const first = await call.receive();
         check(first.progress && first.args[0] === "first", "initial input was lost");
         const receiving = call.receive();
-        await rejects(() => call.receive(), "pending");
+        await rejectsWithMessage(() => call.receive(), "pending");
         await call.write(["second"]);
         check((await receiving).args[0] === "second", "duplex send blocked on receive");
         await call.end(["last"]);
@@ -44,7 +32,7 @@ export async function exerciseStreaming(api, uri) {
             "final result not delivered exactly once",
         );
         check(frames[1].args[0] === "done" && (await call.receive()) === null, "completion was lost");
-        await rejects(() => call.write([]), "finished");
+        await rejectsWithMessage(() => call.write([]), "finished");
 
         for (const progressiveInput of [false, true]) {
             for (const progressiveResults of [false, true]) {
@@ -80,7 +68,7 @@ export async function exerciseStreaming(api, uri) {
             })
             .send();
         const failed = await session.call("js.stream.fail").stream();
-        const error = await rejects(() => failed.receive(), "example.failure");
+        const error = await rejectsWithMessage(() => failed.receive(), "example.failure");
         check(error instanceof api.ApplicationError && error.args[0] === "detail", "application error payload lost");
         check((await failed.receive()) === null, "application error delivered twice");
 
@@ -98,11 +86,11 @@ export async function exerciseStreaming(api, uri) {
             check(frame.args[0] === "started", "unexpected progress");
             break;
         }
-        await rejects(() => waiting.receive(), "cancelled");
+        await rejectsWithMessage(() => waiting.receive(), "cancelled");
         check((await waiting.receive()) === null, "cancellation delivered twice");
         const timed = await session.call("js.stream.wait").timeout(30).stream();
         await timed.receive();
-        await rejects(() => timed.receive(), "timed out");
+        await rejectsWithMessage(() => timed.receive(), "timed out");
 
         let floodSent;
         const sent = new Promise((resolve) => {
@@ -120,11 +108,11 @@ export async function exerciseStreaming(api, uri) {
         // An ordinary call is a barrier after the flood handler sends its frames.
         await session.call("echo").arg("healthy").send();
         await flood.receive();
-        await rejects(() => flood.receive(), "overflow");
+        await rejectsWithMessage(() => flood.receive(), "overflow");
         check((await session.call("echo").arg("healthy").send()).args[0] === "healthy", "stream failure broke session");
-        await rejects(() => session.call("echo").stream({ bufferSize: 0 }), "buffer");
+        await rejectsWithMessage(() => session.call("echo").stream({ bufferSize: 0 }), "buffer");
         await session.close();
-        await rejects(() => session.call("echo").stream(), "closed");
+        await rejectsWithMessage(() => session.call("echo").stream(), "closed");
         return { duplex: true, errors: true, cancellation: true, overflow: true };
     } finally {
         if (session.isConnected()) await session.close();

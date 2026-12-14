@@ -1,27 +1,6 @@
+import { check, deferred, rejects } from "./helpers.mjs";
+
 // Runs unchanged against the installed browser package in Node and Chromium.
-function check(condition, message) {
-    if (!condition) throw new Error(message);
-}
-
-function deferred() {
-    let resolve, reject;
-    const promise = new Promise((yes, no) => {
-        resolve = yes;
-        reject = no;
-    });
-    return { promise, resolve, reject };
-}
-
-async function rejects(action, predicate, message) {
-    try {
-        await action();
-    } catch (error) {
-        check(predicate(error), `${message}: unexpected ${String(error)}`);
-        return error;
-    }
-    throw new Error(`${message}: operation succeeded`);
-}
-
 export async function exercise(api, variant, uri) {
     const {
         Client,

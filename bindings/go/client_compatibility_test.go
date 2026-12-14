@@ -2,6 +2,7 @@
 package xconn_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -364,9 +365,13 @@ func TestAddRealm(t *testing.T) {
 	require.EqualError(t, err, fmt.Sprintf("realm '%s' already registered", realmName))
 }
 
-func TestPerformance(t *testing.T) {
+func TestConcurrentLargeRawSocketCalls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
 	router, err := xconn.NewRouter(nil)
 	require.NoError(t, err)
+	defer router.Close()
 	err = router.AddRealm("realm1", &xconn.RealmConfig{})
 	require.NoError(t, err)
 
@@ -381,48 +386,47 @@ func TestPerformance(t *testing.T) {
 	require.NoError(t, err)
 
 	server := xconn.NewServer(router, nil, nil)
-	closer, err := server.ListenAndServeRawSocket("tcp", "127.0.0.1:9000")
+	listener, err := server.ListenAndServeRawSocket(xconn.NetworkTCP, "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = closer.Close() })
+	defer listener.Close()
 
-	data := make([]byte, 1024*1024)
-	for i := range data {
-		data[i] = byte(rand.IntN(256))
-	}
-
-	callerClient := xconn.Client{
-		SerializerSpec: xconn.CBORSerializerSpec,
-	}
-
-	caller, err := callerClient.Connect(context.Background(), "rs://localhost:9000", "realm1")
+	client := xconn.Client{SerializerSpec: xconn.CBORSerializerSpec}
+	uri := "rs://" + listener.Addr().String()
+	caller, err := client.Connect(ctx, uri, "realm1")
 	require.NoError(t, err)
-	require.NotNil(t, caller)
-
-	calleeClient := xconn.Client{
-		SerializerSpec: xconn.CBORSerializerSpec,
-	}
-
-	callee, err := calleeClient.Connect(context.Background(), "rs://localhost:9000", "realm1")
+	defer caller.Close()
+	callee, err := client.Connect(ctx, uri, "realm1")
 	require.NoError(t, err)
-	require.NotNil(t, callee)
+	defer callee.Close()
 
 	response := callee.Register(
 		"io.xconn.proto",
 		func(ctx context.Context, invocation *xconn.Invocation) *xconn.Result {
 			return xconn.NewResult(invocation.Args()...)
 		},
-	).Send()
+	).SendContext(ctx)
 	require.NoError(t, response.Err)
 
+	// The 1 MiB limit includes the encoded CALL envelope.
+	oversized := caller.Call("io.xconn.proto").Arg(make([]byte, 1<<20)).SendContext(ctx)
+	require.ErrorContains(t, oversized.Err, "rawsocket send limit exceeded")
+
+	data := bytes.Repeat([]byte{0, 1, 127, 255}, 1<<17)
+	var replies [10]*xconn.Result
 	var wg sync.WaitGroup
-
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			caller.Call("io.xconn.proto").Arg(data).Option("x_payload_raw", true).Send()
-		}()
+	for i := range replies {
+		wg.Go(func() {
+			replies[i] = caller.Call("io.xconn.proto").Arg(data).Arg(i).SendContext(ctx)
+		})
 	}
-
 	wg.Wait()
+
+	for i, reply := range replies {
+		require.NotNil(t, reply)
+		require.NoError(t, reply.Err)
+		require.Equal(t, int64(i), reply.ArgInt64Or(1, -1))
+		got, err := reply.ArgBytes(0)
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(data, got), "the echoed payload changed")
+	}
 }

@@ -87,6 +87,7 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
             }
             const testFile = [
                 "/browser.mjs",
+                "/helpers.mjs",
                 "/edge.mjs",
                 "/payload.mjs",
                 "/discovery.mjs",
