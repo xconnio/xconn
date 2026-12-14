@@ -134,7 +134,7 @@ impl std::fmt::Debug for Session {
 /// Whether an invocation was interrupted. Lighter than a watch channel, which every invocation
 /// would allocate and notify.
 #[derive(Default)]
-struct Cancellation {
+pub(crate) struct Cancellation {
     /// RUNNING, CANCELLED (no reply), KILLED (needs a reply) or FINISHED.
     state: std::sync::atomic::AtomicU8,
     notify: tokio::sync::Notify,
@@ -166,7 +166,7 @@ impl Cancellation {
     }
 
     /// `Some(true)` if killed, `Some(false)` if cancelled otherwise, `None` if not cancelled.
-    fn get(&self) -> Option<bool> {
+    pub(crate) fn get(&self) -> Option<bool> {
         match self.state.load(std::sync::atomic::Ordering::Acquire) {
             CANCELLED => Some(false),
             KILLED => Some(true),
@@ -175,7 +175,7 @@ impl Cancellation {
     }
 
     /// Returns once the invocation is cancelled or finished.
-    async fn wait(&self) {
+    pub(crate) async fn wait(&self) {
         let notified = self.notify.notified();
         tokio::pin!(notified);
         // Registered before the check, so an end in between still wakes this waiter.
@@ -190,14 +190,14 @@ impl Cancellation {
 pub struct InvocationContext {
     pub invocation: Invocation,
     pub request_id: i64,
-    cancelled: Arc<Cancellation>,
+    pub(crate) cancelled: Arc<Cancellation>,
     peer: Arc<dyn Peer>,
     serializer: Arc<Box<dyn Serializer>>,
     receive_progress: bool,
     #[cfg(feature = "rpc-streams")]
     stream_opener: Option<super::peer::StreamOpener>,
-    payload_args: Option<Vec<Value>>,
-    payload_kwargs: Option<HashMap<String, Value>>,
+    pub(crate) payload_args: Option<Vec<Value>>,
+    pub(crate) payload_kwargs: Option<HashMap<String, Value>>,
 }
 
 impl InvocationContext {

@@ -3,7 +3,7 @@ use crate::wampproto::messages::schema::WireValue;
 use crate::{Error, RpcResult, StreamOptions, Value, WampError};
 use crate::{
     call::Call,
-    session::{InvocationContext, Session, Subscription},
+    session::{Cancellation, InvocationContext, Session, Subscription},
 };
 use std::{
     collections::HashMap,
@@ -90,7 +90,7 @@ impl Drop for StreamRelays {
 }
 
 struct ForwardingGuard {
-    context: InvocationContext,
+    cancelled: Arc<Cancellation>,
     id: i64,
     call: Option<Arc<ForwardedCall>>,
     slot: CallSlot,
@@ -105,12 +105,12 @@ impl Drop for ForwardingGuard {
             call.rpc.cancel();
         }
         let (id, slot, calls) = (self.id, self.slot.clone(), self.calls.clone());
-        let context = self.context.clone();
+        let cancelled = self.cancelled.clone();
         tokio::spawn(async move {
             // A backend may finish before the caller's final input. Retain its
             // completed call until the source invocation sends its final reply
             // or is interrupted, so already-queued chunks cannot reopen it.
-            context.cancelled().await;
+            cancelled.wait().await;
             let mut calls = calls.lock().await;
             if calls.get(&id).is_some_and(|current| Arc::ptr_eq(current, &slot)) {
                 calls.remove(&id);
@@ -218,12 +218,12 @@ impl Forwarder {
             // the lifetime of a long-running bridge.
             while streams.try_join_next().is_some() {}
             let mut stopped = self.stopped.subscribe();
-            let context = context.clone();
+            let cancellation = context.cancelled.clone();
             let target = target.clone();
             let task = streams.spawn(async move {
                 let cancelled = async {
-                    context.cancelled().await;
-                    if matches!(direction, StreamDirection::Result) && !context.is_cancelled() {
+                    cancellation.wait().await;
+                    if matches!(direction, StreamDirection::Result) && cancellation.get().is_none() {
                         // Normal RPC completion releases the invocation watch.
                         // A returned stream must survive that final reply.
                         std::future::pending::<()>().await;
@@ -249,15 +249,16 @@ impl Forwarder {
 
     async fn forward(&self, context: InvocationContext, procedure: String, prefix: bool) -> RpcResult {
         let mut stopped = self.stopped.subscribe();
+        let cancelled = context.cancelled.clone();
         tokio::select! {
             biased;
             _ = stopped.wait_for(|stopped| *stopped) => RpcResult::error("wamp.error.canceled"),
-            _ = context.cancelled() => RpcResult::error("wamp.error.canceled"),
-            result = self.forward_call(&context, procedure, prefix) => result,
+            _ = cancelled.wait() => RpcResult::error("wamp.error.canceled"),
+            result = self.forward_call(context, procedure, prefix) => result,
         }
     }
 
-    async fn forward_call(&self, context: &InvocationContext, procedure: String, prefix: bool) -> RpcResult {
+    async fn forward_call(&self, mut context: InvocationContext, procedure: String, prefix: bool) -> RpcResult {
         let more = context.invocation.details.get("progress") == Some(&Value::Bool(true));
         let slot = self.calls.lock().await.entry(context.request_id).or_default().clone();
         let mut state = slot.lock().await;
@@ -271,9 +272,9 @@ impl Forwarder {
             if call.rpc.is_finished() {
                 return RpcResult::no_result();
             }
-            let mut args = context.payload_args().clone();
+            let mut args = context.payload_args.take();
             let relays = match self
-                .forward_streams(context, &call.target, &mut args, StreamDirection::Input)
+                .forward_streams(&context, &call.target, &mut args, StreamDirection::Input)
                 .await
             {
                 Ok(relays) => relays,
@@ -283,7 +284,7 @@ impl Forwarder {
                 }
             };
             let args = args.unwrap_or_default();
-            let kwargs = context.payload_kwargs().clone().unwrap_or_default();
+            let kwargs = context.payload_kwargs.take().unwrap_or_default();
             let result = if more {
                 call.rpc.write(args, kwargs).await
             } else {
@@ -302,28 +303,28 @@ impl Forwarder {
         // slot only; unrelated invocations never share its initialization lock.
         *state = Some(CallState::Finished);
         let mut guard = ForwardingGuard {
-            context: context.clone(),
+            cancelled: context.cancelled.clone(),
             id: context.request_id,
             call: None,
             slot: slot.clone(),
             calls: self.calls.clone(),
         };
-        let target = match self.target(context).await {
+        let target = match self.target(&context).await {
             Ok(target) => target,
             Err(error) => return failure(error),
         };
         let procedure = if prefix {
-            match context.invocation.details.get("procedure") {
-                Some(Value::Str(procedure)) => procedure.clone(),
+            match context.invocation.details.remove("procedure") {
+                Some(Value::Str(procedure)) => procedure,
                 _ => return RpcResult::error("wamp.error.invalid_argument"),
             }
         } else {
             procedure
         };
         let mut request = target.call(&procedure);
-        let mut args = context.payload_args().clone();
+        let mut args = context.payload_args.take();
         let _input_relays = match self
-            .forward_streams(context, &target, &mut args, StreamDirection::Input)
+            .forward_streams(&context, &target, &mut args, StreamDirection::Input)
             .await
         {
             Ok(relays) => relays,
@@ -332,8 +333,8 @@ impl Forwarder {
         if let Some(args) = args {
             request = request.args(args);
         }
-        if let Some(kwargs) = context.payload_kwargs() {
-            request = request.kwargs(kwargs.clone());
+        if let Some(kwargs) = context.payload_kwargs.take() {
+            request = request.kwargs(kwargs);
         }
         let options = StreamOptions {
             progressive_input: more,
@@ -348,7 +349,7 @@ impl Forwarder {
         guard.call = Some(call.clone());
         *state = Some(CallState::Active(call.clone()));
         drop(state);
-        self.receive_results(context, &call.rpc, &call.target).await
+        self.receive_results(&context, &call.rpc, &call.target).await
     }
 
     async fn receive_results(&self, context: &InvocationContext, call: &Call, target: &Session) -> RpcResult {
