@@ -726,8 +726,9 @@ impl Realm {
                 for delivery in publication.events {
                     let event: Arc<dyn Message> = delivery.event.into();
 
-                    for recipient in delivery.recipients {
-                        let _ = self.deliver_shared(recipient, event.clone());
+                    let events = std::iter::repeat_n(event, delivery.recipients.len());
+                    for (recipient, event) in delivery.recipients.into_iter().zip(events) {
+                        let _ = self.deliver_shared(recipient, event);
                     }
                 }
 
@@ -869,12 +870,10 @@ fn read_history(
         .and_then(|args| Ok((args.unwrap_or_default(), call.payload.kwargs()?)));
     let by_topic = call.procedure == HISTORY;
     let (subscription, topic, filters) = match arguments {
-        Ok(([Value::Int(id)], kwargs)) if !by_topic => (*id, None, kwargs.cloned().unwrap_or_default()),
-        Ok(([Value::UInt(id)], kwargs)) if !by_topic && i64::try_from(*id).is_ok() => {
-            (*id as i64, None, kwargs.cloned().unwrap_or_default())
-        }
-        Ok(([Value::Str(topic)], kwargs)) if by_topic => (0, Some(topic.clone()), kwargs.cloned().unwrap_or_default()),
-        _ => (0, None, HashMap::new()),
+        Ok(([Value::Int(id)], kwargs)) if !by_topic => (*id, None, kwargs),
+        Ok(([Value::UInt(id)], kwargs)) if !by_topic && i64::try_from(*id).is_ok() => (*id as i64, None, kwargs),
+        Ok(([Value::Str(topic)], kwargs)) if by_topic => (0, Some(topic), kwargs),
+        _ => (0, None, None),
     };
     let mut guard = realm.read().unwrap();
     guard.check_attachment(id, attachment)?;
@@ -896,28 +895,29 @@ fn read_history(
         return Ok(true);
     }
 
-    let (uri, policy) = match &topic {
-        Some(topic) => (topic.clone(), MatchPolicy::Exact),
+    let (uri, policy) = match topic {
+        Some(topic) => (topic, MatchPolicy::Exact),
         None if subscription == 0 => {
             reply(&guard, Err("wamp.error.invalid_argument"))?;
             return Ok(true);
         }
         None => match guard.broker.subscriptions().find(|s| s.id == subscription) {
-            Some(sub) => (sub.topic.clone(), sub.match_policy),
+            Some(sub) => (&sub.topic, sub.match_policy),
             None => {
                 reply(&guard, Err("wamp.error.no_such_subscription"))?;
                 return Ok(true);
             }
         },
     };
-    let history = allowed(Action::History, &uri, policy);
-    let subscribe = by_topic || allowed(Action::Subscribe, &uri, policy);
+    let history = allowed(Action::History, uri, policy);
+    let subscribe = by_topic || allowed(Action::Subscribe, uri, policy);
     if !history || !subscribe {
         let Some(authorize) = guard.config.authorizer.clone() else {
             reply(&guard, Err("wamp.error.not_authorized"))?;
             return Ok(true);
         };
         let details = client.details.clone();
+        let uri = uri.clone();
         // The authorizer may call back into the router.
         drop(guard);
         let check = |action| {
@@ -939,9 +939,11 @@ fn read_history(
             return Ok(true);
         }
     }
-    let result = match &topic {
-        Some(topic) => guard.broker.topic_events(id, topic, &filters),
-        None => guard.broker.events(id, subscription, &filters),
+    let empty = HashMap::new();
+    let filters = filters.unwrap_or(&empty);
+    let result = match topic {
+        Some(topic) => guard.broker.topic_events(id, topic, filters),
+        None => guard.broker.events(id, subscription, filters),
     };
     reply(&guard, result)?;
     Ok(true)
@@ -1768,8 +1770,9 @@ impl Realm {
             for delivery in publication.events {
                 let event: Arc<dyn Message> = delivery.event.into();
 
-                for recipient in delivery.recipients {
-                    let _ = self.deliver_own(recipient, event.clone());
+                let events = std::iter::repeat_n(event, delivery.recipients.len());
+                for (recipient, event) in delivery.recipients.into_iter().zip(events) {
+                    let _ = self.deliver_own(recipient, event);
                 }
             }
         }
@@ -1809,7 +1812,10 @@ impl Realm {
                         .filter(|c| Self::is_client(&c.details))
                         .filter(|c| {
                             roles.is_none_or(|roles| {
-                                roles.is_empty() || roles.contains(&Value::Str(c.details.auth_role.clone()))
+                                roles.is_empty()
+                                    || roles
+                                        .iter()
+                                        .any(|role| matches!(role, Value::Str(name) if name == &c.details.auth_role))
                             })
                         })
                         .map(|c| c.details.id)

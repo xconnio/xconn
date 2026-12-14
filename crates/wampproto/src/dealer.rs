@@ -474,7 +474,12 @@ impl Calls {
         }
     }
 
-    fn receive_call(&mut self, registry: &Registry, session: i64, call: Call) -> Result<Option<RoutedMessage>, Error> {
+    fn receive_call(
+        &mut self,
+        registry: &Registry,
+        session: i64,
+        mut call: Call,
+    ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
         let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
@@ -558,9 +563,9 @@ impl Calls {
 
         // Only the router's own and in-process sessions may say whom they call for.
         if matches!(registry.sessions[&session].auth_method.as_str(), "internal" | "router")
-            && let Some(forward_for @ Value::List(_)) = opts.get("forward_for")
+            && let Some(forward_for @ Value::List(_)) = call.options.remove("forward_for")
         {
-            details.insert("forward_for".into(), forward_for.clone());
+            details.insert("forward_for".into(), forward_for);
         }
 
         registry.declare_serializer(p.callee_id, &call.payload, &mut details);
