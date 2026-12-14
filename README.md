@@ -82,4 +82,4 @@ cargo test --locked --workspace --all-features
 
 Read more about [RPC byte streams](docs/rpc-streams.md),
 [progressive calls](docs/streaming.md), [service bridges](docs/services.md),
-and the [project's origins](CONSOLIDATION.md).
+[event history](docs/event-history.md), and the [project's origins](CONSOLIDATION.md).
