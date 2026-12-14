@@ -7,10 +7,40 @@ use std::sync::{
 };
 use xconn_iam::{
     Config, Events, Iam, Message, PasswordPolicy, Sender,
+    model::{Account, Resource, Role},
     store::{MemoryStore, Store},
 };
 
 pub const PASSWORD: &str = "Secret-pass1";
+
+pub async fn verified(h: &Harness, email: &str) {
+    h.iam
+        .create_account(email, "User", Some(PASSWORD.into()))
+        .await
+        .unwrap();
+    h.iam.verify_account(email, &h.outbox.code(email), None).await.unwrap();
+}
+
+pub fn uri<T: std::fmt::Debug>(result: Result<T, xconn_iam::IamError>) -> &'static str {
+    result.unwrap_err().uri
+}
+
+#[derive(Default)]
+pub struct Recorded(pub Mutex<Vec<String>>);
+
+#[async_trait]
+impl Events for Recorded {
+    async fn resource_updated(&self, _old: &Resource, new: &Resource) {
+        self.0.lock().unwrap().push(format!("updated {}", new.name));
+    }
+    async fn resource_deleted(&self, resource: &Resource) {
+        self.0.lock().unwrap().push(format!("deleted {}", resource.name));
+    }
+    async fn access_changed(&self, _resource: &Resource, account: &Account, role: Option<Role>) {
+        let role = role.map_or("none", Role::as_str);
+        self.0.lock().unwrap().push(format!("{} {role}", account.email));
+    }
+}
 
 #[derive(Default)]
 pub struct Outbox {
@@ -64,16 +94,11 @@ impl Harness {
     pub fn new() -> Self {
         let outbox = Arc::new(Outbox::default());
         let clock = Arc::new(AtomicI64::new(1_000_000));
-        let now = clock.clone();
-        let config = Config {
-            password: PasswordPolicy {
-                iterations: 1000,
-                ..Default::default()
-            },
-            clock: Arc::new(move || now.load(Ordering::SeqCst)),
-            ..Default::default()
-        };
-        let iam = Arc::new(Iam::new(Arc::new(MemoryStore::new()), outbox.clone(), config));
+        let iam = Arc::new(Iam::new(
+            Arc::new(MemoryStore::new()),
+            outbox.clone(),
+            Self::config(clock.clone()),
+        ));
         Self { iam, outbox, clock }
     }
 
@@ -86,13 +111,12 @@ impl Harness {
     }
 
     pub fn with_config(&mut self, change: impl FnOnce(&mut Config)) {
-        let mut config = self.config();
+        let mut config = Self::config(self.clock.clone());
         change(&mut config);
         self.iam = Arc::new(Iam::new(Arc::new(MemoryStore::new()), self.outbox.clone(), config));
     }
 
-    fn config(&self) -> Config {
-        let now = self.clock.clone();
+    fn config(now: Arc<AtomicI64>) -> Config {
         Config {
             password: PasswordPolicy {
                 iterations: 1000,
@@ -104,7 +128,7 @@ impl Harness {
     }
 
     fn rebuild(&mut self, store: Arc<dyn Store>, events: Option<Arc<dyn Events>>) {
-        let config = self.config();
+        let config = Self::config(self.clock.clone());
         let mut iam = Iam::new(store, self.outbox.clone(), config);
         if let Some(events) = events {
             iam = iam.with_events(events);

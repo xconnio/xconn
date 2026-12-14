@@ -1,6 +1,4 @@
-function check(condition, message) {
-    if (!condition) throw new Error(message);
-}
+import { check } from "./helpers.mjs";
 
 export function exercisePayload(api, cases) {
     const methods = {

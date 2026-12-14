@@ -1,28 +1,19 @@
 mod support;
 
-use async_trait::async_trait;
-use std::sync::{Arc, Mutex, atomic::Ordering};
-use support::{Harness, PASSWORD};
+use std::sync::{Arc, atomic::Ordering};
+use support::{Harness, Recorded, uri, verified};
 use xconn_iam::{
-    Events, Message,
+    Message,
     error::{
         INVALID_ARGUMENT, INVITATION_ALREADY_SENT, INVITATION_EXPIRED, INVITATION_NOT_FOUND, NOTIFICATION_FAILED,
         USER_ALREADY_MEMBER, USER_NOT_AUTHORIZED,
     },
-    model::{Account, Resource, Role},
+    model::{Resource, Role},
 };
 
 const ALICE: &str = "alice@example.com";
 const BOB: &str = "bob@example.com";
 const DAVE: &str = "dave@example.com";
-
-async fn verified(h: &Harness, email: &str) {
-    h.iam
-        .create_account(email, "User", Some(PASSWORD.into()))
-        .await
-        .unwrap();
-    h.iam.verify_account(email, &h.outbox.code(email), None).await.unwrap();
-}
 
 async fn laptop(h: &Harness) -> Resource {
     verified(h, ALICE).await;
@@ -31,21 +22,6 @@ async fn laptop(h: &Harness) -> Resource {
         .create_resource(ALICE, "laptop", "machine-1", &"a".repeat(64))
         .await
         .unwrap()
-}
-
-fn uri<T: std::fmt::Debug>(result: Result<T, xconn_iam::IamError>) -> &'static str {
-    result.unwrap_err().uri
-}
-
-#[derive(Default)]
-struct Recorded(Mutex<Vec<String>>);
-
-#[async_trait]
-impl Events for Recorded {
-    async fn access_changed(&self, _resource: &Resource, account: &Account, role: Option<Role>) {
-        let role = role.map_or("none", Role::as_str);
-        self.0.lock().unwrap().push(format!("{} {role}", account.email));
-    }
 }
 
 #[tokio::test]

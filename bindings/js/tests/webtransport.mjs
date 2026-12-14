@@ -1,8 +1,5 @@
+import { check } from "./helpers.mjs";
 import { exerciseRPCStreams } from "./rpc-streams.mjs";
-
-function check(value, message) {
-    if (!value) throw new Error(message);
-}
 
 export async function exerciseWebTransport(api, peer, variant) {
     const cert = Uint8Array.from(peer.webtransport_certificate.match(/../g), (v) => parseInt(v, 16));

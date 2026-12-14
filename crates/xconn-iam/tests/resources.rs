@@ -1,11 +1,9 @@
 mod support;
 
-use async_trait::async_trait;
-use std::sync::{Arc, Mutex};
-use support::{Harness, PASSWORD};
+use std::sync::Arc;
+use support::{Harness, Recorded, uri, verified};
 use uuid::Uuid;
 use xconn_iam::{
-    Events,
     error::{ACCESS_NOT_FOUND, RESOURCE_EXISTS, RESOURCE_NOT_FOUND, USER_NOT_AUTHORIZED},
     model::{Account, Principal, Resource, Role},
 };
@@ -13,14 +11,6 @@ use xconn_iam::{
 const ALICE: &str = "alice@example.com";
 const BOB: &str = "bob@example.com";
 const CAROL: &str = "carol@example.com";
-
-async fn verified(h: &Harness, email: &str) {
-    h.iam
-        .create_account(email, "User", Some(PASSWORD.into()))
-        .await
-        .unwrap();
-    h.iam.verify_account(email, &h.outbox.code(email), None).await.unwrap();
-}
 
 async fn people(h: &Harness) -> Resource {
     for email in [ALICE, BOB, CAROL] {
@@ -30,27 +20,6 @@ async fn people(h: &Harness) -> Resource {
         .create_resource(ALICE, "laptop", "machine-1", &"a".repeat(64))
         .await
         .unwrap()
-}
-
-fn uri<T: std::fmt::Debug>(result: Result<T, xconn_iam::IamError>) -> &'static str {
-    result.unwrap_err().uri
-}
-
-#[derive(Default)]
-struct Recorded(Mutex<Vec<String>>);
-
-#[async_trait]
-impl Events for Recorded {
-    async fn resource_updated(&self, _old: &Resource, new: &Resource) {
-        self.0.lock().unwrap().push(format!("updated {}", new.name));
-    }
-    async fn resource_deleted(&self, resource: &Resource) {
-        self.0.lock().unwrap().push(format!("deleted {}", resource.name));
-    }
-    async fn access_changed(&self, _resource: &Resource, account: &Account, role: Option<Role>) {
-        let role = role.map_or("none", Role::as_str);
-        self.0.lock().unwrap().push(format!("{} {role}", account.email));
-    }
 }
 
 #[tokio::test]

@@ -1,6 +1,4 @@
-function check(value, message) {
-    if (!value) throw new Error(message);
-}
+import { check } from "./helpers.mjs";
 
 export async function exerciseRPCStreams(session) {
     let invalid = false;

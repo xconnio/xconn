@@ -1,8 +1,5 @@
+import { check } from "./helpers.mjs";
 import { exerciseRPCStreams } from "./rpc-streams.mjs";
-
-function check(value, message) {
-    if (!value) throw new Error(message);
-}
 
 function same(a, b) {
     return a.length === b.length && a.every((value, index) => value === b[index]);

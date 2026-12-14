@@ -1,25 +1,4 @@
-function check(condition, message) {
-    if (!condition) throw new Error(message);
-}
-
-function deferred() {
-    let resolve, reject;
-    const promise = new Promise((yes, no) => {
-        resolve = yes;
-        reject = no;
-    });
-    return { promise, resolve, reject };
-}
-
-async function rejects(action, predicate, message) {
-    try {
-        await action();
-    } catch (error) {
-        check(predicate(error), `${message}: unexpected ${String(error)}`);
-        return;
-    }
-    throw new Error(`${message}: operation succeeded`);
-}
+import { check, deferred, rejects } from "./helpers.mjs";
 
 export async function exerciseEdges(api, uri) {
     const { BaseSession, Session, SessionDetails, JSONSerializer, Client, TicketAuthenticator, ProtocolError } = api;

@@ -17,6 +17,19 @@ PACKAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKAGE)
 
 
+def apple_tool_output(metadata):
+    def output(*command):
+        if command[0] == "cargo":
+            return json.dumps(metadata)
+        if command == ("rustc", "-vV"):
+            return "host: aarch64-apple-darwin"
+        if command[:2] == ("git", "status"):
+            return ""
+        return "fixture"
+
+    return output
+
+
 class NativeStagingTests(unittest.TestCase):
     def test_archive_checksum_uses_lf_line_endings(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,20 +127,11 @@ class NativeStagingTests(unittest.TestCase):
                 "packages": [{"name": "xconn-ffi", "version": "0.1.2", "features": {"default": []}}],
             }
 
-            def output(*command):
-                if command[0] == "cargo":
-                    return json.dumps(metadata)
-                if command == ("rustc", "-vV"):
-                    return "host: aarch64-apple-darwin"
-                if command[:2] == ("git", "status"):
-                    return ""
-                return "fixture"
-
             flags = "-framework Security -framework CoreFoundation -liconv -lSystem"
             result = subprocess.CompletedProcess([], 0, "", f"note: native-static-libs: {flags}\n")
             destination = root / "sdk"
             with (
-                patch.object(PACKAGE, "output", side_effect=output),
+                patch.object(PACKAGE, "output", side_effect=apple_tool_output(metadata)),
                 patch.object(PACKAGE.platform, "system", return_value="Darwin"),
                 patch.object(PACKAGE.subprocess, "run", return_value=result) as run,
             ):
@@ -294,13 +298,13 @@ class NativeStagingTests(unittest.TestCase):
     def test_windows_sdk_rejects_unsupported_toolchains(self):
         metadata = {"packages": [{"name": "xconn-ffi"}]}
         for host in ("x86_64-pc-windows-msvc", "i686-pc-windows-gnu", "aarch64-pc-windows-msvc"):
-            with self.subTest(host=host):
-                with (
-                    patch.object(PACKAGE, "output", side_effect=[json.dumps(metadata), "host: " + host]),
-                    patch.object(PACKAGE.platform, "system", return_value="Windows"),
-                    self.assertRaisesRegex(SystemExit, "x86_64-pc-windows-gnu"),
-                ):
-                    PACKAGE.stage(Path("unused"))
+            with (
+                self.subTest(host=host),
+                patch.object(PACKAGE, "output", side_effect=[json.dumps(metadata), "host: " + host]),
+                patch.object(PACKAGE.platform, "system", return_value="Windows"),
+                self.assertRaisesRegex(SystemExit, "x86_64-pc-windows-gnu"),
+            ):
+                PACKAGE.stage(Path("unused"))
 
     def test_ios_sdk_selects_device_and_simulator_libraries(self):
         for target in ("aarch64-apple-ios", "aarch64-apple-ios-sim"):
@@ -314,18 +318,9 @@ class NativeStagingTests(unittest.TestCase):
                     "packages": [{"name": "xconn-ffi", "version": "0.6.0", "features": {"default": []}}],
                 }
 
-                def output(*command, metadata=metadata):
-                    if command[0] == "cargo":
-                        return json.dumps(metadata)
-                    if command == ("rustc", "-vV"):
-                        return "host: aarch64-apple-darwin"
-                    if command[:2] == ("git", "status"):
-                        return ""
-                    return "fixture"
-
                 destination = root / "sdk"
                 with (
-                    patch.object(PACKAGE, "output", side_effect=output),
+                    patch.object(PACKAGE, "output", side_effect=apple_tool_output(metadata)),
                     patch.object(PACKAGE.platform, "system", return_value="Darwin"),
                     patch.object(PACKAGE.subprocess, "run") as run,
                 ):
@@ -342,7 +337,7 @@ class NativeStagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "shared libraries"):
                         PACKAGE.stage(destination, static=True, target=target)
                 with (
-                    patch.object(PACKAGE, "output", side_effect=output),
+                    patch.object(PACKAGE, "output", side_effect=apple_tool_output(metadata)),
                     patch.object(PACKAGE.platform, "system", return_value="Linux"),
                     self.assertRaisesRegex(SystemExit, "requires macOS"),
                 ):
