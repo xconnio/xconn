@@ -28,6 +28,7 @@ fn permissions(value: &Value) -> Result<Vec<Permission>> {
                 ("register", Action::Register),
                 ("publish", Action::Publish),
                 ("subscribe", Action::Subscribe),
+                ("history", Action::History),
             ]
             .into_iter()
             .filter_map(|(key, action)| (fields.get(key) == Some(&Value::Bool(true))).then_some(action));
