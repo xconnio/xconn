@@ -272,7 +272,7 @@ impl Forwarder {
             if call.rpc.is_finished() {
                 return RpcResult::no_result();
             }
-            let mut args = context.payload_args.take();
+            let mut args = context.take_payload_args();
             let relays = match self
                 .forward_streams(&context, &call.target, &mut args, StreamDirection::Input)
                 .await
@@ -284,7 +284,7 @@ impl Forwarder {
                 }
             };
             let args = args.unwrap_or_default();
-            let kwargs = context.payload_kwargs.take().unwrap_or_default();
+            let kwargs = context.take_payload_kwargs().unwrap_or_default();
             let result = if more {
                 call.rpc.write(args, kwargs).await
             } else {
@@ -322,7 +322,7 @@ impl Forwarder {
             procedure
         };
         let mut request = target.call(&procedure);
-        let mut args = context.payload_args.take();
+        let mut args = context.take_payload_args();
         let _input_relays = match self
             .forward_streams(&context, &target, &mut args, StreamDirection::Input)
             .await
@@ -333,7 +333,7 @@ impl Forwarder {
         if let Some(args) = args {
             request = request.args(args);
         }
-        if let Some(kwargs) = context.payload_kwargs.take() {
+        if let Some(kwargs) = context.take_payload_kwargs() {
             request = request.kwargs(kwargs);
         }
         let options = StreamOptions {
