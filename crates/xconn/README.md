@@ -56,6 +56,32 @@ router.close();
 The `sync` module exposes blocking APIs backed by the same runtime. Events,
 invocations, and RPC results share the `Payload` parsing helpers.
 
+## Permissions and authorization
+
+Use `Permission::exact`, `Permission::prefix`, or `Permission::wildcard` to
+select URIs. Each rule starts empty. Use `allow` to grant actions or
+`Permission::all()` to grant every action on every URI.
+
+```rust
+use std::sync::Arc;
+use xconn::router::{Action, MatchPolicy, Permission, RealmConfig};
+
+let mut config = RealmConfig::default();
+config.roles.insert("reader".into(), vec![
+    Permission::prefix("news.").allow([Action::Subscribe]),
+    Permission::exact("news.list").allow([Action::Call]),
+]);
+config.authorizer = Some(Arc::new(|session, request| {
+    session.auth_role == "reader"
+        && request.action == Action::Subscribe
+        && request.matching == MatchPolicy::Exact
+        && request.uri == format!("inbox.{}", session.authid)
+}));
+```
+
+The router checks the role's permissions first. If no rule grants access,
+the authorizer decides. Without an authorizer, the router denies the request.
+
 ## Features
 
 | Feature | Purpose |

@@ -1,5 +1,7 @@
 use super::session::{Session, block_on};
-pub use crate::router::{AuthenticationFactory, Authorizer, Permission, RealmConfig};
+pub use crate::router::{
+    Action, AuthenticationFactory, AuthorizationRequest, Authorizer, MatchPolicy, Permission, RealmConfig,
+};
 use crate::{Error, Serializer};
 
 #[derive(Clone, Default)]

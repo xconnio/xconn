@@ -32,28 +32,72 @@ use wampproto::{
         subscribe::Subscribe,
         types::{Error as AuthenticationError, Value},
     },
-    routing::{MatchPolicy, RoutedMessage},
+    routing::RoutedMessage,
     types::SessionDetails,
 };
 
-/// Identify the URI and request ID for permission checks on PUBLISH, SUBSCRIBE, CALL and REGISTER.
-fn authorized_target(msg: &dyn Message) -> Option<(&str, i64)> {
-    let any = msg.as_any();
+pub use wampproto::routing::MatchPolicy;
 
-    if let Some(m) = any.downcast_ref::<Publish>() {
-        Some((&m.topic, m.request_id))
-    } else if let Some(m) = any.downcast_ref::<Subscribe>() {
-        Some((&m.topic, m.request_id))
-    } else if let Some(m) = any.downcast_ref::<Call>() {
-        Some((&m.procedure, m.request_id))
-    } else {
-        any.downcast_ref::<Register>()
-            .map(|m| (m.procedure.as_str(), m.request_id))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Action {
+    Publish,
+    Subscribe,
+    Register,
+    Call,
+}
+
+pub struct AuthorizationRequest<'a> {
+    pub action: Action,
+    pub uri: &'a str,
+    pub matching: MatchPolicy,
+    message: &'a dyn Message,
+}
+
+impl<'a> AuthorizationRequest<'a> {
+    fn from_message(message: &'a dyn Message) -> Option<(Self, i64)> {
+        let any = message.as_any();
+        let (action, uri, id, policy) = if let Some(m) = any.downcast_ref::<Publish>() {
+            (Action::Publish, &m.topic, m.request_id, None)
+        } else if let Some(m) = any.downcast_ref::<Subscribe>() {
+            (Action::Subscribe, &m.topic, m.request_id, m.options.get("match"))
+        } else if let Some(m) = any.downcast_ref::<Call>() {
+            (Action::Call, &m.procedure, m.request_id, None)
+        } else {
+            let m = any.downcast_ref::<Register>()?;
+            (Action::Register, &m.procedure, m.request_id, m.options.get("match"))
+        };
+        // The broker and dealer reject unknown policies before installing a pattern.
+        let matching = match policy {
+            Some(Value::Str(value)) => MatchPolicy::parse(value).unwrap_or(MatchPolicy::Exact),
+            _ => MatchPolicy::Exact,
+        };
+        Some((
+            Self {
+                action,
+                uri,
+                matching,
+                message,
+            },
+            id,
+        ))
+    }
+
+    fn allowed_by(&self, roles: &HashMap<String, Vec<Permission>>, role: &str) -> bool {
+        roles
+            .get(role)
+            .is_some_and(|rules| rules.iter().any(|p| p.allows(self.action, self.uri)))
+    }
+
+    /// The original message, for policies that inspect options or arguments.
+    pub fn message(&self) -> &dyn Message {
+        self.message
     }
 }
 
 pub type AuthenticationFactory = Arc<dyn Fn() -> Box<dyn ServerAuthenticator> + Send + Sync>;
-pub type Authorizer = Arc<dyn Fn(&SessionDetails, &dyn Message) -> bool + Send + Sync>;
+/// The router calls the authorizer only when no role permission grants access.
+pub type Authorizer = Arc<dyn Fn(&SessionDetails, &AuthorizationRequest<'_>) -> bool + Send + Sync>;
 
 /// A realm authentication policy that can call services without blocking the router.
 #[async_trait::async_trait]
@@ -81,33 +125,46 @@ pub type LeaveHook = Arc<dyn Fn(&SessionDetails) + Send + Sync>;
 pub struct Permission {
     pub uri: String,
     pub matching: MatchPolicy,
-    pub call: bool,
-    pub register: bool,
-    pub publish: bool,
-    pub subscribe: bool,
+    actions: Vec<Action>,
 }
 
 impl Permission {
-    pub fn all() -> Self {
+    pub fn new(uri: impl Into<String>, matching: MatchPolicy) -> Self {
         Self {
-            uri: String::new(),
-            matching: MatchPolicy::Prefix,
-            call: true,
-            register: true,
-            publish: true,
-            subscribe: true,
+            uri: uri.into(),
+            matching,
+            actions: Vec::new(),
         }
     }
 
-    fn allows(&self, code: i64, uri: &str) -> bool {
-        self.matching.matches(&self.uri, uri)
-            && match code {
-                16 => self.publish,
-                32 => self.subscribe,
-                48 => self.call,
-                64 => self.register,
-                _ => false,
+    pub fn exact(uri: impl Into<String>) -> Self {
+        Self::new(uri, MatchPolicy::Exact)
+    }
+
+    pub fn prefix(uri: impl Into<String>) -> Self {
+        Self::new(uri, MatchPolicy::Prefix)
+    }
+
+    pub fn wildcard(uri: impl Into<String>) -> Self {
+        Self::new(uri, MatchPolicy::Wildcard)
+    }
+
+    /// Add actions to this permission. New permissions grant no actions.
+    pub fn allow(mut self, actions: impl IntoIterator<Item = Action>) -> Self {
+        for action in actions {
+            if !self.actions.contains(&action) {
+                self.actions.push(action);
             }
+        }
+        self
+    }
+
+    pub fn all() -> Self {
+        Self::prefix("").allow([Action::Publish, Action::Subscribe, Action::Register, Action::Call])
+    }
+
+    pub fn allows(&self, action: Action, uri: &str) -> bool {
+        self.actions.contains(&action) && self.matching.matches(&self.uri, uri)
     }
 }
 
@@ -576,14 +633,10 @@ impl Realm {
 
     fn authorize(&self, id: i64, code: i64, msg: &dyn Message, dynamic_authorized: bool) -> Result<bool, Error> {
         if matches!(code, 16 | 32 | 48 | 64) {
-            let (uri, request_id) = authorized_target(msg).ok_or_else(|| Error::new("missing URI"))?;
+            let (request, request_id) =
+                AuthorizationRequest::from_message(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
-            let allowed = self
-                .config
-                .roles
-                .get(&client.details.auth_role)
-                .is_some_and(|rules| rules.iter().any(|p| p.allows(code, uri)))
-                || dynamic_authorized;
+            let allowed = dynamic_authorized || request.allowed_by(&self.config.roles, &client.details.auth_role);
             if !allowed {
                 let ack = code != 16
                     || msg
@@ -1432,23 +1485,17 @@ impl Router {
                 Value::Int(code) => code,
                 _ => 0,
             };
-            let policy = if matches!(code, 16 | 32 | 48 | 64) {
-                let uri = authorized_target(msg.as_ref()).map_or("", |(uri, _)| uri);
-                let allowed = snapshot
-                    .roles
-                    .get(&session.auth_role)
-                    .is_some_and(|permissions| permissions.iter().any(|p| p.allows(code, uri)));
-                if allowed { None } else { snapshot.authorizer.clone() }
-            } else {
-                None
-            };
             let payload_codec = snapshot.payload_codec;
             // Check a received payload before anything routes it, and outside the realm lock, so a
             // malformed one disconnects its sender. The result is kept for delivery.
             if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
                 break Err(err.into());
             }
-            let dynamic_authorized = policy.is_some_and(|policy| policy(&session, msg.as_ref()));
+            let dynamic_authorized = snapshot.authorizer.as_ref().is_some_and(|authorize| {
+                AuthorizationRequest::from_message(msg.as_ref()).is_some_and(|(request, _)| {
+                    !request.allowed_by(&snapshot.roles, &session.auth_role) && authorize(&session, &request)
+                })
+            });
             let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
             match result {
                 Ok(true) => {}

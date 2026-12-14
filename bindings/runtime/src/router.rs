@@ -7,11 +7,11 @@ use crate::{
 };
 use std::{collections::HashMap, sync::Arc};
 use xconn::{
-    router::{RealmConfig, Router},
+    router::{Action, MatchPolicy, Permission, RealmConfig, Router},
     server::Server,
 };
 
-fn permissions(value: &Value) -> Result<Vec<xconn::router::Permission>> {
+fn permissions(value: &Value) -> Result<Vec<Permission>> {
     let Value::List(values) = value else {
         return Err("permissions must be an array".into());
     };
@@ -23,22 +23,27 @@ fn permissions(value: &Value) -> Result<Vec<xconn::router::Permission>> {
                 Some(Value::Str(policy)) if !policy.is_empty() => policy.as_str(),
                 _ => "exact",
             };
-            Ok(xconn::router::Permission {
-                uri: string_field(&fields, "uri")?,
-                matching: xconn::wampproto::routing::MatchPolicy::parse(policy).map_err(|e| e.message)?,
-                call: fields.get("call") == Some(&Value::Bool(true)),
-                register: fields.get("register") == Some(&Value::Bool(true)),
-                publish: fields.get("publish") == Some(&Value::Bool(true)),
-                subscribe: fields.get("subscribe") == Some(&Value::Bool(true)),
-            })
+            let allowed = [
+                ("call", Action::Call),
+                ("register", Action::Register),
+                ("publish", Action::Publish),
+                ("subscribe", Action::Subscribe),
+            ]
+            .into_iter()
+            .filter_map(|(key, action)| (fields.get(key) == Some(&Value::Bool(true))).then_some(action));
+            Ok(Permission::new(
+                string_field(&fields, "uri")?,
+                MatchPolicy::parse(policy).map_err(|e| e.message)?,
+            )
+            .allow(allowed))
         })
         .collect()
 }
 
 fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::Authorizer> {
     let callbacks = get_callbacks(handle_field(fields, "callback")?)?;
-    Ok(Arc::new(move |details, message| {
-        let Ok(wire) = message.marshal() else {
+    Ok(Arc::new(move |details, request| {
+        let Ok(wire) = request.message().marshal() else {
             return false;
         };
         let response = callbacks.call(
@@ -69,20 +74,12 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             }
 
             let management = if f.get("management") == Some(&Value::Bool(true)) {
-                use xconn::router::Permission;
                 let config = RealmConfig {
                     roles: HashMap::from([
                         ("trusted".into(), vec![Permission::all()]),
                         (
                             "anonymous".into(),
-                            vec![Permission {
-                                uri: "io.xconn.mgmt.".into(),
-                                matching: xconn::wampproto::routing::MatchPolicy::Prefix,
-                                call: true,
-                                subscribe: true,
-                                publish: false,
-                                register: false,
-                            }],
+                            vec![Permission::prefix("io.xconn.mgmt.").allow([Action::Call, Action::Subscribe])],
                         ),
                     ]),
                     ..RealmConfig::default()

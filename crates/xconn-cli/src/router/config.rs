@@ -17,7 +17,7 @@ use xconn::{
     Value,
     {
         management,
-        router::{Permission as Rule, RealmConfig, Router},
+        router::{self, Permission as Rule, RealmConfig, Router},
     },
 };
 
@@ -319,7 +319,7 @@ fn prefix() -> String {
     "prefix".into()
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     Call,
@@ -328,9 +328,14 @@ enum Action {
     Subscribe,
 }
 
-impl Permission {
-    fn allows(&self, action: Action) -> bool {
-        self.allow.contains(&action)
+impl From<Action> for router::Action {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Call => Self::Call,
+            Action::Register => Self::Register,
+            Action::Publish => Self::Publish,
+            Action::Subscribe => Self::Subscribe,
+        }
     }
 }
 
@@ -1024,14 +1029,8 @@ impl Role {
         self.permissions
             .iter()
             .map(|permission| {
-                Ok(Rule {
-                    uri: permission.uri.clone(),
-                    matching: matching(&permission.matching)?,
-                    call: permission.allows(Action::Call),
-                    register: permission.allows(Action::Register),
-                    publish: permission.allows(Action::Publish),
-                    subscribe: permission.allows(Action::Subscribe),
-                })
+                Ok(Rule::new(&permission.uri, matching(&permission.matching)?)
+                    .allow(permission.allow.iter().copied().map(Into::into)))
             })
             .collect()
     }
@@ -1607,6 +1606,26 @@ realms: {{realm1: {{roles: {{admin: [{{uri: '', allow: [call]}}]}}, users: [{use
         assert!(realm("{authid: alice, role: admin}").is_err());
         assert!(realm("{authid: alice, role: admin, ticket: t, salt: s}").is_err());
         assert!(realm("{authid: alice, role: admin, ticket: t}, {authid: alice, role: admin, secret: s}").is_err());
+    }
+
+    #[test]
+    fn role_rules_keep_the_configured_actions_and_uri_matching() {
+        use router::Action::{Call, Publish, Register, Subscribe};
+
+        let role: Role = serde_saphyr::from_str(
+            "name: app
+permissions:
+  - {uri: news., allow: [publish, subscribe]}
+  - {uri: echo, match: exact, allow: [call, register]}",
+        )
+        .unwrap();
+        let rules = role.rules().unwrap();
+        assert!(rules[0].allows(Publish, "news.item"));
+        assert!(rules[0].allows(Subscribe, "news.item"));
+        assert!(!rules[0].allows(Call, "news.item"));
+        assert!(rules[1].allows(Call, "echo"));
+        assert!(rules[1].allows(Register, "echo"));
+        assert!(!rules[1].allows(Call, "echo.other"));
     }
 
     #[test]
