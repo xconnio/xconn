@@ -204,40 +204,6 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 }
             }
         }
-        "router_stop" => {
-            get_router(handle_field(&f, "handle")?)?.close();
-            plain(Value::Null)
-        }
-        "router_detach" => {
-            get_router(handle_field(&f, "handle")?)?
-                .kill_session(
-                    &string_field(&f, "realm")?,
-                    i64::try_from(handle_field(&f, "session_id")?).map_err(|_| "session ID exceeds i64")?,
-                    "wamp.close.normal",
-                )
-                .map_err(|e| e.to_string())?;
-            plain(Value::Null)
-        }
-        "websocket_protocols" => plain(Value::List(
-            xconn::server::websocket_protocols()
-                .into_iter()
-                .map(Value::Str)
-                .collect(),
-        )),
-        "protocol_select" => {
-            let supported: Vec<String> = match f.get("supported") {
-                Some(Value::List(values)) => values
-                    .iter()
-                    .filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None })
-                    .collect(),
-                _ => return Err("expected supported protocols".into()),
-            };
-            plain(
-                xconn::server::select_websocket_protocol(&string_field(&f, "offered")?, &supported)
-                    .map(|s| Value::Str(s.into()))
-                    .unwrap_or(Value::Null),
-            )
-        }
         "listen" => {
             let r = server_router(&f)?;
 
@@ -279,29 +245,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 .next()
                 .ok_or("listener address resolved to no addresses")?;
             let server = match string_field(&f, "transport")?.as_str() {
-                "websocket" => {
-                    if f.contains_key("protocol_callback") {
-                        let callbacks = get_callbacks(handle_field(&f, "protocol_callback")?)?;
-                        let protocols = Arc::new(move || {
-                            let value = callbacks
-                                .call("websocket_protocols", Value::Null)
-                                .map_err(xconn::Error::new)?;
-                            match value {
-                                Value::List(values) => values
-                                    .into_iter()
-                                    .map(|v| match v {
-                                        Value::Str(s) => Ok(s),
-                                        _ => Err(xconn::Error::new("expected protocol string")),
-                                    })
-                                    .collect(),
-                                _ => Err(xconn::Error::new("expected protocols")),
-                            }
-                        });
-                        Server::websocket_with_protocols(r, address, protocols).await
-                    } else {
-                        Server::websocket(r, address).await
-                    }
-                }
+                "websocket" => Server::websocket(r, address).await,
                 #[cfg(feature = "yamux")]
                 "yamux" => {
                     if let Some(Value::List(chain)) = f.get("certificates") {

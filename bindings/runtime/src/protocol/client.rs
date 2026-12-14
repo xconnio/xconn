@@ -300,8 +300,6 @@ pub fn call(input: Value) -> Result<Value> {
                     .into_bytes(),
             ))
         }
-        "cra_nonce" => Ok(text(wampcra::generate_wampcra_nonce().map_err(err)?)),
-        "utc_now" => Ok(text(wampcra::utcnow())),
         "cra_challenge" => Ok(text(
             wampcra::generate_wampcra_challenge(as_i(a(0)?)?, as_s(a(1)?)?, as_s(a(2)?)?, as_s(a(3)?)?).map_err(err)?,
         )),
