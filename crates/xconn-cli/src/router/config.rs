@@ -9,6 +9,7 @@ use std::{
 };
 use wampproto::{
     authenticators::server::{AuthRequest, AuthResponse, CRAKey, Salt, ServerAuthenticator},
+    broker::{EventHistory, HistoryRule},
     messages::types::Error,
     routing::MatchPolicy,
     serializers::codec::Codec,
@@ -111,6 +112,37 @@ struct RealmFile {
     meta_api: bool,
     #[serde(default)]
     disclose_caller: bool,
+    #[serde(default)]
+    event_history: HistoryFile,
+}
+
+/// A realm's `event_history`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryFile {
+    max_bytes: Option<usize>,
+    #[serde(default)]
+    rules: Vec<History>,
+}
+
+/// Keeps the last `max_samples` events of each matching topic, as an `event_history` rule.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    uri: String,
+    #[serde(rename = "match", default = "exact")]
+    matching: String,
+    #[serde(default = "one")]
+    max_samples: usize,
+    max_age_secs: Option<u64>,
+}
+
+fn one() -> usize {
+    1
+}
+
+fn exact() -> String {
+    "exact".into()
 }
 
 #[derive(Deserialize)]
@@ -265,6 +297,7 @@ struct Realm {
     roles: Vec<Role>,
     meta_api: bool,
     disclose_caller: bool,
+    event_history: EventHistory,
 }
 
 /// A realm created through the management API: a realm of the config file, without `disclose_caller`.
@@ -390,6 +423,24 @@ struct Credential {
     authorized_keys: Vec<String>,
 }
 
+fn event_history(realm: &str, history: HistoryFile) -> Result<EventHistory> {
+    let mut event_history = EventHistory::new();
+    if let Some(max_bytes) = history.max_bytes {
+        event_history = event_history.max_bytes(max_bytes);
+    }
+    for rule in history.rules {
+        let mut history_rule = HistoryRule::new(rule.uri, matching(&rule.matching)?).max_samples(rule.max_samples);
+        if let Some(secs) = rule.max_age_secs {
+            history_rule = history_rule.max_age(Duration::from_secs(secs));
+        }
+        event_history = event_history.rule(history_rule);
+    }
+    event_history
+        .validate()
+        .map_err(|e| format!("realm {realm}: {}", e.message))?;
+    Ok(event_history)
+}
+
 fn matching(value: &str) -> Result<MatchPolicy> {
     match value {
         "exact" => Ok(MatchPolicy::Exact),
@@ -504,7 +555,8 @@ impl Config {
             if name == management::REALM {
                 return Err(format!("realm {name} is configured in the management: section").into());
             }
-            let (realm, credentials) = Realm::from_file(
+            let event_history = event_history(&name, realm.event_history)?;
+            let (mut realm, credentials) = Realm::from_file(
                 &name,
                 realm.roles,
                 realm.anonymous_role,
@@ -513,6 +565,7 @@ impl Config {
                 realm.meta_api,
                 realm.disclose_caller,
             )?;
+            realm.event_history = event_history;
             realms.push(realm);
             authenticators.extend(credentials);
         }
@@ -1003,6 +1056,7 @@ impl Realm {
                 .collect(),
             meta_api,
             disclose_caller,
+            event_history: EventHistory::default(),
         };
         Ok((realm, authenticators))
     }
@@ -1019,6 +1073,7 @@ impl Realm {
             roles,
             meta_api: self.meta_api,
             disclose_caller: self.disclose_caller,
+            event_history: self.event_history.clone(),
             ..RealmConfig::default()
         })
     }
@@ -1646,6 +1701,39 @@ realms: {{realm1: {{{anonymous}roles: {{cli: [{{uri: '', allow: [call]}}]}}}}}}
             "anonymous"
         );
         assert!(realm("anonymous_authid: deskconn-cli, ").is_err());
+    }
+
+    #[test]
+    fn event_history_rules_default_to_the_last_event_of_each_exact_topic() {
+        let realm = |rules: &str| {
+            parse(&format!(
+                "version: '1'
+listen: {{websocket: 127.0.0.1:8080}}
+realms: {{realm1: {{anonymous_role: guest, roles: {{guest: []}}, event_history: {{{rules}}}}}}}
+"
+            ))
+        };
+        let config =
+            realm("rules: [{uri: com.a}, {uri: com.b., match: prefix, max_samples: 5, max_age_secs: 60}]").unwrap();
+        let history = &config.realms[0].event_history;
+        assert_eq!(history.max_bytes, wampproto::broker::DEFAULT_HISTORY_MAX_BYTES);
+        let rules = &history.rules;
+        assert_eq!(
+            (rules[0].match_policy, rules[0].max_samples, rules[0].max_age),
+            (MatchPolicy::Exact, 1, None)
+        );
+        assert_eq!(
+            (rules[1].match_policy, rules[1].max_samples, rules[1].max_age),
+            (MatchPolicy::Prefix, 5, Some(Duration::from_secs(60)))
+        );
+        let config = realm("max_bytes: 1024, rules: [{uri: com.a}]").unwrap();
+        assert_eq!(config.realms[0].event_history.max_bytes, 1024);
+        assert!(realm("max_bytes: 0, rules: [{uri: com.a}]").is_err());
+        assert!(realm("rules: [{uri: com.a, max_samples: 0}]").is_err());
+        assert!(realm("rules: [{uri: com.a, max_age_secs: 0}]").is_err());
+        assert!(realm("rules: [{uri: com.a, limit: 1}]").is_err());
+        assert!(realm("rules: [{uri: com.a, match: nonsense}]").is_err());
+        assert!(realm("limit: 1").is_err());
     }
 
     #[test]
