@@ -667,7 +667,7 @@ def load_config_from_env(args: CommandArgs) -> ClientConfig:
     return ClientConfig(
         url=url,
         realm=realm,
-        serializer=os.environ.get("XCORN_SERIALIZER", args.serializer or "cbor"),
+        serializer=os.environ.get("XCORN_SERIALIZER", args.serializer or "msgpack"),
         authid=os.environ.get("XCORN_AUTHID", args.authid),
         secret=os.environ.get("XCORN_SECRET", args.secret),
         ticket=os.environ.get("XCORN_TICKET", args.ticket),

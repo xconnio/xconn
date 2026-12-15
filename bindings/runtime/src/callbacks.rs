@@ -396,7 +396,7 @@ pub(super) fn codec(fields: &HashMap<String, Value>) -> Result<Box<dyn Serialize
                 is_static: config.get("static") == Some(&Value::Bool(true)),
             }))
         }
-        None => Ok(Box::new(Codec::Json)),
+        None => Ok(Box::new(Codec::MsgPack)),
         Some(Value::Str(v)) => match Codec::from_name(v) {
             Some(codec) => Ok(Box::new(codec)),
             None => Err("unknown serializer".into()),

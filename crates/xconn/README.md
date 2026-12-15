@@ -5,6 +5,8 @@ network I/O and scheduling. The `wampproto` crate manages protocol state and ser
 
 ## Client
 
+`Client::default()` and the `connect_*` helpers use MessagePack. Use `Client::new` to select another serializer.
+
 The `#[tokio::main]` macro uses Tokio’s multithreaded runtime by default.
 Enable both features under `[dependencies]` in `Cargo.toml` for this example.
 

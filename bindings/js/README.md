@@ -57,7 +57,7 @@ const session = await client.connect("wss://example.com", "realm1");
 
 Connections initialize WASM automatically. Direct synchronous codecs/auth metadata
 and manually constructed Session objects require `await initializeWasm()` first.
-Full builds default to CBOR; JSON-only builds default to JSON. Keep the generated
+Builds with binary codecs default to MessagePack. JSON-only builds default to JSON. Keep the generated
 WASM asset beside `dist/wasm/xconn_browser.js`, or supply its URL explicitly to
 `initializeWasm(wasmURL)`. Serve WASM as `application/wasm`. Use WSS on HTTPS pages.
 

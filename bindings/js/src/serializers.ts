@@ -67,5 +67,5 @@ export function getSubProtocol(serializer: Serializer): string {
 }
 
 export function defaultSerializer(): Serializer {
-    return getNative().has_binary_codecs() ? new CBORSerializer() : new JSONSerializer();
+    return getNative().has_binary_codecs() ? new MsgPackSerializer() : new JSONSerializer();
 }

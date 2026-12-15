@@ -45,7 +45,7 @@ func TestFluentCleanupPropagatesCancelledContext(t *testing.T) {
 	require.NoError(t, subscription.UnsubscribeContext(context.Background()))
 }
 
-func TestConnectAnonymousDefaultsToCBOR(t *testing.T) {
+func TestConnectAnonymousDefaultsToMsgPack(t *testing.T) {
 	ctx := context.Background()
 	router, err := newTestRouter()
 	require.NoError(t, err)

@@ -17,7 +17,7 @@ class ConfigSource(str, enum.Enum):
 class ClientConfig(BaseModel):
     url: str
     realm: str
-    serializer: SerializerName = "cbor"
+    serializer: SerializerName = "msgpack"
     websocket_config: WebsocketConfig = WebsocketConfig()
 
     authid: str | None = None

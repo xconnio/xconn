@@ -438,7 +438,7 @@ async fn unix_listener_routes_and_removes_its_socket() {
 async fn calls_in_flight_are_shared_by_every_register_of_a_procedure() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let files = Files::new();
-        let path = files.config("rawsocket", "json");
+        let path = files.config("rawsocket", "msgpack");
         let (mut router, address) = start(&path).await;
         let url = format!("rs://{address}");
         let xconn = || tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
@@ -2119,9 +2119,9 @@ iam:
 #[tokio::test]
 async fn quiet_calls_print_nothing() {
     let files = Files::new();
-    let (mut child, address) = start(&files.config("websocket", "json")).await;
+    let (mut child, address) = start(&files.config("websocket", "msgpack")).await;
     let url = format!("ws://{address}");
-    let callee = client(Box::new(Codec::Json)).connect(&url, "realm").await.unwrap();
+    let callee = Client::default().connect(&url, "realm").await.unwrap();
     callee
         .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
         .send()

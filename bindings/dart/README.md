@@ -1,6 +1,7 @@
 # Dart client binding
 
 The Dart client uses `Future` for asynchronous WAMP operations and Rust for networking.
+Client connections use MessagePack by default.
 
 Install with `dart pub add xconn` or `flutter pub add xconn`.
 The first build downloads the native library automatically; see the supported
