@@ -100,6 +100,28 @@ fn broker_distinguishes_policies_and_discloses_publisher() {
 }
 
 #[test]
+fn broker_lists_each_matching_subscriber_once() {
+    let mut b = Broker::new();
+    for id in 1..=3 {
+        b.add_session(session(id)).unwrap();
+    }
+    for (id, policy, topic) in [
+        (1, "exact", "foo.bar"),
+        (1, "prefix", "foo."),
+        (2, "wildcard", "foo..baz"),
+        (3, "wildcard", ".bar"),
+    ] {
+        b.receive_message(id, msg(json!([32,1,{"match":policy},topic])).as_ref())
+            .unwrap();
+    }
+    assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(b.subscribers("foo.x.baz").into_iter().collect::<Vec<_>>(), [1, 2]);
+    b.remove_session(1).unwrap();
+    assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [3]);
+    assert!(b.subscribers("other").is_empty());
+}
+
+#[test]
 fn broker_keeps_bounded_event_history_per_topic() {
     let mut b = Broker::new();
     b.set_event_history(EventHistory::new().rule(HistoryRule::prefix("foo.").max_samples(2)));
@@ -384,6 +406,29 @@ fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
     for caller in 1..=3 {
         assert!(!dealer.has_call(caller, 1));
     }
+}
+
+#[test]
+fn callee_count_follows_the_registration_a_call_is_routed_to() {
+    let mut dealer = ConcurrentDealer::new(false);
+    for id in 1..=3 {
+        dealer.add_session(session(id)).unwrap();
+    }
+    assert_eq!(dealer.callee_count("foo.bar"), 0);
+    dealer
+        .registration(1, msg(json!([64,1,{"match":"prefix"},"foo."])))
+        .unwrap();
+    assert_eq!(dealer.callee_count("foo.bar"), 1);
+    for id in [2, 3] {
+        dealer
+            .registration(id, msg(json!([64,1,{"invoke":"roundrobin"},"foo.bar"])))
+            .unwrap();
+    }
+    assert_eq!(dealer.callee_count("foo.bar"), 2);
+    assert_eq!(dealer.callee_count("foo.other"), 1);
+    dealer.remove_session(2).unwrap();
+    dealer.remove_session(3).unwrap();
+    assert_eq!(dealer.callee_count("foo.bar"), 1);
 }
 
 fn dealer() -> Dealer {
