@@ -1008,6 +1008,19 @@ impl Session {
         Ok((stream, results))
     }
 
+    pub(crate) async fn execute_wait(&self, request: OutgoingRequest, timeout: Duration) -> Result<(), Error> {
+        tokio::time::timeout(timeout, async {
+            let (_stream, mut results) = self.open_watch(request).await?;
+            results
+                .wait_for(|available| *available == Some(true))
+                .await
+                .map(drop)
+                .map_err(|_| Error::new("connection closed"))
+        })
+        .await
+        .map_err(|_| Error::new("probe wait timed out"))?
+    }
+
     pub(crate) async fn execute_watch<F, Fut>(
         &self,
         request: OutgoingRequest,

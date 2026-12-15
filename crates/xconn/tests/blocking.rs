@@ -343,7 +343,7 @@ fn blocking_join_returns_the_first_read_error() {
 }
 
 #[test]
-fn probe_reads_and_watches() {
+fn probe_reads_waits_and_watches() {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let connect = || {
@@ -364,6 +364,8 @@ fn probe_reads_and_watches() {
         .unwrap();
     assert!(next());
     assert!(a.probe("echo").callees().send().unwrap().exists());
+    let wait = std::time::Duration::from_secs(5);
+    a.probe("echo").callees().wait(wait).unwrap();
     drop(watcher);
     router.close();
 }

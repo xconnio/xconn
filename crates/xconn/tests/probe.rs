@@ -521,3 +521,47 @@ async fn probe_needs_its_own_permission() {
         .unwrap();
     assert_eq!(reserved.error.unwrap().uri, "wamp.error.authorization_failed");
 }
+
+#[tokio::test]
+async fn wait_returns_once_someone_is_there() {
+    let router = Router::new();
+    router
+        .add_realm(
+            "realm",
+            realm(vec![
+                Permission::prefix("").allow([Action::Register, Action::Subscribe]),
+                Permission::prefix("com.").allow([Action::Probe]),
+            ]),
+        )
+        .unwrap();
+    let (session, peer) = (connect(&router).await, connect(&router).await);
+    let long = Duration::from_secs(5);
+
+    let (found, ()) = tokio::join!(session.probe("com.a").callees().wait(long), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        register(&peer, "com.a", &[]).await;
+    });
+    found.unwrap();
+    // Already there.
+    session.probe("com.a").callees().wait(long).await.unwrap();
+
+    let (found, ()) = tokio::join!(session.probe("com.a").subscribers().wait(long), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        subscribe(&peer, "com.", "prefix").await;
+    });
+    found.unwrap();
+
+    let expired = session.probe("com.b").callees().wait(Duration::from_millis(50)).await;
+    assert_eq!(expired.unwrap_err().message, "probe wait timed out");
+    assert_eq!(
+        uri(session.probe("org.a").callees().wait(long).await).as_deref(),
+        Some("wamp.error.not_authorized")
+    );
+
+    // A lost session fails at once instead of waiting for the timeout.
+    let (lost, ()) = tokio::join!(session.probe("com.b").callees().wait(long), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        session.close().await.unwrap();
+    });
+    assert_eq!(lost.unwrap_err().message, "connection closed");
+}

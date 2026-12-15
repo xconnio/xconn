@@ -37,6 +37,18 @@ is registered:
 The URI is always exact; a pattern cannot be probed. Publication options such as
 `eligible` are not considered.
 
+## Waiting for a callee or subscriber
+
+A probe returns the current count at once, even when it is zero. `wait` returns
+once there is a callee or subscriber, immediately if there already is:
+
+```rust
+session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
+```
+
+It fails if the timeout expires or the session disconnects first. To call the
+procedure as soon as it is registered, use `CallBuilder::send_when_available`.
+
 ## Watching for changes
 
 ```rust
