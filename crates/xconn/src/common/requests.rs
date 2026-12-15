@@ -158,6 +158,47 @@ macro_rules! session_request_builders {
             }
         }
 
+        /// Choose what to probe a URI for.
+        #[must_use = "Requests do nothing until sent"]
+        pub struct ProbeBuilder<'a> {
+            pub(super) session: &'a super::session::Session,
+            pub(super) uri: String,
+        }
+
+        impl<'a> ProbeBuilder<'a> {
+            fn request(self, kind: &str) -> ProbeRequest<'a> {
+                let mut request = crate::OutgoingRequest::new("io.xconn.probe");
+                request.args = Some(vec![self.uri.into(), kind.into()]);
+                ProbeRequest {
+                    session: self.session,
+                    request,
+                }
+            }
+
+            /// Count the callees a call to this procedure can reach.
+            pub fn callees(self) -> ProbeRequest<'a> {
+                self.request("callees")
+            }
+
+            /// Count the other sessions subscribed to this topic, directly or by a pattern.
+            pub fn subscribers(self) -> ProbeRequest<'a> {
+                self.request("subscribers")
+            }
+        }
+
+        /// Prepare a probe. Call `send` to read the count.
+        #[must_use = "Requests do nothing until sent"]
+        pub struct ProbeRequest<'a> {
+            pub(super) session: &'a super::session::Session,
+            pub(super) request: crate::OutgoingRequest,
+        }
+
+        impl ProbeRequest<'_> {
+            pub $($asyncness)* fn send(self) -> Result<crate::ProbeResult, crate::Error> {
+                crate::ProbeResult::from_result(self.session.execute_call(self.request)$($wait)*?)
+            }
+        }
+
         /// Prepare a subscription. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct SubscribeBuilder<'a> {

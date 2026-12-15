@@ -60,6 +60,15 @@ impl Session {
         super::requests::HistoryBuilder { session: self, request }
     }
 
+    /// Build a check for callees of a procedure or subscribers of a topic.
+    /// Requires probe access to the URI.
+    pub fn probe(&self, uri: &str) -> super::requests::ProbeBuilder<'_> {
+        super::requests::ProbeBuilder {
+            session: self,
+            uri: uri.to_owned(),
+        }
+    }
+
     /// Build a publication without sending it.
     pub fn publish(&self, topic: &str) -> super::requests::PublishBuilder<'_> {
         super::requests::PublishBuilder {
