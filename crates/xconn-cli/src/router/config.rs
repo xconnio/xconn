@@ -364,6 +364,7 @@ enum Action {
     Publish,
     Subscribe,
     History,
+    Probe,
 }
 
 impl From<Action> for router::Action {
@@ -374,6 +375,7 @@ impl From<Action> for router::Action {
             Action::Publish => Self::Publish,
             Action::Subscribe => Self::Subscribe,
             Action::History => Self::History,
+            Action::Probe => Self::Probe,
         }
     }
 }
@@ -1798,7 +1800,7 @@ realms:
   realm1:
     anonymous_role: guest
     roles:
-      guest: [{{uri: com.a, allow: [history]}}]
+      guest: [{{uri: com.a, allow: [history, probe]}}]
     event_history: {{{rules}}}
 "
             ))
@@ -1807,6 +1809,7 @@ realms:
             realm("rules: [{uri: com.a}, {uri: com.b., match: prefix, max_samples: 5, max_age_secs: 60}]").unwrap();
         let permissions = config.realms[0].roles[0].rules().unwrap();
         assert!(permissions[0].allows(router::Action::History, "com.a"));
+        assert!(permissions[0].allows(router::Action::Probe, "com.a"));
         assert!(!permissions[0].allows(router::Action::Subscribe, "com.a"));
         assert!(!permissions[0].allows(router::Action::Call, "com.a"));
         let history = &config.realms[0].event_history;

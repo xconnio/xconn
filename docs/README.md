@@ -12,6 +12,7 @@ For installation and examples, start with the [language guides](../README.md#lan
 ## Features
 
 - [Event history](event-history.md)
+- [Probing for callees and subscribers](probe.md)
 - [Service bridges](services.md)
 - [Direct peer connections](peer-connections.md)
 - [Yamux transport](yamux.md)
