@@ -12,14 +12,23 @@ use std::path::{Path, PathBuf};
 use xconn::management::Management;
 use xconn::router::ROUTER_AUTH_METHOD;
 
+#[derive(clap::Args)]
+pub struct ConfigArgs {
+    /// Path to the router configuration file.
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a starter config, cryptosign keys, and TLS files.
-    Init,
+    Init(ConfigArgs),
     /// Validate the configuration without opening listeners.
-    Validate,
+    Validate(ConfigArgs),
     /// Run the router in the foreground.
-    Start {
+    Serve {
+        #[command(flatten)]
+        args: ConfigArgs,
         /// Override the configured log level for this run.
         #[arg(long, value_name = "LEVEL", value_parser = config::LOG_LEVELS)]
         log_level: Option<String>,
@@ -27,18 +36,21 @@ pub enum Command {
 }
 
 #[tokio::main]
-pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
-    let initializing = matches!(command, Command::Init);
-    let file = match file {
-        Some(path) => path,
-        None => default_config(initializing)?.to_owned(),
+pub async fn run(command: Command) -> Result<()> {
+    let initializing = matches!(command, Command::Init(_));
+    let args = match &command {
+        Command::Init(args) | Command::Validate(args) | Command::Serve { args, .. } => args,
+    };
+    let file = match &args.config {
+        Some(path) => path.as_path(),
+        None => default_config(initializing)?,
     };
 
     if initializing {
-        return init::run(&file);
+        return init::run(file);
     }
 
-    let mut config = Config::load(&file)?;
+    let mut config = Config::load(file)?;
     // Check includes TLS parsing and key/certificate matching, without binding.
     for transport in &config.transports {
         if let Some(tls) = &transport.tls {
@@ -46,7 +58,7 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
         }
     }
 
-    let Command::Start { log_level } = command else {
+    let Command::Serve { log_level, .. } = &command else {
         println!("Configuration valid");
         return Ok(());
     };
@@ -57,7 +69,7 @@ pub async fn run(command: Command, file: Option<PathBuf>) -> Result<()> {
         .unwrap_or_else(|| config.log_level());
     logging::init(level)?;
 
-    let config_path = std::path::absolute(&file)?;
+    let config_path = std::path::absolute(file)?;
     let (router, management_config) = config.router()?;
     let _management = match management_config {
         Some(config) => {
@@ -217,9 +229,9 @@ fn default_config(initializing: bool) -> Result<&'static Path> {
         (true, false) => Ok(nested),
         (false, true) => Ok(local),
         (false, false) if initializing => Ok(nested),
-        (false, false) => Err(
-            "No configuration found at xconn/xconn.yaml or xconn.yaml. Run xconn router init or pass --config.".into(),
-        ),
+        (false, false) => {
+            Err("No configuration found at xconn/xconn.yaml or xconn.yaml. Run xconn init or pass --config.".into())
+        }
     }
 }
 

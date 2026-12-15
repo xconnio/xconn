@@ -43,7 +43,7 @@ class Router:
         path.write_text(json.dumps(config))
         binary = Path(__file__).resolve().parents[3] / "target/debug/xconn"
         self._process = subprocess.Popen(
-            [str(binary), "router", "start", "--config", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            [str(binary), "serve", "--config", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
         )
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
