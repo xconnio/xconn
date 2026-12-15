@@ -28,6 +28,10 @@ own calls, the read pause delays its results for other callers.
 The router always queues messages it generates itself, including meta events
 and errors for calls that have ended.
 
+Each `Session::probe` watch has at most one update in the queue. The router
+writes the state that is current when the client can accept it, so a slow client
+skips changes that were undone instead of building up a backlog.
+
 ## Monitoring
 
 Each client disconnected as a slow consumer is logged as a `tracing` warning

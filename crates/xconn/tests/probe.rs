@@ -1,11 +1,14 @@
 #![cfg(feature = "async")]
 //! Probing procedures for callees and topics for subscribers.
 use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::mpsc;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::{
     Codec, Error, Result as RpcResult, Value,
+    client::Client,
     requests::CallBuilder,
     router::{Action, EventHistory, HistoryRule, Permission, RealmConfig, Router},
+    server::Server,
     session::Session,
 };
 
@@ -62,6 +65,25 @@ fn raw_watch<'a>(session: &'a Session, procedure: &str) -> CallBuilder<'a> {
         .arg(procedure)
         .arg("callees")
         .kwarg("watch", true)
+}
+
+async fn next(updates: &mut mpsc::UnboundedReceiver<bool>) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), updates.recv())
+        .await
+        .expect("no update")
+        .unwrap()
+}
+
+fn sender() -> (
+    impl Fn(bool) -> std::future::Ready<()> + Send + Sync + 'static,
+    mpsc::UnboundedReceiver<bool>,
+) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let handler = move |available| {
+        let _ = sender.send(available);
+        std::future::ready(())
+    };
+    (handler, receiver)
 }
 
 #[tokio::test]
@@ -130,6 +152,177 @@ async fn probe_counts_the_router_as_the_callee_of_its_own_procedures() {
     for (session, uri, _, after) in cases {
         assert_eq!(session.probe(uri).callees().await.unwrap().count, after, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn watch_follows_callees_and_subscribers() {
+    for network in [false, true] {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let server = Server::rawsocket(router.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let watcher = if network {
+            Client::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
+                .connect(&format!("rs://{}", server.local_addr), "realm")
+                .await
+                .unwrap()
+        } else {
+            connect(&router).await
+        };
+        let peer = connect(&router).await;
+
+        let (handler, mut callee) = sender();
+        let watch = watcher.probe("com.foo.bar").callees().watch(handler).await.unwrap();
+        assert!(!next(&mut callee).await);
+        let registration = register(&peer, "com.foo.bar", &[]).await;
+        assert!(next(&mut callee).await);
+        peer.unregister(registration).await.unwrap();
+        assert!(!next(&mut callee).await);
+
+        let (handler, mut subscribers) = sender();
+        let _subscribers = watcher.probe("com.foo.bar").subscribers().watch(handler).await.unwrap();
+        assert!(!next(&mut subscribers).await);
+        // The watcher's own subscription and unrelated topics change nothing.
+        subscribe(&watcher, "com.foo.bar", "exact").await;
+        subscribe(&peer, "com.foo.baz", "exact").await;
+        let subscription = subscribe(&peer, "com.foo.", "prefix").await;
+        assert!(next(&mut subscribers).await);
+        peer.unsubscribe(subscription).await.unwrap();
+        assert!(!next(&mut subscribers).await);
+
+        // Leaving removes both, without an explicit unregister or unsubscribe.
+        register(&peer, "com.", &[("match", "prefix")]).await;
+        subscribe(&peer, "com..bar", "wildcard").await;
+        assert!(next(&mut callee).await);
+        assert!(next(&mut subscribers).await);
+        peer.close().await.unwrap();
+        assert!(!next(&mut callee).await);
+        assert!(!next(&mut subscribers).await);
+
+        // A dropped watch delivers nothing more, and releases its handler.
+        drop(watch);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), callee.recv())
+                .await
+                .unwrap(),
+            None
+        );
+        watcher.close().await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), subscribers.recv())
+                .await
+                .unwrap(),
+            None,
+            "the watch ends with its session"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_slow_watch_handler_skips_changes_that_were_undone() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let (watcher, peer) = (connect(&router).await, connect(&router).await);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (sender, mut updates) = mpsc::unbounded_channel();
+    let _watch = {
+        let gate = gate.clone();
+        watcher
+            .probe("com.a")
+            .subscribers()
+            .watch(move |available| {
+                let (gate, sender) = (gate.clone(), sender.clone());
+                async move {
+                    let _ = sender.send(available);
+                    gate.acquire().await.unwrap().forget();
+                }
+            })
+            .await
+            .unwrap()
+    };
+    assert!(!next(&mut updates).await);
+    // More changes than a call buffers, while the handler is busy.
+    for _ in 0..100 {
+        let id = subscribe(&peer, "com.a", "exact").await;
+        peer.unsubscribe(id).await.unwrap();
+    }
+    subscribe(&peer, "com.a", "exact").await;
+    // The watch's updates arrive before this later reply.
+    assert_eq!(watcher.probe("com.a").subscribers().await.unwrap().count, 1);
+    gate.add_permits(10);
+    assert!(next(&mut updates).await);
+    assert!(updates.try_recv().is_err());
+}
+
+/// Only the first match to appear and the last to leave are sent.
+#[tokio::test]
+async fn a_watch_reports_only_changes_in_availability() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let (watcher, a, b) = (connect(&router).await, connect(&router).await, connect(&router).await);
+    let (handler, mut callees) = sender();
+    let _callees = watcher.probe("com.a").callees().watch(handler).await.unwrap();
+    let (handler, mut subscribers) = sender();
+    let _subscribers = watcher.probe("com.a").subscribers().watch(handler).await.unwrap();
+    assert!(!next(&mut callees).await && !next(&mut subscribers).await);
+
+    let shared = [("invoke", "roundrobin")];
+    let registrations = [
+        register(&a, "com.a", &shared).await,
+        register(&b, "com.a", &shared).await,
+        register(&b, "com.", &[("match", "prefix")]).await,
+    ];
+    subscribe(&watcher, "com.a", "exact").await;
+    let subscriptions = [
+        subscribe(&a, "com.a", "exact").await,
+        subscribe(&b, "com.a", "exact").await,
+        subscribe(&b, "com.", "prefix").await,
+    ];
+    assert!(next(&mut callees).await && next(&mut subscribers).await);
+    // Leave one match of each.
+    a.unregister(registrations[0]).await.unwrap();
+    b.unregister(registrations[1]).await.unwrap();
+    a.unsubscribe(subscriptions[0]).await.unwrap();
+    b.unsubscribe(subscriptions[1]).await.unwrap();
+    // Updates would arrive before this later reply.
+    assert!(watcher.probe("com.a").callees().await.unwrap().exists());
+    assert!(callees.try_recv().is_err() && subscribers.try_recv().is_err());
+
+    b.close().await.unwrap();
+    assert!(!next(&mut callees).await && !next(&mut subscribers).await);
+}
+
+#[tokio::test]
+async fn a_watch_follows_procedures_the_router_answers() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let (watcher, peer) = (connect(&router).await, connect(&router).await);
+    let mut watches = Vec::new();
+    for (procedure, available) in [
+        ("io.xconn.probe", true),
+        ("io.xconn.history", false),
+        ("wamp.session.count", false),
+        ("wamp.session.list", false),
+    ] {
+        let (handler, mut updates) = sender();
+        let watch = watcher.probe(procedure).callees().watch(handler).await.unwrap();
+        assert_eq!(next(&mut updates).await, available, "{procedure}");
+        watches.push((watch, updates));
+    }
+
+    // The router answers only the last two with the meta API, and until then a callee can.
+    let registration = register(&peer, "wamp.session.list", &[]).await;
+    assert!(next(&mut watches[3].1).await);
+    router.enable_meta_api("realm").unwrap();
+    assert!(next(&mut watches[2].1).await);
+    peer.unregister(registration).await.unwrap();
+    register(&peer, "io.xconn.", &[("match", "prefix")]).await;
+    peer.close().await.unwrap();
+
+    // Updates would arrive before this later reply.
+    assert!(watcher.probe("wamp.session.list").callees().await.unwrap().exists());
+    assert!(watches.iter_mut().all(|(_, updates)| updates.try_recv().is_err()));
 }
 
 /// Whatever changes, each watch agrees with a probe by the same session.
@@ -308,7 +501,8 @@ async fn probe_needs_its_own_permission() {
 
     assert_eq!(session.probe("com.a").callees().await.unwrap().count, 0);
     assert_eq!(uri(session.probe("com.b").callees().await), denied);
-    assert_eq!(uri(session.probe("com.b").subscribers().await), denied);
+    let watch = session.probe("com.b").subscribers().watch(|_| async {}).await;
+    assert_eq!(uri(watch), denied);
 
     // The authorizer sees the probed URI, not the router's procedure.
     router

@@ -82,6 +82,8 @@ enum PendingAction {
     Subscribe(i64, SubscriptionHandler),
     Unregister(i64),
     Unsubscribe(i64),
+    /// Keeps the latest progressive result instead of queueing each one.
+    Watch(watch::Sender<Option<bool>>),
 }
 
 struct Pending {
@@ -670,7 +672,21 @@ impl Session {
                         && msg.as_any().downcast_ref::<Result_>().unwrap().details.get("progress")
                             == Some(&Value::Bool(true));
                     if progress {
-                        if let Some(pending) = state.pending.get(&key)
+                        if let Some(Pending {
+                            action: PendingAction::Watch(latest),
+                            ..
+                        }) = state.pending.get(&key)
+                        {
+                            let result = msg.as_any().downcast_ref::<Result_>().unwrap();
+                            match result.payload.args() {
+                                Ok(Some([Value::Bool(available)])) => {
+                                    latest.send_replace(Some(*available));
+                                }
+                                _ => {
+                                    state.pending.remove(&key);
+                                }
+                            }
+                        } else if let Some(pending) = state.pending.get(&key)
                             && pending.sender.try_send(msg).is_err()
                         {
                             pending.overflow.store(true, Ordering::Release);
@@ -699,7 +715,7 @@ impl Session {
                                 PendingAction::Unsubscribe(id) => {
                                     state.subscriptions.remove(&id);
                                 }
-                                PendingAction::None => {}
+                                PendingAction::None | PendingAction::Watch(_) => {}
                             }
                         }
 
@@ -921,6 +937,10 @@ impl Session {
     }
 
     pub(super) async fn start_call(&self, request: OutgoingRequest) -> Result<CallStream, Error> {
+        self.start_call_with(request, PendingAction::None).await
+    }
+
+    async fn start_call_with(&self, request: OutgoingRequest, action: PendingAction) -> Result<CallStream, Error> {
         if !self.connected() {
             return Err(Error::new("session not established"));
         }
@@ -935,7 +955,7 @@ impl Session {
         *last_call = id;
 
         let msg = request.into_call(id);
-        let (guard, receiver) = self.pending(48, id, PendingAction::None);
+        let (guard, receiver) = self.pending(48, id, action);
         let progressive_input = msg.options.get("progress") == Some(&Value::Bool(true));
         let stream = CallStream {
             request_id: id,
@@ -964,6 +984,58 @@ impl Session {
                 return Ok(result);
             }
         }
+    }
+
+    /// Start a watch and wait for its first result. Dropping the returned call ends the watch.
+    async fn open_watch(&self, request: OutgoingRequest) -> Result<(CallStream, watch::Receiver<Option<bool>>), Error> {
+        let mut request = request.option("receive_progress", true);
+        request
+            .kwargs
+            .get_or_insert_with(HashMap::new)
+            .insert("watch".into(), Value::Bool(true));
+        let (latest, mut results) = watch::channel(None);
+        let mut stream = self.start_call_with(request, PendingAction::Watch(latest)).await?;
+        tokio::select! {
+            biased;
+            reply = stream.next() => {
+                return Err(match reply?.and_then(|reply| reply.error) {
+                    Some(error) => Error::application(error),
+                    None => Error::new("the router did not start a watch"),
+                });
+            }
+            Ok(()) = results.changed() => {}
+        }
+        Ok((stream, results))
+    }
+
+    pub(crate) async fn execute_watch<F, Fut>(
+        &self,
+        request: OutgoingRequest,
+        handler: F,
+    ) -> Result<ProbeWatcher, Error>
+    where
+        F: Fn(bool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let (stream, mut results) = self.open_watch(request).await?;
+        let task = self.executor.spawn(async move {
+            // Cancels the watch when this task ends.
+            let _stream = stream;
+            let mut last = None;
+            loop {
+                let latest = *results.borrow_and_update();
+                if let Some(available) = latest.filter(|_| latest != last) {
+                    last = latest;
+                    let _ = std::panic::AssertUnwindSafe(async { handler(available).await })
+                        .catch_unwind()
+                        .await;
+                }
+                if results.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(ProbeWatcher(task.abort_handle()))
     }
 
     pub(crate) async fn execute_publish(&self, request: OutgoingRequest) -> Result<Option<PublishResponse>, Error> {
@@ -1311,6 +1383,18 @@ impl Session {
     pub async fn wait_disconnect(&self) {
         let mut rx = self.disconnected.clone();
         let _ = rx.wait_for(|v| *v).await;
+    }
+}
+
+/// An open watch started by `Session::probe`. Dropping it ends the watch and cancels an
+/// asynchronous handler that is still running.
+#[must_use = "Dropping the watcher ends the watch"]
+#[derive(Debug)]
+pub struct ProbeWatcher(tokio::task::AbortHandle);
+
+impl Drop for ProbeWatcher {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

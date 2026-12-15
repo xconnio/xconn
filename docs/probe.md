@@ -37,9 +37,32 @@ is registered:
 The URI is always exact; a pattern cannot be probed. Publication options such as
 `eligible` are not considered.
 
-To skip expensive work when nobody is listening, avoid a probe before each
-publication. It costs a round trip, and the router already drops events that
-have no subscribers.
+## Watching for changes
+
+```rust
+let watcher = session
+    .probe("com.foo.bar")
+    .subscribers()
+    .watch(|available| async move {
+        println!("Subscribed: {available}");
+    })
+    .await?;
+```
+
+The handler receives a boolean, not a count. It first receives the current
+state, so no separate probe is needed, then `true` when the first match appears
+and `false` when the last one leaves. Further matches in between are not
+reported. Its calls never overlap. Changes that are undone before the handler or
+the connection is ready are skipped, so it can miss a callee that left and came
+straight back.
+
+Keep the returned `ProbeWatcher`: dropping it ends the watch. The watch also
+ends when the session disconnects, without a final call to the handler, and
+must be started again on a new session.
+
+To skip expensive work when nobody is listening, watch the topic and keep the
+last state in the application. A probe before each publication costs a round
+trip, and the router already drops events that have no subscribers.
 
 ## Permissions
 
@@ -56,7 +79,7 @@ roles:
 
 In Rust, grant `Action::Probe`; `Permission::all()` includes it. If no role
 permission grants access, the authorizer receives `Action::Probe` with the
-probed URI.
+probed URI. Permission is checked when a watch starts, not for each update.
 
 ## Protocol
 

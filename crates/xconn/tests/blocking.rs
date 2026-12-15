@@ -343,7 +343,7 @@ fn blocking_join_returns_the_first_read_error() {
 }
 
 #[test]
-fn probe_reads_counts() {
+fn probe_reads_and_watches() {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let connect = || {
@@ -351,10 +351,19 @@ fn probe_reads_counts() {
         router.connect("realm", Box::new(Codec::Json), auth).unwrap()
     };
     let (a, b) = (connect(), connect());
-    assert!(!a.probe("echo").callees().send().unwrap().exists());
+    let (sender, updates) = std::sync::mpsc::channel();
+    let watcher = a
+        .probe("echo")
+        .callees()
+        .watch(move |available| sender.send(available).unwrap())
+        .unwrap();
+    let next = || updates.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(!next());
     b.register("echo", |inv| RpcResult::new(inv.args, inv.kwargs))
         .send()
         .unwrap();
+    assert!(next());
     assert!(a.probe("echo").callees().send().unwrap().exists());
+    drop(watcher);
     router.close();
 }
