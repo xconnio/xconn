@@ -165,7 +165,7 @@ impl<C: DirectConnection> Peer<C> {
 
     /// Meta operations and direct negotiation use the hub's identity/state.
     pub fn direct_for(&self, procedure: &str) -> Option<Arc<C>> {
-        if procedure.starts_with("wamp.") || procedure.starts_with("io.xconn.peer.") {
+        if procedure.starts_with("wamp.") || procedure.starts_with("io.xconn.peer.") || procedure == "io.xconn.probe" {
             return None;
         }
         self.direct()
@@ -313,6 +313,10 @@ mod tests {
             peer.session().unwrap().call("app.path").send().await.unwrap().args,
             Some(vec!["direct".into()])
         );
+        // The hub's router answers probes, so they never take the direct path.
+        let id = |procedure| peer.session_for(procedure).unwrap().details().id();
+        assert_eq!(id("io.xconn.probe"), id("wamp.session.get"));
+        assert_ne!(id("io.xconn.probe"), id("app.path"));
         first.close().await.unwrap();
         until(|| peer.direct().is_none()).await;
         assert_eq!(

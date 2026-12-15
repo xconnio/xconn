@@ -47,6 +47,7 @@ pub enum Action {
     Register,
     Call,
     History,
+    Probe,
 }
 
 pub struct AuthorizationRequest<'a> {
@@ -64,7 +65,7 @@ impl<'a> AuthorizationRequest<'a> {
         } else if let Some(m) = any.downcast_ref::<Subscribe>() {
             (Action::Subscribe, &m.topic, m.request_id, m.options.get("match"))
         } else if let Some(m) = any.downcast_ref::<Call>() {
-            if m.procedure == HISTORY {
+            if m.procedure == HISTORY || m.procedure == PROBE {
                 return None;
             }
             (Action::Call, &m.procedure, m.request_id, None)
@@ -171,6 +172,7 @@ impl Permission {
             Action::Register,
             Action::Call,
             Action::History,
+            Action::Probe,
         ])
     }
 
@@ -235,6 +237,18 @@ const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
 const GET_EVENTS: &str = "wamp.subscription.get_events";
 /// Reads the event history of a topic, as `wamp.subscription.get_events` does for a subscription.
 const HISTORY: &str = "io.xconn.history";
+/// Counts the callees of a procedure or the subscribers of a topic.
+const PROBE: &str = "io.xconn.probe";
+/// The procedures of the session meta API.
+const SESSION_PROCEDURES: &[&str] = &[
+    "wamp.session.count",
+    "wamp.session.list",
+    "wamp.session.get",
+    "wamp.session.kill",
+    "wamp.session.kill_by_authid",
+    "wamp.session.kill_by_authrole",
+    "wamp.session.kill_all",
+];
 /// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
@@ -385,6 +399,12 @@ impl Queue {
         let _ = self.sender.send(goodbye);
         self.state.closed.notify_one();
     }
+}
+
+#[derive(Clone, Copy)]
+enum ProbeKind {
+    Callees,
+    Subscribers,
 }
 
 /// The timeout of a pending call. Dropping it disarms the timeout.
@@ -644,6 +664,28 @@ impl Realm {
         }
     }
 
+    /// Count the sessions behind `uri` for a probe by `session`. A publisher does not receive its
+    /// own events by default, so the probing session's subscriptions are left out.
+    fn probe(&self, session: i64, kind: ProbeKind, uri: &str) -> usize {
+        match kind {
+            ProbeKind::Callees => self.callee_count(uri),
+            ProbeKind::Subscribers => self.broker.subscribers(uri).iter().filter(|id| **id != session).count(),
+        }
+    }
+
+    /// The number of callees a call to `procedure` can reach. The router is the only callee of the
+    /// procedures it answers itself, whatever is registered.
+    fn callee_count(&self, procedure: &str) -> usize {
+        let history = self.broker.has_event_history();
+        match procedure {
+            PROBE => 1,
+            HISTORY => usize::from(history),
+            GET_EVENTS if history => 1,
+            _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => 1,
+            _ => self.dealer.callee_count(procedure),
+        }
+    }
+
     fn check_attachment(&self, id: i64, attachment: &Arc<()>) -> Result<(), Error> {
         if self
             .clients
@@ -662,7 +704,7 @@ impl Realm {
                 AuthorizationRequest::from_message(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
             let allowed = dynamic_authorized || request.allowed_by(&self.config.roles, &client.details.auth_role);
-            if !allowed || (request.action == Action::Register && request.uri == HISTORY) {
+            if !allowed || (request.action == Action::Register && matches!(request.uri, HISTORY | PROBE)) {
                 let ack = code != 16
                     || msg
                         .as_any()
@@ -806,6 +848,10 @@ fn dispatch_message(
     {
         return Ok(true);
     }
+    if let Some(call) = call.filter(|c| c.procedure == PROBE) {
+        answer_probe(realm, id, attachment, call)?;
+        return Ok(true);
+    }
     let timeout = call.and_then(call_timeout);
     let shared =
         matches!(code, 8 | 70) || call.is_some_and(|c| timeout.is_none() && !c.procedure.starts_with("wamp.session."));
@@ -833,7 +879,7 @@ fn dispatch_message(
     Ok(true)
 }
 
-fn history_error(request_id: i64, uri: &str) -> ProtocolError {
+fn call_error(request_id: i64, uri: &str) -> ProtocolError {
     ProtocolError {
         message_type: Value::Int(48),
         request_id,
@@ -862,7 +908,7 @@ fn read_history(
             })),
             false,
         ),
-        Err(uri) => guard.deliver(id, history_error(call.request_id, uri)),
+        Err(uri) => guard.deliver(id, call_error(call.request_id, uri)),
     };
     let arguments = call
         .payload
@@ -947,6 +993,65 @@ fn read_history(
     };
     reply(&guard, result)?;
     Ok(true)
+}
+
+/// Answers `io.xconn.probe` with a count. Requires the probe action on the URI, not permission to
+/// call the procedure.
+fn answer_probe(realm: &RwLock<Realm>, id: i64, attachment: &Arc<()>, call: &Call) -> Result<(), Error> {
+    let target = match call.payload.args() {
+        Ok(Some([Value::Str(uri), Value::Str(kind)])) => match kind.as_str() {
+            "callees" => Some((uri, ProbeKind::Callees)),
+            "subscribers" => Some((uri, ProbeKind::Subscribers)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((uri, kind)) = target else {
+        let guard = realm.read().unwrap();
+        guard.check_attachment(id, attachment)?;
+        return guard.deliver(id, call_error(call.request_id, "wamp.error.invalid_argument"));
+    };
+
+    let (allowed, authorizer) = {
+        let guard = realm.read().unwrap();
+        guard.check_attachment(id, attachment)?;
+        let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
+        let allowed = guard
+            .config
+            .roles
+            .get(&client.details.auth_role)
+            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Probe, uri)));
+        let authorizer = guard.config.authorizer.clone().filter(|_| !allowed);
+        (allowed, authorizer.map(|authorize| (authorize, client.details.clone())))
+    };
+    // The authorizer may call back into the router.
+    let allowed = allowed
+        || authorizer.is_some_and(|(authorize, details)| {
+            authorize(
+                &details,
+                &AuthorizationRequest {
+                    action: Action::Probe,
+                    uri,
+                    matching: MatchPolicy::Exact,
+                    message: call,
+                },
+            )
+        });
+
+    let guard = realm.read().unwrap();
+    guard.check_attachment(id, attachment)?;
+    if !allowed {
+        return guard.deliver(id, call_error(call.request_id, "wamp.error.not_authorized"));
+    }
+    let count = guard.probe(id, kind, uri);
+    guard.deliver(
+        id,
+        wampproto::messages::result::Result_ {
+            request_id: call.request_id,
+            details: HashMap::new(),
+            payload: Payload::new(Some(vec![Value::Int(count as i64)]), None),
+        },
+    )
 }
 
 // Take the queue lock in dispatch order so a later INTERRUPT cannot overtake
@@ -1578,7 +1683,7 @@ impl Router {
                             let data = output_serializer.serialize(result.as_ref())?;
                             if data.len() > output_peer.send_limit() {
                                 output_serializer
-                                    .serialize(&history_error(result.request_id, "io.xconn.error.history_too_large"))?
+                                    .serialize(&call_error(result.request_id, "io.xconn.error.history_too_large"))?
                             } else {
                                 data
                             }
@@ -1779,17 +1884,7 @@ impl Realm {
     }
 
     fn meta_call(&mut self, caller: i64, call: &Call) -> Result<bool, Error> {
-        const PROCEDURES: &[&str] = &[
-            "wamp.session.count",
-            "wamp.session.list",
-            "wamp.session.get",
-            "wamp.session.kill",
-            "wamp.session.kill_by_authid",
-            "wamp.session.kill_by_authrole",
-            "wamp.session.kill_all",
-        ];
-
-        if !PROCEDURES.contains(&call.procedure.as_str()) {
+        if !SESSION_PROCEDURES.contains(&call.procedure.as_str()) {
             return Ok(false);
         }
 

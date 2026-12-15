@@ -134,8 +134,9 @@ order between calls made without awaiting each other.
   streams fail; they are never replayed or resumed through the hub.
 - Subscriptions, registrations and publications stay on the original hub session.
   Calls under `wamp.` and `io.xconn.peer.` also stay there, preserving meta-session
-  identity and signaling ownership. Other calls select a path once, including the
-  lower-level `CallContext` API.
+  identity and signaling ownership, as does `io.xconn.probe`, which the hub's
+  router answers. Other calls select a path once, including the lower-level
+  `CallContext` API.
 - Existing explicit WebRTC constructors and in-process sessions retain their
   lower-level ownership; they do not recursively start another manager.
 - Byte-stream fallback requires a stream-capable hub path, such as QUIC or Yamux.
