@@ -591,7 +591,7 @@ def assemble_call_details(uri: str, meta: ProcedureMetadata, invocation: Invocat
     details = {}
 
     if meta.details_field is not None:
-        if not invocation.details:
+        if invocation.details is None:
             msg = f"Endpoint for procedure {uri} expects CallDetails but router did not send them"
             raise ApplicationError("wamp.error.internal_error", msg)
 

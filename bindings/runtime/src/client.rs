@@ -208,13 +208,16 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 .get(&handle_field(&f, "id")?)
                 .cloned()
                 .ok_or("invocation no longer active")?;
-            context
-                .send_progress(
-                    request_args(&mut f)?.unwrap_or_default(),
-                    request_kwargs(&mut f)?.unwrap_or_default(),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
+            // Foreign handlers may report progress on any call; drop it when the caller did not ask.
+            if context.receive_progress() {
+                context
+                    .send_progress(
+                        request_args(&mut f)?.unwrap_or_default(),
+                        request_kwargs(&mut f)?.unwrap_or_default(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             plain(Value::Null)
         }
         "reply" => {

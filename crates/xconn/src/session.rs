@@ -281,6 +281,11 @@ impl InvocationContext {
         self.cancelled.get().is_some()
     }
 
+    /// Whether the caller asked for progressive results.
+    pub fn receive_progress(&self) -> bool {
+        self.receive_progress
+    }
+
     pub async fn send_progress(&self, args: Vec<Value>, kwargs: HashMap<String, Value>) -> Result<(), Error> {
         self.send_progress_payload(Some(args), Some(kwargs)).await
     }
@@ -323,14 +328,13 @@ impl Drop for PendingGuard {
 /// unfinished call requests killnowait cancellation and removes local correlation.
 pub(super) struct CallStream {
     pub request_id: i64,
-    procedure: String,
     receiver: mpsc::Receiver<Box<dyn Message>>,
     session: Session,
     _guard: PendingGuard,
     finished: bool,
-    input_finished: bool,
     receive_progress: bool,
-    input_options: HashMap<String, Value>,
+    /// The procedure and options to repeat on each progressive input, until the last.
+    input: Option<(String, HashMap<String, Value>)>,
 }
 
 impl CallStream {
@@ -381,17 +385,20 @@ impl CallStream {
         kwargs: HashMap<String, Value>,
         more: bool,
     ) -> Result<(), Error> {
-        if self.finished || self.input_finished {
+        let input = if self.finished { None } else { self.input.take() };
+        let Some((procedure, mut options)) = input else {
             return Err(Error::new("call input finished"));
-        }
+        };
 
-        self.input_options.insert("progress".into(), Value::Bool(more));
-        self.input_finished = !more;
+        options.insert("progress".into(), Value::Bool(more));
+        if more {
+            self.input = Some((procedure.clone(), options.clone()));
+        }
         self.session
             .send(&Call {
                 request_id: self.request_id,
-                procedure: self.procedure.clone(),
-                options: self.input_options.clone(),
+                procedure,
+                options,
                 payload: Payload::new(Some(args), Some(kwargs)),
             })
             .await
@@ -918,22 +925,17 @@ impl Session {
         }
         *last_call = id;
 
-        let mut msg = request.into_call(id);
-        msg.options
-            .entry("receive_progress".into())
-            .or_insert(Value::Bool(true));
+        let msg = request.into_call(id);
         let (guard, receiver) = self.pending(48, id, PendingAction::None);
-        let procedure = msg.procedure.clone();
+        let progressive_input = msg.options.get("progress") == Some(&Value::Bool(true));
         let stream = CallStream {
             request_id: id,
-            procedure,
             receiver,
             session: self.clone(),
             _guard: guard,
             finished: false,
-            input_finished: msg.options.get("progress") != Some(&Value::Bool(true)),
             receive_progress: msg.options.get("receive_progress") == Some(&Value::Bool(true)),
-            input_options: msg.options.clone(),
+            input: progressive_input.then(|| (msg.procedure.clone(), msg.options.clone())),
         };
         self.send(&msg).await?;
         Ok(stream)
@@ -1370,7 +1372,10 @@ mod tests {
             peer,
             Box::new(Codec::Json),
         );
-        let mut call = session.start_call(OutgoingRequest::new("burst")).await.unwrap();
+        let mut call = session
+            .start_call(OutgoingRequest::new("burst").option("receive_progress", true))
+            .await
+            .unwrap();
         let capacity = call.receiver.max_capacity();
 
         for _ in 0..=capacity {
@@ -1386,5 +1391,24 @@ mod tests {
             assert!(call.next().await.unwrap().unwrap().is_progress());
         }
         assert_eq!(call.next().await.unwrap_err().message, "call result queue overflow");
+    }
+
+    #[tokio::test]
+    async fn plain_call_does_not_request_progressive_results() {
+        let (peer, remote) = MemoryPeer::pair(2);
+        let session = Session::new(
+            SessionDetails::new(1, "realm".into(), String::new(), String::new()),
+            peer,
+            Box::new(Codec::Json),
+        );
+        let call = session.start_call(OutgoingRequest::new("plain")).await.unwrap();
+        assert!(call.input.is_none());
+
+        let wire = Codec::Json
+            .deserialize(remote.read().await.unwrap())
+            .unwrap()
+            .marshal()
+            .unwrap();
+        assert_eq!(wire[2], Value::Dict(HashMap::new()));
     }
 }
