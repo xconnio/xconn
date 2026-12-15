@@ -373,6 +373,10 @@ impl Broker {
         self.subscriptions.values()
     }
 
+    pub fn subscription(&self, id: i64) -> Option<&Subscription> {
+        self.subscriptions.get(&id)
+    }
+
     /// Replace the history rules and discard all previously stored events.
     pub fn set_event_history(&mut self, history: EventHistory) {
         self.history = History::new(history);

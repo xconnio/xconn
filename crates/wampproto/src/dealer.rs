@@ -208,6 +208,14 @@ impl ConcurrentDealer {
         Ok(out)
     }
 
+    pub fn registrations(&self) -> impl Iterator<Item = &Registration> {
+        self.registry.registrations.values()
+    }
+
+    pub fn find_registration(&self, id: i64) -> Option<&Registration> {
+        self.registry.registrations.get(&id)
+    }
+
     /// The number of callees of the registration that a call to `procedure` is routed to.
     pub fn callee_count(&self, procedure: &str) -> usize {
         self.registry
