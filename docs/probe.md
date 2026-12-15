@@ -26,10 +26,13 @@ callers must still handle `wamp.error.no_such_procedure`.
   because a publisher does not receive its own events by default.
 
 A procedure that the router answers itself has one callee, the router, whatever
-is registered. These are `io.xconn.probe`, `io.xconn.history` and
-`wamp.subscription.get_events` with [event history](event-history.md) enabled,
-and the `wamp.session.*` procedures with the session meta API enabled. Without
-event history, `io.xconn.history` has no callees.
+is registered:
+
+- `io.xconn.probe`, always.
+- `io.xconn.history` and `wamp.subscription.get_events`, with
+  [event history](event-history.md) enabled. Without it, `io.xconn.history` has
+  no callees.
+- The `wamp.session.*` procedures, with the session meta API enabled.
 
 The URI is always exact; a pattern cannot be probed. Publication options such as
 `eligible` are not considered.
