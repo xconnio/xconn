@@ -32,7 +32,7 @@ async def test_connection_helpers_use_client_defaults_and_config(monkeypatch):
     blocking = connect("uri", "realm", config=config)
     asynchronous = await connect_async("uri", "realm", config=config)
     for serializer, actual_config in (blocking, asynchronous):
-        assert isinstance(serializer, serializers.CBORSerializer)
+        assert isinstance(serializer, serializers.MsgPackSerializer)
         assert actual_config is config
 
 

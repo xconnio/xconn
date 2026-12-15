@@ -8,6 +8,8 @@ use wampproto::authenticators::cryptosign::CryptoSignAuthenticator;
 use wampproto::authenticators::ticket::TicketAuthenticator;
 use wampproto::authenticators::wampcra::WAMPCRAAuthenticator;
 
+const DEFAULT_SERIALIZER: Codec = Codec::MsgPack;
+
 pub struct Client {
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
@@ -69,7 +71,7 @@ impl Client {
 impl Default for Client {
     fn default() -> Self {
         Self {
-            serializer: Box::new(Codec::Cbor),
+            serializer: Box::new(DEFAULT_SERIALIZER),
             authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
         }
     }
@@ -81,7 +83,7 @@ pub async fn connect_anonymous(uri: &str, realm: &str) -> Result<Session, Error>
 }
 
 pub async fn connect_ticket(uri: &str, realm: &str, authid: &str, ticket: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
+    let serializer = Box::new(DEFAULT_SERIALIZER);
     let authenticator = Box::new(TicketAuthenticator::new(authid, ticket, Default::default()));
 
     let client = Client::new(serializer, authenticator);
@@ -89,7 +91,7 @@ pub async fn connect_ticket(uri: &str, realm: &str, authid: &str, ticket: &str) 
 }
 
 pub async fn connect_wampcra(uri: &str, realm: &str, authid: &str, secret: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
+    let serializer = Box::new(DEFAULT_SERIALIZER);
     let authenticator = Box::new(WAMPCRAAuthenticator::new(authid, secret, Default::default()));
 
     let client = Client::new(serializer, authenticator);
@@ -97,7 +99,7 @@ pub async fn connect_wampcra(uri: &str, realm: &str, authid: &str, secret: &str)
 }
 
 pub async fn connect_cryptosign(uri: &str, realm: &str, authid: &str, private_key_hex: &str) -> Result<Session, Error> {
-    let serializer = Box::new(Codec::Cbor);
+    let serializer = Box::new(DEFAULT_SERIALIZER);
     let authenticator = CryptoSignAuthenticator::try_new(authid, private_key_hex, Default::default())
         .map_err(|e| Error::new(e.to_string()))?;
 

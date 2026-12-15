@@ -77,15 +77,14 @@ func openQUICSession(
 		config = &QUICDialerConfig{}
 	}
 
-	spec := config.SerializerSpec
-	if spec == nil {
-		spec = CBORSerializerSpec
-	}
-
 	session, err := connection.OpenSession(
 		ctx,
 		realm,
-		&Client{Authenticator: config.Authenticator, SerializerSpec: spec, OutQueueSize: config.OutQueueSize},
+		&Client{
+			Authenticator:  config.Authenticator,
+			SerializerSpec: config.SerializerSpec,
+			OutQueueSize:   config.OutQueueSize,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -213,15 +212,14 @@ func ConnectWebTransport(
 		return nil, err
 	}
 
-	spec := config.SerializerSpec
-	if spec == nil {
-		spec = CBORSerializerSpec
-	}
-
 	session, err := connection.OpenSession(
 		ctx,
 		realm,
-		&Client{Authenticator: config.Authenticator, SerializerSpec: spec, OutQueueSize: config.OutQueueSize},
+		&Client{
+			Authenticator:  config.Authenticator,
+			SerializerSpec: config.SerializerSpec,
+			OutQueueSize:   config.OutQueueSize,
+		},
 	)
 	if err != nil {
 		_ = connection.Close()

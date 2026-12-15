@@ -49,7 +49,7 @@ pub struct Connection {
     #[arg(long, group = "credentials")]
     ticket: Option<String>,
     /// Message serializer (json, msgpack, or cbor).
-    #[arg(long, default_value = "json")]
+    #[arg(long, default_value = "msgpack")]
     serializer: String,
 }
 

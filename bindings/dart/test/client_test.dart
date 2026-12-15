@@ -9,6 +9,10 @@ import "package:xconn/auth.dart";
 import "package:xconn/xconn.dart";
 
 void main() {
+  test("clients default to MessagePack", () {
+    expect(ClientConfig().serializer, isA<MsgPackSerializer>());
+  });
+
   final binary = Platform.environment["XCONN_REFERENCE_GO_BIN"];
   group(
     "original Go router",

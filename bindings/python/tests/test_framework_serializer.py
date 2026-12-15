@@ -12,7 +12,7 @@ from xconn.framework import ClientConfig
 
 
 @pytest.mark.parametrize(
-    "options, expected", [({}, "cbor"), ({"serializer": "msgpack"}, "msgpack"), ({"serializer": "json"}, "json")]
+    "options, expected", [({}, "msgpack"), ({"serializer": "cbor"}, "cbor"), ({"serializer": "json"}, "json")]
 )
 def test_framework_serializer(options, expected):
     config = ClientConfig(url="ws://localhost", realm="realm", **options)
@@ -27,8 +27,10 @@ def test_framework_serializer(options, expected):
 
 def test_environment_serializer(monkeypatch):
     args = CommandArgs(APP="main:app", url="ws://localhost", realm="realm", reload=False)
-    monkeypatch.setenv("XCORN_SERIALIZER", "msgpack")
+    monkeypatch.delenv("XCORN_SERIALIZER", raising=False)
     assert load_config_from_env(args).serializer == "msgpack"
+    monkeypatch.setenv("XCORN_SERIALIZER", "cbor")
+    assert load_config_from_env(args).serializer == "cbor"
     monkeypatch.setenv("XCORN_SERIALIZER", "unknown")
     with pytest.raises(ValidationError, match="serializer"):
         load_config_from_env(args)

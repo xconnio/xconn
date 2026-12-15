@@ -38,7 +38,7 @@ type Client struct {
 func (c *Client) fields() map[string]any {
 	serializer := c.Serializer
 	if serializer == "" {
-		serializer = codecCBOR
+		serializer = codecMsgPack
 	}
 
 	if c.SerializerSpec != nil {

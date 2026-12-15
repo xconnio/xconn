@@ -53,8 +53,8 @@ Application configuration helpers have optional dependencies:
 uv add 'xconn[framework]'
 ```
 
-Set `serializer` on the framework connection to choose `"json"`, `"msgpack"`, or
-`"cbor"` (the default). The setting applies to both blocking and asyncio apps.
+Blocking and asyncio clients use MessagePack by default. Set the framework
+connection’s `serializer` to `"json"`, `"msgpack"`, or `"cbor"`.
 Environment configuration reads `XCORN_SERIALIZER`.
 
 ```python

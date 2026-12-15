@@ -58,7 +58,7 @@ func callEcho(ctx context.Context) error {
 ```
 
 Use `Client.Connect(ctx, uri, realm)` to supply an authenticator or configure
-transport options. Network clients default to CBOR. Set
+transport options. Network clients default to MessagePack. Set
 `SerializerSpec: xconn.JSONSerializerSpec` for a JSON-only router.
 
 ## Source development

@@ -204,7 +204,7 @@ class Event with PayloadAccess {
 class ClientConfig {
   ClientConfig({IClientAuthenticator? authenticator, Serializer? serializer, this.keepAliveInterval, this.direct})
     : authenticator = authenticator ?? AnonymousAuthenticator(""),
-      serializer = serializer ?? CBORSerializer();
+      serializer = serializer ?? MsgPackSerializer();
 
   final IClientAuthenticator authenticator;
   final Serializer serializer;
