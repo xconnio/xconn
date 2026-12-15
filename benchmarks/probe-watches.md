@@ -1,0 +1,45 @@
+# Probe watches
+
+`crates/xconn/examples/probe_watches.rs` measures how open `io.xconn.probe`
+watches slow down changes to the routing tables, which block other traffic in
+the realm. It uses in-process CBOR sessions.
+
+```sh
+cargo build --release --locked -p xconn --example probe_watches
+bench=target/release/examples/probe_watches
+
+# scenario watches routes iterations
+$bench subscribe 1000 5000 31
+```
+
+One session watches `com.t0`, `com.t1` and so on. Another holds an exact route
+for each of them, or for other URIs in the scenarios that change availability.
+Scenarios:
+
+- `subscribe`: the holder also subscribes to the prefix `com.`. Every watched
+  topic already has a subscriber, so nothing changes.
+- `subscribe-changed`: a new session subscribes to `com.`, the first subscriber
+  of every watched topic.
+- `register`: the holder also registers the prefix `com.`. Every watched
+  procedure already has a callee, so nothing changes.
+- `disconnect`: the only subscriber of every watched topic leaves. It has four
+  prefixes that match them all. The time ends when a probe by another session
+  sees it gone.
+- `publish`: acknowledged publications to one subscriber, as the time of each.
+
+Output is one CSV row: `scenario,watches,routes,iterations,median_microseconds`.
+
+## Results
+
+Median microseconds with 5,000 routes and 31 iterations, on an Intel Core
+i3-12100:
+
+| Watches | `subscribe` | `subscribe-changed` | `register` | `disconnect` |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 183 | 170 | 93 | 619 |
+| 100 | 165 | 201 | 138 | 901 |
+| 1,000 | 482 | 237 | 216 | 2,040 |
+| 5,000 | 903 | 1,610 | 912 | 6,661 |
+
+To check that watches cost nothing when none are open, compare `publish 0 1 5`
+and [RPC throughput](rpc-throughput.md) with a build that predates them.

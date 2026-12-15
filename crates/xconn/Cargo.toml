@@ -78,5 +78,9 @@ required-features = ["services"]
 name = "rpc_throughput"
 required-features = ["async"]
 
+[[example]]
+name = "probe_watches"
+required-features = ["async"]
+
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls-platform-verifier = "0.7"
