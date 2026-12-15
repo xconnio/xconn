@@ -23,6 +23,7 @@ awaitable_request!(PublishBuilder, Option<crate::PublishResponse>);
 awaitable_request!(RegisterBuilder, crate::RegisterResponse);
 awaitable_request!(SubscribeBuilder, crate::SubscribeResponse);
 awaitable_request!(HistoryBuilder, Vec<crate::HistoricalEvent>);
+awaitable_request!(ProbeRequest, crate::ProbeResult);
 
 impl SubscribeBuilder<'_> {
     /// Subscribe and return a handle that can unsubscribe this handler independently.

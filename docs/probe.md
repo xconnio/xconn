@@ -1,11 +1,17 @@
 # Probing for callees and subscribers
 
-The router procedure `io.xconn.probe` tells whether a call to a procedure would
-reach a callee, or whether a topic has subscribers.
+`Session::probe` asks the router whether a call to a procedure would reach a
+callee, or whether a topic has subscribers.
 
 ```rust
-let reply = session.call("io.xconn.probe").arg("com.foo.bar").arg("callees").await?;
+if session.probe("com.foo.bar").callees().await?.exists() {
+    // A callee is registered.
+}
+
+let listeners = session.probe("com.foo.bar").subscribers().await?.count;
 ```
+
+The blocking API is the same, with an explicit `send()`.
 
 The answer is a hint. A callee can leave between the probe and the call, so
 callers must still handle `wamp.error.no_such_procedure`.
@@ -51,8 +57,9 @@ probed URI.
 
 ## Protocol
 
-Call `io.xconn.probe` with the URI and either `"callees"` or `"subscribers"` as
-arguments. The result has one argument, the count.
+`Session::probe` calls the router procedure `io.xconn.probe` with the URI and
+either `"callees"` or `"subscribers"` as arguments. The result has one argument,
+the count.
 
 The procedure name is reserved, so clients cannot register it.
 

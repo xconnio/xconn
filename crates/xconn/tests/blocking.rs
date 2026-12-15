@@ -341,3 +341,20 @@ fn blocking_join_returns_the_first_read_error() {
     assert_eq!(application.uri, "example.closed");
     assert_eq!(application.args, Some(vec![Value::Int(42)]));
 }
+
+#[test]
+fn probe_reads_counts() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let connect = || {
+        let auth = Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default());
+        router.connect("realm", Box::new(Codec::Json), auth).unwrap()
+    };
+    let (a, b) = (connect(), connect());
+    assert!(!a.probe("echo").callees().send().unwrap().exists());
+    b.register("echo", |inv| RpcResult::new(inv.args, inv.kwargs))
+        .send()
+        .unwrap();
+    assert!(a.probe("echo").callees().send().unwrap().exists());
+    router.close();
+}
