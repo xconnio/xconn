@@ -2,6 +2,12 @@
 crate::common::requests::session_request_builders!(()());
 
 impl ProbeRequest<'_> {
+    /// Wait until there is a callee or subscriber. Returns at once if there already is.
+    /// Fails if `timeout` expires or the session disconnects first.
+    pub fn wait(self, timeout: std::time::Duration) -> Result<(), crate::Error> {
+        super::session::block_on(self.session.as_async().execute_wait(self.request, timeout))
+    }
+
     /// Call `handler` with whether there is a callee or subscriber, then whenever the first one
     /// arrives or the last one leaves. Calls never overlap, and changes that are undone while the
     /// handler runs are skipped.
