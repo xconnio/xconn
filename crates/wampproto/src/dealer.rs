@@ -208,6 +208,13 @@ impl ConcurrentDealer {
         Ok(out)
     }
 
+    /// The number of callees of the registration that a call to `procedure` is routed to.
+    pub fn callee_count(&self, procedure: &str) -> usize {
+        self.registry
+            .matching(procedure)
+            .map_or(0, |id| self.registry.registrations[&id].callees.len())
+    }
+
     /// Handles REGISTER and UNREGISTER while the host holds exclusive access.
     pub fn registration(&mut self, session: i64, message: Box<dyn Message>) -> Result<RoutedMessage, Error> {
         self.registry.registration(session, message)

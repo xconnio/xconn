@@ -336,6 +336,15 @@ impl Broker {
         self.subscriptions.values().any(|s| s.topic == topic)
     }
 
+    /// The sessions with a subscription, of any match policy, that covers `topic`.
+    pub fn subscribers(&self, topic: &str) -> BTreeSet<i64> {
+        self.subscriptions
+            .values()
+            .filter(|s| s.match_policy.matches(&s.topic, topic))
+            .flat_map(|s| s.subscribers.iter().copied())
+            .collect()
+    }
+
     pub fn auto_disclose_publisher(&mut self, disclose: bool) {
         self.disclose = disclose;
     }
