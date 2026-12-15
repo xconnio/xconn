@@ -186,7 +186,8 @@ macro_rules! session_request_builders {
             }
         }
 
-        /// Prepare a probe. Call `send` to read the count.
+        /// Prepare a probe. Call `send` to read the count once, or
+        /// `watch` to follow whether there is a callee or subscriber.
         #[must_use = "Requests do nothing until sent"]
         pub struct ProbeRequest<'a> {
             pub(super) session: &'a super::session::Session,

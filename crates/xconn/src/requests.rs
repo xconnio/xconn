@@ -25,6 +25,20 @@ awaitable_request!(SubscribeBuilder, crate::SubscribeResponse);
 awaitable_request!(HistoryBuilder, Vec<crate::HistoricalEvent>);
 awaitable_request!(ProbeRequest, crate::ProbeResult);
 
+impl ProbeRequest<'_> {
+    /// Call `handler` with whether there is a callee or subscriber, then whenever the first one
+    /// arrives or the last one leaves. Calls never overlap, and changes that are undone while the
+    /// handler runs are skipped.
+    /// The watch ends when the returned handle is dropped or the session disconnects.
+    pub async fn watch<F, Fut>(self, handler: F) -> Result<super::session::ProbeWatcher, crate::Error>
+    where
+        F: Fn(bool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.session.execute_watch(self.request, handler).await
+    }
+}
+
 impl SubscribeBuilder<'_> {
     /// Subscribe and return a handle that can unsubscribe this handler independently.
     pub async fn send_handle(self) -> Result<super::session::Subscription, crate::Error> {
