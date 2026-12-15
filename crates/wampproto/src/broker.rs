@@ -336,13 +336,33 @@ impl Broker {
         self.subscriptions.values().any(|s| s.topic == topic)
     }
 
-    /// The sessions with a subscription, of any match policy, that covers `topic`.
-    pub fn subscribers(&self, topic: &str) -> BTreeSet<i64> {
+    fn matching_subscribers<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a BTreeSet<i64>> {
         self.subscriptions
             .values()
-            .filter(|s| s.match_policy.matches(&s.topic, topic))
-            .flat_map(|s| s.subscribers.iter().copied())
-            .collect()
+            .filter(move |s| s.match_policy.matches(&s.topic, topic))
+            .map(|s| &s.subscribers)
+    }
+
+    /// The sessions with a subscription, of any match policy, that covers `topic`.
+    pub fn subscribers(&self, topic: &str) -> BTreeSet<i64> {
+        self.matching_subscribers(topic).flatten().copied().collect()
+    }
+
+    /// Count distinct subscribers to `topic`, excluding the publishing session.
+    pub fn subscriber_count(&self, topic: &str, exclude: i64) -> usize {
+        let mut matches = self.matching_subscribers(topic);
+        let Some(first) = matches.next() else {
+            return 0;
+        };
+
+        // Reuse the first set and only allocate for additional distinct subscribers.
+        let mut additional = BTreeSet::new();
+        for &id in matches.flatten() {
+            if id != exclude && !first.contains(&id) {
+                additional.insert(id);
+            }
+        }
+        first.len() - usize::from(first.contains(&exclude)) + additional.len()
     }
 
     pub fn auto_disclose_publisher(&mut self, disclose: bool) {

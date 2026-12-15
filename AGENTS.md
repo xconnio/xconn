@@ -6,6 +6,8 @@
 - Follow existing architecture, naming, style, and patterns.
 - Avoid unrelated refactors or formatting changes.
 - Prefer simple solutions over clever abstractions.
+- Avoid unnecessary allocations and copies. Borrow or move existing data when practical,
+  especially in hot paths.
 - Add dependencies only when clearly justified.
 - Preserve existing behavior unless the task requires changing it.
 

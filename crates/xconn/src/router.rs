@@ -669,7 +669,7 @@ impl Realm {
     fn probe(&self, session: i64, kind: ProbeKind, uri: &str) -> usize {
         match kind {
             ProbeKind::Callees => self.callee_count(uri),
-            ProbeKind::Subscribers => self.broker.subscribers(uri).iter().filter(|id| **id != session).count(),
+            ProbeKind::Subscribers => self.broker.subscriber_count(uri, session),
         }
     }
 

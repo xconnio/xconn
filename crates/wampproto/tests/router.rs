@@ -116,9 +116,16 @@ fn broker_lists_each_matching_subscriber_once() {
     }
     assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [1, 3]);
     assert_eq!(b.subscribers("foo.x.baz").into_iter().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(b.subscriber_count("foo.bar", 2), 2);
+    assert_eq!(b.subscriber_count("foo.bar", 1), 1);
+    assert_eq!(b.subscriber_count("foo.bar", 3), 1);
+    assert_eq!(b.subscriber_count("foo.x.baz", 3), 2);
     b.remove_session(1).unwrap();
     assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [3]);
     assert!(b.subscribers("other").is_empty());
+    assert_eq!(b.subscriber_count("foo.bar", 2), 1);
+    assert_eq!(b.subscriber_count("foo.bar", 3), 0);
+    assert_eq!(b.subscriber_count("other", 3), 0);
 }
 
 #[test]
