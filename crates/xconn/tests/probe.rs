@@ -1,9 +1,10 @@
 #![cfg(feature = "async")]
 //! Probing procedures for callees and topics for subscribers.
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::{
-    Codec, Error, Result as RpcResult,
+    Codec, Error, Result as RpcResult, Value,
+    requests::CallBuilder,
     router::{Action, EventHistory, HistoryRule, Permission, RealmConfig, Router},
     session::Session,
 };
@@ -53,6 +54,14 @@ async fn subscribe(session: &Session, uri: &str, policy: &str) -> i64 {
 
 fn uri<T>(result: Result<T, Error>) -> Option<String> {
     result.err().and_then(|e| e.application).map(|e| e.uri)
+}
+
+fn raw_watch<'a>(session: &'a Session, procedure: &str) -> CallBuilder<'a> {
+    session
+        .call("io.xconn.probe")
+        .arg(procedure)
+        .arg("callees")
+        .kwarg("watch", true)
 }
 
 #[tokio::test]
@@ -123,6 +132,126 @@ async fn probe_counts_the_router_as_the_callee_of_its_own_procedures() {
     }
 }
 
+/// Whatever changes, each watch agrees with a probe by the same session.
+#[tokio::test]
+async fn watches_agree_with_probes_after_every_change() {
+    const URIS: [&str; 4] = ["a", "a.b", "a.b.c", "b.b.c"];
+    const PATTERNS: [(&str, &str); 8] = [
+        ("a.b.c", "exact"),
+        ("a.b", "exact"),
+        ("", "prefix"),
+        ("a", "prefix"),
+        ("a.b", "prefix"),
+        ("a.b.", "prefix"),
+        ("a..c", "wildcard"),
+        (".b.c", "wildcard"),
+    ];
+    const KINDS: [&str; 2] = ["callees", "subscribers"];
+    let join = async |router: &Router| {
+        let session = connect(router).await;
+        let mut watches = Vec::new();
+        for (uri, kind) in URIS.iter().flat_map(|uri| KINDS.map(|kind| (*uri, kind))) {
+            let request = session.call("io.xconn.probe").arg(uri).arg(kind).kwarg("watch", true);
+            watches.push((uri, kind, request.stream().await.unwrap(), None));
+        }
+        (session, watches)
+    };
+    let mut seed = 1u64;
+    let mut random = |limit: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % limit
+    };
+
+    let router = Router::new();
+    let config = RealmConfig {
+        meta_api: true,
+        ..Default::default()
+    };
+    router.add_realm("realm", config).unwrap();
+    let mut sessions = Vec::new();
+    for _ in 0..4 {
+        sessions.push((join(&router).await, HashMap::new()));
+    }
+    for step in 0..1_500 {
+        let index = random(sessions.len());
+        if random(25) == 0 {
+            let ((session, _), _) = sessions.swap_remove(index);
+            session.close().await.unwrap();
+            let ((other, _), _) = &sessions[0];
+            while other.call("wamp.session.count").await.unwrap().args != Some(vec![Value::Int(3)]) {}
+            sessions.push((join(&router).await, HashMap::new()));
+        } else {
+            let ((session, _), routes) = &mut sessions[index];
+            let route = (KINDS[random(2)], PATTERNS[random(PATTERNS.len())]);
+            let (kind, (pattern, policy)) = route;
+            // Often repeats a subscription that the session has.
+            match (kind, routes.contains_key(&route) && random(4) > 0) {
+                ("callees", true) => drop(session.unregister(routes.remove(&route).unwrap()).await.unwrap()),
+                ("subscribers", true) => drop(session.unsubscribe(routes.remove(&route).unwrap()).await.unwrap()),
+                ("callees", false) if !routes.contains_key(&route) => {
+                    let options = [("match", policy), ("invoke", "roundrobin")];
+                    routes.insert(route, register(session, pattern, &options).await);
+                }
+                ("subscribers", false) => drop(routes.insert(route, subscribe(session, pattern, policy).await)),
+                _ => {}
+            }
+        }
+        for ((session, watches), _) in &mut sessions {
+            for (uri, kind, call, seen) in watches {
+                let reply = session.call("io.xconn.probe").arg(*uri).arg(*kind).await.unwrap();
+                let available = reply.args != Some(vec![Value::Int(0)]);
+                // Updates arrive before the reply to a later call.
+                while let Some(update) = tokio::select! {
+                    biased;
+                    update = call.receive() => Some(update),
+                    () = std::future::ready(()) => None,
+                } {
+                    let update = update.unwrap().unwrap().args.unwrap() == [Value::Bool(true)];
+                    assert_ne!(seen.replace(update), Some(update), "repeated an update");
+                }
+                assert_eq!(*seen, Some(available), "{kind} of {uri} at step {step}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_watch_ends_when_its_call_times_out() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let session = connect(&router).await;
+    let call = raw_watch(&session, "com.a")
+        .option("timeout", 30)
+        .stream()
+        .await
+        .unwrap();
+    assert_eq!(
+        call.receive().await.unwrap().unwrap().args,
+        Some(vec![Value::Bool(false)])
+    );
+    let reply = tokio::time::timeout(Duration::from_secs(5), call.receive())
+        .await
+        .expect("no terminal reply");
+    assert_eq!(uri(reply).as_deref(), Some("wamp.error.canceled"));
+
+    // A change before the timeout is still sent.
+    let call = raw_watch(&session, "com.b")
+        .option("timeout", 500)
+        .stream()
+        .await
+        .unwrap();
+    assert_eq!(
+        call.receive().await.unwrap().unwrap().args,
+        Some(vec![Value::Bool(false)])
+    );
+    register(&session, "com.b", &[]).await;
+    assert_eq!(
+        call.receive().await.unwrap().unwrap().args,
+        Some(vec![Value::Bool(true)])
+    );
+    assert_eq!(uri(call.receive().await).as_deref(), Some("wamp.error.canceled"));
+}
+
 #[tokio::test]
 async fn probe_rejects_invalid_arguments() {
     let router = Router::new();
@@ -132,6 +261,33 @@ async fn probe_rejects_invalid_arguments() {
         let reply = session.call("io.xconn.probe").args(args).await.unwrap();
         assert_eq!(reply.error.unwrap().uri, "wamp.error.invalid_argument");
     }
+    // A watch sends progressive results, which this call does not accept.
+    let reply = raw_watch(&session, "com.a").await.unwrap();
+    assert_eq!(reply.error.unwrap().uri, "wamp.error.invalid_argument");
+}
+
+#[tokio::test]
+async fn canceling_a_raw_watch_call_ends_it() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let session = connect(&router).await;
+    let (peer, _) = router
+        .connect_internal_peer("realm", "watcher", "trusted", Box::new(Codec::Json), 16)
+        .await
+        .unwrap();
+    let request = async |message: &str| {
+        peer.write(message.into()).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), peer.read()).await;
+        String::from_utf8(reply.expect("no reply").unwrap()).unwrap()
+    };
+    let watch = r#"[48,1,{"receive_progress":true},"io.xconn.probe",["com.a","callees"],{"watch":true}]"#;
+    assert_eq!(request(watch).await, r#"[50,1,{"progress":true},[false]]"#);
+    assert_eq!(request("[49,1,{}]").await, r#"[8,48,1,{},"wamp.error.canceled"]"#);
+
+    // An update would arrive before the reply to a later call.
+    register(&session, "com.a", &[]).await;
+    let probe = r#"[48,2,{},"io.xconn.probe",["com.a","callees"]]"#;
+    assert_eq!(request(probe).await, "[50,2,{},[1]]");
 }
 
 #[tokio::test]

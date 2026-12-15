@@ -2,6 +2,7 @@
 use super::{
     joiner::join,
     peer::{MemoryPeer, Peer},
+    probe::{ProbeKind, ProbeWatch, Probes, Target, Updates},
     session::Session,
 };
 use crate::{Error, Serializer};
@@ -29,8 +30,12 @@ use wampproto::{
         message::Message,
         publish::Publish,
         register::Register,
+        registered::Registered,
         subscribe::Subscribe,
+        subscribed::Subscribed,
         types::{Error as AuthenticationError, Value},
+        unregister::Unregister,
+        unsubscribe::Unsubscribe,
     },
     routing::RoutedMessage,
     types::SessionDetails,
@@ -227,6 +232,8 @@ const WRITE_BATCH_BYTES: usize = 64 * 1024;
 enum Outgoing {
     Frame(Vec<u8>),
     History(Box<wampproto::messages::result::Result_>),
+    /// The availability that a watch reports when this is written, not when it is queued.
+    Probe(Arc<ProbeWatch>),
     Message(Arc<dyn Message>),
     /// Replaces everything still queued. The writer stops after sending it.
     Goodbye(Arc<dyn Message>),
@@ -257,7 +264,7 @@ impl Outgoing {
     fn is_reply(&self) -> bool {
         match self {
             Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
-            Outgoing::History(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
+            Outgoing::History(_) | Outgoing::Probe(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
         }
     }
 
@@ -266,6 +273,7 @@ impl Outgoing {
         match self {
             Outgoing::Frame(data) => data.len(),
             Outgoing::History(result) => 64 + result.payload.size_hint(),
+            Outgoing::Probe(_) => 64,
             Outgoing::Message(message) | Outgoing::Goodbye(message) => {
                 64 + message.payload().map_or(0, Payload::size_hint)
             }
@@ -401,12 +409,6 @@ impl Queue {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ProbeKind {
-    Callees,
-    Subscribers,
-}
-
 /// The timeout of a pending call. Dropping it disarms the timeout.
 struct CallTimer {
     token: u64,
@@ -439,6 +441,7 @@ struct Realm {
     managed_name: Option<String>,
     broker: Broker,
     dealer: ConcurrentDealer,
+    probes: Probes,
     clients: HashMap<i64, Client>,
     /// Token of the last call timeout armed, so a late timer never ends a newer call.
     next_timer: u64,
@@ -472,6 +475,7 @@ impl Realm {
             managed_name,
             broker,
             dealer,
+            probes: Probes::default(),
             clients: HashMap::new(),
             next_timer: 0,
             codecs: HashMap::new(),
@@ -544,7 +548,7 @@ impl Realm {
     fn arm_timeout(&mut self, realm: &Arc<RwLock<Realm>>, caller: i64, request_id: i64, timeout: Duration) {
         self.next_timer += 1;
         let token = self.next_timer;
-        if !self.dealer.has_call(caller, request_id) {
+        if !self.dealer.has_call(caller, request_id) && !self.probes.is_open((caller, request_id)) {
             return;
         }
         let Some(client) = self.clients.get_mut(&caller) else {
@@ -567,7 +571,9 @@ impl Realm {
             if let Some(mut timer) = timeouts.remove(&request_id) {
                 timer.task = None;
             }
-            if let Ok(messages) = realm.dealer.receive_timeout(caller, request_id) {
+            if !realm.end_watch(caller, request_id)
+                && let Ok(messages) = realm.dealer.receive_timeout(caller, request_id)
+            {
                 realm.routed(messages);
             }
         });
@@ -657,11 +663,44 @@ impl Realm {
             hook(&client.details);
         }
 
+        let updates = self.probes.remove_session(id, &self.broker, &self.dealer);
         let _ = self.broker.remove_session(id);
 
         if let Ok(messages) = self.dealer.remove_session(id) {
             self.routed(messages);
         }
+        self.notify_watches(updates);
+    }
+
+    fn notify_watches(&self, updates: Updates) {
+        for (session, watch) in updates {
+            let _ = self.queue(session, Outgoing::Probe(watch), true);
+        }
+    }
+
+    /// Ends a watch that its caller canceled or whose timeout expired. Returns false if the
+    /// request is not a watch.
+    fn end_watch(&mut self, caller: i64, request_id: i64) -> bool {
+        if !self.probes.close((caller, request_id)) {
+            return false;
+        }
+        let error = call_error(request_id, "wamp.error.canceled");
+        self.call_ended(caller, &error);
+        let _ = self.deliver_own(caller, Arc::new(error));
+        true
+    }
+
+    /// Opens a watch and queues its first result.
+    fn open_watch(&mut self, session: i64, request_id: i64, kind: ProbeKind, uri: &str) {
+        let router = self.router_callees(uri).map(|callees| callees > 0);
+        let (broker, dealer) = (&self.broker, &self.dealer);
+        let watch = self
+            .probes
+            .open((session, request_id), kind, uri, broker, || match kind {
+                ProbeKind::Callees => Target::callees(uri, dealer, router),
+                ProbeKind::Subscribers => Target::subscribers(uri, broker),
+            });
+        self.notify_watches(vec![(session, watch)]);
     }
 
     /// Count the sessions behind `uri` for a probe by `session`. A publisher does not receive its
@@ -673,16 +712,22 @@ impl Realm {
         }
     }
 
-    /// The number of callees a call to `procedure` can reach. The router is the only callee of the
-    /// procedures it answers itself, whatever is registered.
+    /// The number of callees a call to `procedure` can reach.
     fn callee_count(&self, procedure: &str) -> usize {
+        self.router_callees(procedure)
+            .unwrap_or_else(|| self.dealer.callee_count(procedure))
+    }
+
+    /// The number of callees of a procedure that the router answers itself, whatever is registered:
+    /// the router, or none if the procedure is disabled.
+    fn router_callees(&self, procedure: &str) -> Option<usize> {
         let history = self.broker.has_event_history();
         match procedure {
-            PROBE => 1,
-            HISTORY => usize::from(history),
-            GET_EVENTS if history => 1,
-            _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => 1,
-            _ => self.dealer.callee_count(procedure),
+            PROBE => Some(1),
+            HISTORY => Some(usize::from(history)),
+            GET_EVENTS if history => Some(1),
+            _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => Some(1),
+            _ => None,
         }
     }
 
@@ -781,21 +826,51 @@ impl Realm {
                 Ok(Dispatch::Continue)
             }
             32 | 34 => {
+                if let Some(unsubscribe) = msg.as_any().downcast_ref::<Unsubscribe>()
+                    && let Some(subscription) = self.broker.subscription(unsubscribe.subscription_id)
+                    && subscription.subscribers.contains(&id)
+                {
+                    let updates = self.probes.leave(id, subscription.into(), &self.broker);
+                    self.notify_watches(updates);
+                }
                 let routed = self.broker.receive_message(id, msg.as_ref())?;
+                if let Some(subscribed) = routed.message.as_any().downcast_ref::<Subscribed>()
+                    && let Some(subscription) = self.broker.subscription(subscribed.subscription_id)
+                {
+                    let updates = self.probes.join(subscription.into(), &self.broker);
+                    self.notify_watches(updates);
+                }
                 self.deliver_shared(routed.recipient, routed.message.into())?;
                 Ok(Dispatch::Continue)
             }
             49 => {
-                let out = self.dealer.receive_cancel(
-                    id,
-                    msg.as_any()
-                        .downcast_ref::<Cancel>()
-                        .ok_or_else(|| Error::new("invalid CANCEL"))?,
-                )?;
-                self.routed(out);
+                let cancel = msg
+                    .as_any()
+                    .downcast_ref::<Cancel>()
+                    .ok_or_else(|| Error::new("invalid CANCEL"))?;
+                if !self.end_watch(id, cancel.request_id) {
+                    let out = self.dealer.receive_cancel(id, cancel)?;
+                    self.routed(out);
+                }
                 Ok(Dispatch::Continue)
             }
-            64 | 66 => Ok(Dispatch::Deliver(self.dealer.registration(id, msg)?)),
+            64 | 66 => {
+                if let Some(unregister) = msg.as_any().downcast_ref::<Unregister>()
+                    && let Some(registration) = self.dealer.find_registration(unregister.registration_id)
+                    && registration.callees.contains(&id)
+                {
+                    let updates = self.probes.leave(id, registration.into(), &self.broker);
+                    self.notify_watches(updates);
+                }
+                let routed = self.dealer.registration(id, msg)?;
+                if let Some(registered) = routed.message.as_any().downcast_ref::<Registered>()
+                    && let Some(registration) = self.dealer.find_registration(registered.registration_id)
+                {
+                    let updates = self.probes.join(registration.into(), &self.broker);
+                    self.notify_watches(updates);
+                }
+                Ok(Dispatch::Deliver(routed))
+            }
             48 => self.rpc(id, msg),
             _ => Err(Error::new("unexpected router message")),
         }
@@ -995,9 +1070,9 @@ fn read_history(
     Ok(true)
 }
 
-/// Answers `io.xconn.probe` with a count. Requires the probe action on the URI, not permission to
-/// call the procedure.
-fn answer_probe(realm: &RwLock<Realm>, id: i64, attachment: &Arc<()>, call: &Call) -> Result<(), Error> {
+/// Answers `io.xconn.probe` with a count, or keeps the call open and sends a progressive result
+/// whenever availability changes. Requires the probe action on the URI, not permission to call the procedure.
+fn answer_probe(realm: &Arc<RwLock<Realm>>, id: i64, attachment: &Arc<()>, call: &Call) -> Result<(), Error> {
     let target = match call.payload.args() {
         Ok(Some([Value::Str(uri), Value::Str(kind)])) => match kind.as_str() {
             "callees" => Some((uri, ProbeKind::Callees)),
@@ -1006,7 +1081,17 @@ fn answer_probe(realm: &RwLock<Realm>, id: i64, attachment: &Arc<()>, call: &Cal
         },
         _ => None,
     };
-    let Some((uri, kind)) = target else {
+    let watch = match call
+        .payload
+        .kwargs()
+        .map(|kwargs| kwargs.and_then(|kwargs| kwargs.get("watch")))
+    {
+        Ok(None | Some(Value::Bool(false))) => Some(false),
+        // Updates are progressive results, so the caller must accept them.
+        Ok(Some(Value::Bool(true))) if call.options.get("receive_progress") == Some(&Value::Bool(true)) => Some(true),
+        _ => None,
+    };
+    let Some(((uri, kind), watch)) = target.zip(watch) else {
         let guard = realm.read().unwrap();
         guard.check_attachment(id, attachment)?;
         return guard.deliver(id, call_error(call.request_id, "wamp.error.invalid_argument"));
@@ -1037,6 +1122,17 @@ fn answer_probe(realm: &RwLock<Realm>, id: i64, attachment: &Arc<()>, call: &Cal
                 },
             )
         });
+
+    if allowed && watch {
+        // Exclusive access orders the first result before any change.
+        let mut guard = realm.write().unwrap();
+        guard.check_attachment(id, attachment)?;
+        guard.open_watch(id, call.request_id, kind, uri);
+        if let Some((request_id, timeout)) = call_timeout(call) {
+            guard.arm_timeout(realm, id, request_id, timeout);
+        }
+        return Ok(());
+    }
 
     let guard = realm.read().unwrap();
     guard.check_attachment(id, attachment)?;
@@ -1688,6 +1784,10 @@ impl Router {
                                 data
                             }
                         }
+                        Outgoing::Probe(watch) => match watch.take() {
+                            Some(result) => output_serializer.serialize(&result)?,
+                            None => continue,
+                        },
                         Outgoing::Message(message) => match output_serializer.serialize(message.as_ref()) {
                             Ok(data) => data,
                             Err(e) => {
@@ -2049,7 +2149,12 @@ impl Router {
 
     pub fn enable_meta_api(&self, name: &str) -> Result<(), Error> {
         let realm = self.realm(name)?;
-        realm.write().unwrap().config.meta_api = true;
+        let realm = &mut *realm.write().unwrap();
+        realm.config.meta_api = true;
+        for procedure in SESSION_PROCEDURES {
+            let updates = realm.probes.answered_by_router(procedure, &realm.broker);
+            realm.notify_watches(updates);
+        }
         Ok(())
     }
 
