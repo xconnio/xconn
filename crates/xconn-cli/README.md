@@ -91,9 +91,9 @@ To install the CLI on your PATH:
 ```sh
 cargo install --locked --path crates/xconn-cli
 
-xconn router init
-xconn router validate
-xconn router start
+xconn init
+xconn validate
+xconn serve
 ```
 
 `init` creates `xconn/xconn.yaml`, the hex-encoded cryptosign keys
@@ -197,16 +197,16 @@ realms:
         max_age_secs: 3600
   ```
 
-`start` and `validate` look for `xconn/xconn.yaml` and `xconn.yaml` relative
+`serve` and `validate` look for `xconn/xconn.yaml` and `xconn.yaml` relative
 to the current directory, so they also work from inside `xconn/`. If both
 files exist, use `--config <path>` to choose one. Relative TLS paths are
 resolved from the config file's directory.
 
-`validate` checks the YAML and TLS files without opening listeners. `start`
+`validate` checks the YAML and TLS files without opening listeners. `serve`
 runs in the foreground and logs to stderr. At `info` level, the logs show
 listener URLs, realms and roles, the config path, and shutdown. Set
 `loglevel` in the YAML or override it with
-`xconn router start --log-level debug`.
+`xconn serve --log-level debug`.
 
 Clients that read too slowly, or stop answering pings, are handled as
 described in [slow consumers](../../docs/slow-consumers.md), and each one
@@ -233,7 +233,7 @@ listen:
 ```
 
 For local
-development, use the files from `router init` and pass
+development, use the files from `xconn init` and pass
 `--ca-cert xconn/tls-cert.pem` to the client. Omitting `serializers` allows JSON,
 CBOR, and MessagePack on QUIC, WebTransport, and Yamux.
 
@@ -459,7 +459,7 @@ stable channels. A matching release tag such as `v0.6.6` produces version
 `0.6.6`. Other commits append `+<first-six-commit-characters>` to the Cargo
 version. Install the file from `target/snap` with
 `sudo snap install --dangerous target/snap/xconn_<version>_<arch>.snap`. The snap exposes
-the same `xconn router` commands and includes Bash completion. Run the router
+the same `xconn` commands and includes Bash completion. Run the router
 commands from a non-hidden directory in your home directory so the snap can
 read and write the configuration.
 

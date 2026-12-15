@@ -6,17 +6,37 @@ mod router;
 use clap::{Arg, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind, value_parser};
 use clap_complete::{Shell, generate};
 use client::{Arguments, Connection, Operation, Sessions};
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::io::{self, Write};
 
 // Freeing messages on a different thread from the allocating thread is slow with glibc.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+const HELP: &str = "{about}
+
+{usage-heading} {usage}
+
+Client:
+  call       Call a procedure
+  register   Register an echo procedure
+  publish    Publish an event
+  subscribe  Subscribe to a topic
+
+Router:
+  init       Create a router configuration
+  validate   Validate the router configuration
+  serve      Run the router
+
+Utilities:
+  keygen     Generate a cryptosign key pair
+  doctor     Check direct UDP connectivity
+  help       Print help for a command
+
+Options:
+{options}";
+
 #[derive(Parser)]
-#[command(name = "xconn", version, about = "XConn command-line tools")]
+#[command(name = "xconn", version, about = "XConn command-line tools", help_template = HELP)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -119,14 +139,8 @@ enum Command {
         #[arg(short = 'O', long, value_name = "NAME", num_args = 0..=1, default_missing_value = "key")]
         output_file: Option<String>,
     },
-    /// Configure and run the XConn router.
-    Router {
-        /// Path to the router configuration file.
-        #[arg(short, long, global = true)]
-        config: Option<PathBuf>,
-        #[command(subcommand)]
-        command: router::Command,
-    },
+    #[command(flatten)]
+    Router(router::Command),
 }
 
 fn main() {
@@ -210,9 +224,9 @@ fn main() {
             return;
         }
         Command::Keygen { output_file } => keygen::run(output_file),
-        Command::Router { config, command } => {
-            if let Err(error) = router::run(command, config) {
-                eprintln!("xconn router: {error}");
+        Command::Router(command) => {
+            if let Err(error) = router::run(command) {
+                eprintln!("xconn {}: {error}", matches.subcommand_name().unwrap());
                 std::process::exit(1);
             }
             return;
@@ -221,5 +235,18 @@ fn main() {
     if let Err(error) = result {
         let _ = writeln!(io::stderr().lock(), "xconn: {error}");
         std::process::exit(1);
+    }
+}
+
+#[test]
+fn grouped_help_lists_all_visible_commands() {
+    let mut command = Args::command();
+    let help = command.render_help().to_string();
+    for subcommand in command.get_subcommands().filter(|cmd| !cmd.is_hide_set()) {
+        let name = subcommand.get_name();
+        assert!(
+            help.lines().any(|line| line.split_whitespace().next() == Some(name)),
+            "missing {name} in grouped help"
+        );
     }
 }

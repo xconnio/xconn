@@ -74,7 +74,7 @@ type RouterLogs = tokio::io::Lines<BufReader<tokio::process::ChildStderr>>;
 
 fn spawn_router(file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
-    command.args(["router", "start", "--config"]).arg(file);
+    command.args(["serve", "--config"]).arg(file);
     let mut child = command
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -170,7 +170,7 @@ fn init_never_overwrites_and_validate_rejects_unknown_settings() {
     let bin = env!("CARGO_BIN_EXE_xconn");
     let run = |command: &str| {
         std::process::Command::new(bin)
-            .args(["router", command])
+            .arg(command)
             .current_dir(&files.0)
             .output()
             .unwrap()
@@ -224,7 +224,7 @@ fn init_never_overwrites_and_validate_rejects_unknown_settings() {
 
     std::fs::write(instance.join("xconn"), "").unwrap();
     let inside = std::process::Command::new(bin)
-        .args(["router", "validate"])
+        .arg("validate")
         .current_dir(instance)
         .output()
         .unwrap();
@@ -236,7 +236,7 @@ fn init_never_overwrites_and_validate_rejects_unknown_settings() {
     assert!(!ambiguous.status.success());
     assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("Use --config to choose one."));
     let explicit = std::process::Command::new(bin)
-        .args(["router", "validate", "--config", "xconn/xconn.yaml"])
+        .args(["validate", "-c", "xconn/xconn.yaml"])
         .current_dir(&files.0)
         .output()
         .unwrap();
@@ -255,7 +255,6 @@ async fn xconn_router_initializes_validates_and_starts() {
     let bin = env!("CARGO_BIN_EXE_xconn");
     let run = |args: &[&str]| {
         std::process::Command::new(bin)
-            .arg("router")
             .args(args)
             .current_dir(&files.0)
             .output()
@@ -1080,7 +1079,7 @@ fn management_configuration_rejects_anonymous_and_reserved_roles() {
     let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     let validate = || {
         std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
-            .args(["router", "validate", "--config"])
+            .args(["validate", "--config"])
             .arg(&path)
             .output()
             .unwrap()
