@@ -267,6 +267,44 @@ optional AbortSignal. Do not mix packet and chunk framing on the same channel.
 Incoming and outgoing queues are bounded; large producers should receive
 concurrently and handle explicit queue-limit errors. Close resources explicitly.
 
+## Managed direct connections
+
+`ManagedPeer` keeps a hub session in use while it negotiates a direct WebRTC session to
+the realm's edge, with the same `io.xconn.peer.*` signaling as the other bindings (see
+[Managed direct connections](https://github.com/xconnio/xconn/blob/main/docs/peer-connections.md)).
+
+```typescript
+import { connect, CryptoSignAuthenticator, ManagedPeer } from "@xconnio/xconn";
+
+const hub = await connect("wss://router", "office-pc", { authenticator });
+const peer = new ManagedPeer(hub, {
+    // Called for each attempt.
+    authenticator: () => new CryptoSignAuthenticator(authid, privateKey),
+});
+peer.onPathChange((path) => console.log(path)); // "direct", "routed" or "closed"
+
+const result = await peer.sessionFor("app.echo").call("app.echo").arg("hello").send();
+
+await peer.close(); // the hub session remains open
+await hub.close();
+```
+
+- `sessionFor(procedure)` selects the direct session if it is usable and the hub
+  session otherwise. Select once per operation and use that session for everything
+  the operation does: calls, progressive results, `offerStream` and any state tied to
+  the session, such as encryption keys.
+- An operation lives and dies with the session it was started on. Losing the direct
+  session fails its calls and streams; they are not replayed on the hub. Hub
+  operations continue across an upgrade.
+- Subscribe and register on `hub`: those last as long as the hub session, whatever
+  happens to the direct one.
+- A realm without an edge, or one that can't be reached directly, stays routed.
+  `directError` has the reason, and attempts continue with exponential backoff.
+- While ICE reports the direct path interrupted, new operations use the hub; the
+  direct session is used again if it recovers.
+- The direct session outlives the hub session. The path is `"closed"` once neither is
+  left, or after `close()`.
+
 ## Publishing
 
 The `npm release` GitHub Actions workflow builds and tests the packed package,

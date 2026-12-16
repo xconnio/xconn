@@ -108,6 +108,12 @@ running, each call first asks it for a path, which is one more native round trip
 and a call carrying a pinned reference skips that step. Do not rely on submission
 order between calls made without awaiting each other.
 
+## JavaScript
+
+In browsers, `ManagedPeer` borrows an open hub session, and `sessionFor(procedure)`
+selects the session for each new operation. See the
+[JavaScript README](../bindings/js/README.md#managed-direct-connections).
+
 ## Lifecycle and fallback
 
 - The public session owns its manager. `Session.Close` stops negotiation and
