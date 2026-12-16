@@ -363,7 +363,7 @@ fn probe_reads_waits_and_watches() {
         .send()
         .unwrap();
     assert!(next());
-    assert!(a.probe("echo").callees().send().unwrap().exists());
+    assert!(a.probe("echo").callees().send().unwrap());
     let wait = std::time::Duration::from_secs(5);
     a.probe("echo").callees().wait(wait).unwrap();
     drop(watcher);

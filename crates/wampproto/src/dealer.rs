@@ -216,11 +216,10 @@ impl ConcurrentDealer {
         self.registry.registrations.get(&id)
     }
 
-    /// The number of callees of the registration that a call to `procedure` is routed to.
-    pub fn callee_count(&self, procedure: &str) -> usize {
-        self.registry
-            .matching(procedure)
-            .map_or(0, |id| self.registry.registrations[&id].callees.len())
+    /// Whether a call to `procedure` is routed to a callee.
+    pub fn has_callee(&self, procedure: &str) -> bool {
+        self.registrations()
+            .any(|r| r.match_policy.matches(&r.procedure, procedure))
     }
 
     /// Handles REGISTER and UNREGISTER while the host holds exclusive access.

@@ -186,8 +186,8 @@ macro_rules! session_request_builders {
             }
         }
 
-        /// Prepare a probe. Call `send` to read the count once, `wait`
-        /// to wait for the first session, or `watch` to follow whether there is one.
+        /// Prepare a probe. Call `send` to check once whether there is a callee or
+        /// subscriber, `wait` to wait for one, or `watch` to follow changes.
         #[must_use = "Requests do nothing until sent"]
         pub struct ProbeRequest<'a> {
             pub(super) session: &'a super::session::Session,
@@ -195,8 +195,14 @@ macro_rules! session_request_builders {
         }
 
         impl ProbeRequest<'_> {
-            pub $($asyncness)* fn send(self) -> Result<crate::ProbeResult, crate::Error> {
-                crate::ProbeResult::from_result(self.session.execute_call(self.request)$($wait)*?)
+            /// Sessions can come and go at any time, so treat the answer as a hint.
+            pub $($asyncness)* fn send(self) -> Result<bool, crate::Error> {
+                let result = self.session.execute_call(self.request)$($wait)*?;
+                match (result.error, result.args.as_deref()) {
+                    (Some(error), _) => Err(crate::Error::application(error)),
+                    (None, Some([crate::Value::Bool(available)])) => Ok(*available),
+                    _ => Err(crate::Error::new("invalid probe result")),
+                }
             }
         }
 

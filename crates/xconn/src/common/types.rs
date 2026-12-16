@@ -192,37 +192,6 @@ impl Result {
     }
 }
 
-/// How many sessions can handle a procedure or receive a topic's events, as returned by
-/// `Session::probe`. Sessions can come and go at any time, so treat it as a hint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeResult {
-    pub count: u64,
-}
-
-impl ProbeResult {
-    pub fn exists(&self) -> bool {
-        self.count > 0
-    }
-
-    pub(crate) fn from_args(args: Option<&[Value]>) -> std::result::Result<Self, Error> {
-        let count = match args {
-            Some([Value::Int(count)]) => u64::try_from(*count).ok(),
-            Some([Value::UInt(count)]) => Some(*count),
-            _ => None,
-        };
-        count
-            .map(|count| Self { count })
-            .ok_or_else(|| Error::new("invalid probe result"))
-    }
-
-    pub(crate) fn from_result(result: Result) -> std::result::Result<Self, Error> {
-        match result.error {
-            Some(error) => Err(Error::application(error)),
-            None => Self::from_args(result.args.as_deref()),
-        }
-    }
-}
-
 /// An event kept by the router, as returned by `Session::history`.
 #[derive(Debug, Clone, Default)]
 pub struct HistoricalEvent {

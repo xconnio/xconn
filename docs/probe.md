@@ -4,29 +4,27 @@
 callee, or whether a topic has subscribers.
 
 ```rust
-if session.probe("com.foo.bar").callees().await?.exists() {
+if session.probe("com.foo.bar").callees().await? {
     // A callee is registered.
 }
-
-let listeners = session.probe("com.foo.bar").subscribers().await?.count;
 ```
 
-The blocking API is the same, with an explicit `send()`.
+Use `subscribers()` for a topic. The answer is a boolean, and does not reveal how
+many sessions there are. The blocking API is the same, with an explicit `send()`.
 
 The answer is a hint. A callee can leave between the probe and the call, so
 callers must still handle `wamp.error.no_such_procedure`.
 
-## What is counted
+## What is included
 
-- `callees` counts the callees of the registration that a call would be routed
-  to, including prefix and wildcard registrations. A shared registration can
-  have several. The calling session counts if it is one of them.
-- `subscribers` counts the sessions whose exact, prefix or wildcard
-  subscriptions match the topic, each once. The calling session is left out,
-  because a publisher does not receive its own events by default.
+- `callees` looks for an exact, prefix or wildcard registration that matches the
+  procedure. The calling session's own registrations are included.
+- `subscribers` looks for an exact, prefix or wildcard subscription that matches
+  the topic. The calling session's own subscriptions are left out, because a
+  publisher does not receive its own events by default.
 
-A procedure that the router answers itself has one callee, the router, whatever
-is registered:
+A procedure that the router answers itself has a callee, the router, whatever is
+registered:
 
 - `io.xconn.probe`, always.
 - `io.xconn.history` and `wamp.subscription.get_events`, with
@@ -39,8 +37,8 @@ The URI is always exact; a pattern cannot be probed. Publication options such as
 
 ## Waiting for a callee or subscriber
 
-A probe returns the current count at once, even when it is zero. `wait` returns
-once there is a callee or subscriber, immediately if there already is:
+A probe answers at once, even when nobody is there. `wait` returns once there is
+a callee or subscriber, immediately if there already is:
 
 ```rust
 session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
@@ -61,12 +59,11 @@ let watcher = session
     .await?;
 ```
 
-The handler receives a boolean, not a count. It first receives the current
-state, so no separate probe is needed, then `true` when the first match appears
-and `false` when the last one leaves. Further matches in between are not
-reported. Its calls never overlap. Changes that are undone before the handler or
-the connection is ready are skipped, so it can miss a callee that left and came
-straight back.
+The handler first receives the current state, so no separate probe is needed,
+then `true` when the first match appears and `false` when the last one leaves.
+Further matches in between are not reported. Its calls never overlap. Changes
+that are undone before the handler or the connection is ready are skipped, so it
+can miss a callee that left and came straight back.
 
 Keep the returned `ProbeWatcher`: dropping it ends the watch. The watch also
 ends when the session disconnects, without a final call to the handler, and
@@ -96,8 +93,8 @@ probed URI. Permission is checked when a watch starts, not for each update.
 ## Protocol
 
 `Session::probe` calls the router procedure `io.xconn.probe` with the URI and
-either `"callees"` or `"subscribers"` as arguments. The result has one argument,
-the count.
+either `"callees"` or `"subscribers"` as arguments. The result has one boolean
+argument.
 
 With the keyword argument `watch: true` the call stays open. Its progressive
 results have one boolean argument: first the current availability, then each

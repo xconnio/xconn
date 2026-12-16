@@ -348,21 +348,9 @@ impl Broker {
         self.matching_subscribers(topic).flatten().copied().collect()
     }
 
-    /// Count distinct subscribers to `topic`, excluding the publishing session.
-    pub fn subscriber_count(&self, topic: &str, exclude: i64) -> usize {
-        let mut matches = self.matching_subscribers(topic);
-        let Some(first) = matches.next() else {
-            return 0;
-        };
-
-        // Reuse the first set and only allocate for additional distinct subscribers.
-        let mut additional = BTreeSet::new();
-        for &id in matches.flatten() {
-            if id != exclude && !first.contains(&id) {
-                additional.insert(id);
-            }
-        }
-        first.len() - usize::from(first.contains(&exclude)) + additional.len()
+    /// Whether `topic` has a subscriber other than the session `exclude`.
+    pub fn has_subscriber(&self, topic: &str, exclude: i64) -> bool {
+        self.matching_subscribers(topic).flatten().any(|id| *id != exclude)
     }
 
     pub fn auto_disclose_publisher(&mut self, disclose: bool) {

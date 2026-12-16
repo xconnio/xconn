@@ -87,32 +87,32 @@ fn sender() -> (
 }
 
 #[tokio::test]
-async fn probe_counts_the_sessions_routing_would_reach() {
+async fn probe_finds_the_sessions_routing_would_reach() {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
-    let (a, b, c) = (connect(&router).await, connect(&router).await, connect(&router).await);
+    let (a, b) = (connect(&router).await, connect(&router).await);
 
-    assert!(!a.probe("com.foo.bar").callees().await.unwrap().exists());
-    register(&b, "com.foo.", &[("match", "prefix")]).await;
-    assert_eq!(a.probe("com.foo.bar").callees().await.unwrap().count, 1);
-    // An exact registration takes over from the prefix, with its own callees.
-    register(&b, "com.foo.bar", &[("invoke", "roundrobin")]).await;
-    register(&c, "com.foo.bar", &[("invoke", "roundrobin")]).await;
-    assert_eq!(a.probe("com.foo.bar").callees().await.unwrap().count, 2);
-    assert_eq!(a.probe("com.foo.other").callees().await.unwrap().count, 1);
+    assert!(!a.probe("com.foo.bar").callees().await.unwrap());
+    let registration = register(&b, "com.foo.", &[("match", "prefix")]).await;
+    assert!(a.probe("com.foo.bar").callees().await.unwrap());
+    assert!(!a.probe("com.other").callees().await.unwrap());
+    b.unregister(registration).await.unwrap();
+    assert!(!a.probe("com.foo.bar").callees().await.unwrap());
+    // A session can call itself.
+    register(&a, "com.foo.bar", &[]).await;
+    assert!(a.probe("com.foo.bar").callees().await.unwrap());
 
-    // A session counts once however many of its subscriptions match, and never itself.
+    // A session's own subscriptions are left out.
     subscribe(&a, "com.foo.bar", "exact").await;
-    assert!(!a.probe("com.foo.bar").subscribers().await.unwrap().exists());
-    subscribe(&b, "com.foo.bar", "exact").await;
-    subscribe(&b, "com.foo", "prefix").await;
-    subscribe(&c, "com..bar", "wildcard").await;
-    assert_eq!(a.probe("com.foo.bar").subscribers().await.unwrap().count, 2);
-    assert_eq!(a.probe("com.x.bar").subscribers().await.unwrap().count, 1);
+    assert!(!a.probe("com.foo.bar").subscribers().await.unwrap());
+    assert!(b.probe("com.foo.bar").subscribers().await.unwrap());
+    subscribe(&b, "com..bar", "wildcard").await;
+    assert!(a.probe("com.foo.bar").subscribers().await.unwrap());
+    assert!(!a.probe("com.foo.other").subscribers().await.unwrap());
 }
 
 #[tokio::test]
-async fn probe_counts_the_router_as_the_callee_of_its_own_procedures() {
+async fn probe_finds_the_router_behind_its_own_procedures() {
     const META: &str = "wamp.session.count";
     const EVENTS: &str = "wamp.subscription.get_events";
     const HISTORY: &str = "io.xconn.history";
@@ -126,31 +126,31 @@ async fn probe_counts_the_router_as_the_callee_of_its_own_procedures() {
     router.add_realm("realm", config).unwrap();
 
     let (plain, full) = (connect_to(&router, "plain").await, connect(&router).await);
-    // Expected counts before and after two callees register for everything below `wamp.` and `io.xconn.`.
+    // Expected answers before and after a callee registers for everything below `wamp.` and `io.xconn.`.
     let cases = [
-        (&plain, "io.xconn.probe", 1, 1),
-        (&plain, HISTORY, 0, 0),
-        (&plain, EVENTS, 0, 2),
-        (&plain, META, 0, 2),
-        (&full, "io.xconn.probe", 1, 1),
-        (&full, HISTORY, 1, 1),
-        (&full, EVENTS, 1, 1),
-        (&full, META, 1, 1),
-        (&full, "wamp.session.other", 0, 2),
+        (&plain, "io.xconn.probe", true, true),
+        (&plain, HISTORY, false, false),
+        (&plain, EVENTS, false, true),
+        (&plain, META, false, true),
+        (&full, "io.xconn.probe", true, true),
+        (&full, HISTORY, true, true),
+        (&full, EVENTS, true, true),
+        (&full, META, true, true),
+        (&full, "wamp.session.other", false, true),
     ];
     for (session, uri, before, _) in cases {
-        assert_eq!(session.probe(uri).callees().await.unwrap().count, before, "{uri}");
+        assert_eq!(session.probe(uri).callees().await.unwrap(), before, "{uri}");
     }
     let mut callees = Vec::new();
-    for realm in ["plain", "realm", "plain", "realm"] {
+    for realm in ["plain", "realm"] {
         let callee = connect_to(&router, realm).await;
         for uri in ["wamp.", "io.xconn."] {
-            register(&callee, uri, &[("match", "prefix"), ("invoke", "roundrobin")]).await;
+            register(&callee, uri, &[("match", "prefix")]).await;
         }
         callees.push(callee);
     }
     for (session, uri, _, after) in cases {
-        assert_eq!(session.probe(uri).callees().await.unwrap().count, after, "{uri}");
+        assert_eq!(session.probe(uri).callees().await.unwrap(), after, "{uri}");
     }
 }
 
@@ -249,7 +249,7 @@ async fn a_slow_watch_handler_skips_changes_that_were_undone() {
     }
     subscribe(&peer, "com.a", "exact").await;
     // The watch's updates arrive before this later reply.
-    assert_eq!(watcher.probe("com.a").subscribers().await.unwrap().count, 1);
+    assert!(watcher.probe("com.a").subscribers().await.unwrap());
     gate.add_permits(10);
     assert!(next(&mut updates).await);
     assert!(updates.try_recv().is_err());
@@ -286,7 +286,7 @@ async fn a_watch_reports_only_changes_in_availability() {
     a.unsubscribe(subscriptions[0]).await.unwrap();
     b.unsubscribe(subscriptions[1]).await.unwrap();
     // Updates would arrive before this later reply.
-    assert!(watcher.probe("com.a").callees().await.unwrap().exists());
+    assert!(watcher.probe("com.a").callees().await.unwrap());
     assert!(callees.try_recv().is_err() && subscribers.try_recv().is_err());
 
     b.close().await.unwrap();
@@ -321,7 +321,7 @@ async fn a_watch_follows_procedures_the_router_answers() {
     peer.close().await.unwrap();
 
     // Updates would arrive before this later reply.
-    assert!(watcher.probe("wamp.session.list").callees().await.unwrap().exists());
+    assert!(watcher.probe("wamp.session.list").callees().await.unwrap());
     assert!(watches.iter_mut().all(|(_, updates)| updates.try_recv().is_err()));
 }
 
@@ -392,7 +392,7 @@ async fn watches_agree_with_probes_after_every_change() {
         for ((session, watches), _) in &mut sessions {
             for (uri, kind, call, seen) in watches {
                 let reply = session.call("io.xconn.probe").arg(*uri).arg(*kind).await.unwrap();
-                let available = reply.args != Some(vec![Value::Int(0)]);
+                let available = reply.args.unwrap() == [Value::Bool(true)];
                 // Updates arrive before the reply to a later call.
                 while let Some(update) = tokio::select! {
                     biased;
@@ -480,7 +480,7 @@ async fn canceling_a_raw_watch_call_ends_it() {
     // An update would arrive before the reply to a later call.
     register(&session, "com.a", &[]).await;
     let probe = r#"[48,2,{},"io.xconn.probe",["com.a","callees"]]"#;
-    assert_eq!(request(probe).await, "[50,2,{},[1]]");
+    assert_eq!(request(probe).await, "[50,2,{},[true]]");
 }
 
 #[tokio::test]
@@ -499,7 +499,7 @@ async fn probe_needs_its_own_permission() {
     let session = connect(&router).await;
     let denied = Some("wamp.error.not_authorized".to_owned());
 
-    assert_eq!(session.probe("com.a").callees().await.unwrap().count, 0);
+    assert!(!session.probe("com.a").callees().await.unwrap());
     assert_eq!(uri(session.probe("com.b").callees().await), denied);
     let watch = session.probe("com.b").subscribers().watch(|_| async {}).await;
     assert_eq!(uri(watch), denied);
@@ -511,7 +511,7 @@ async fn probe_needs_its_own_permission() {
             Arc::new(|_, request| request.action == Action::Probe && request.uri == "com.b"),
         )
         .unwrap();
-    assert_eq!(session.probe("com.b").callees().await.unwrap().count, 0);
+    assert!(!session.probe("com.b").callees().await.unwrap());
     assert_eq!(uri(session.probe("com.c").callees().await), denied);
 
     let reserved = session
