@@ -1,5 +1,9 @@
 //! See benchmarks/probe-watches.md.
-use std::time::{Duration, Instant};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::{
     Codec, Result as RpcResult,
@@ -9,6 +13,25 @@ use xconn::{
 };
 
 const PUBLICATIONS: u32 = 20_000;
+
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts the allocations of the process, so both the client's and the router's.
+struct CountingAllocator;
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 async fn connect(router: &Router) -> Session {
     let auth = Box::new(AnonymousAuthenticator::default());
@@ -54,7 +77,7 @@ async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [scenario, watches, routes, iterations] = args.as_slice() else {
         panic!(
-            "Usage: probe_watches <subscribe|subscribe-changed|register|disconnect|publish> <watches> <routes> <iterations>"
+            "Usage: probe_watches <subscribe|subscribe-changed|register|wildcard|disconnect|disconnect-one|watch|publish> <watches> <routes> <iterations>"
         );
     };
     let watches: usize = watches.parse().unwrap();
@@ -71,7 +94,7 @@ async fn main() {
         "subscribers"
     };
     // Routes to other URIs leave the watched ones free to change.
-    let name = if matches!(scenario.as_str(), "subscribe-changed" | "disconnect") {
+    let name = if matches!(scenario.as_str(), "subscribe-changed" | "disconnect" | "disconnect-one") {
         "other"
     } else {
         "t"
@@ -93,6 +116,7 @@ async fn main() {
     }
 
     let mut times = Vec::new();
+    let mut allocations = Vec::new();
     for _ in 0..iterations {
         let begin;
         match scenario.as_str() {
@@ -118,11 +142,23 @@ async fn main() {
                 times.push(begin.elapsed());
                 holder.unregister(id).await.unwrap();
             }
-            // Four patterns match each watched topic, and it loses its only subscriber.
-            "disconnect" => {
+            // Matches no watched topic, which the part before its wildcard is enough to tell.
+            "wildcard" => {
+                begin = Instant::now();
+                let id = subscribe(&holder, "org..status", "wildcard").await;
+                times.push(begin.elapsed());
+                holder.unsubscribe(id).await.unwrap();
+            }
+            // Four patterns match each watched topic, or one route matches one of them, and it
+            // loses its only subscriber.
+            "disconnect" | "disconnect-one" => {
                 let session = connect(&router).await;
-                for topic in ["", "c", "com", "com."] {
-                    subscribe(&session, topic, "prefix").await;
+                if scenario == "disconnect" {
+                    for topic in ["", "c", "com", "com."] {
+                        subscribe(&session, topic, "prefix").await;
+                    }
+                } else {
+                    subscribe(&session, "com.t0", "exact").await;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 begin = Instant::now();
@@ -130,6 +166,16 @@ async fn main() {
                 // Another session sees the change without waiting for the watcher to read its updates.
                 while holder.probe("com.t0").subscribers().await.unwrap() {}
                 times.push(begin.elapsed());
+            }
+            // Opens a watch of a topic that is already watched, unless there are no others.
+            "watch" => {
+                let before = ALLOCATIONS.load(Ordering::Relaxed);
+                begin = Instant::now();
+                let call = watch(&watcher, "com.t0", kind).await;
+                let elapsed = begin.elapsed();
+                allocations.push(ALLOCATIONS.load(Ordering::Relaxed) - before);
+                times.push(elapsed);
+                call.cancel();
             }
             // Acknowledged publications to one subscriber.
             "publish" => {
@@ -141,12 +187,15 @@ async fn main() {
             }
             _ => panic!("Unknown scenario"),
         }
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        // Long enough for the work that this iteration left behind to end before the next one.
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     times.sort();
+    allocations.sort();
     println!(
-        "{scenario},{watches},{routes},{iterations},{:.1}",
-        times[times.len() / 2].as_secs_f64() * 1e6
+        "{scenario},{watches},{routes},{iterations},{:.1},{}",
+        times[times.len() / 2].as_secs_f64() * 1e6,
+        allocations.get(allocations.len() / 2).copied().unwrap_or_default()
     );
     router.close();
 }
