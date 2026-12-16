@@ -96,6 +96,7 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
                 "/streaming-interop.mjs",
                 "/webtransport.mjs",
                 "/webrtc.mjs",
+                "/managed.mjs",
                 "/rpc-streams.mjs",
             ].includes(url.pathname);
             const file = testFile
@@ -202,6 +203,10 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
             result.webtransport = await exerciseWebTransport(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             const {exerciseWebRTC} = await import(${JSON.stringify(`${base}/webrtc.mjs`)});
             result.webrtc = await exerciseWebRTC(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
+            if (${JSON.stringify(variant)} !== "json") {
+                const {exerciseManagedPeer} = await import(${JSON.stringify(`${base}/managed.mjs`)});
+                result.managed = await exerciseManagedPeer(module, ${JSON.stringify(transportPeer)});
+            }
         }
         return result;
     })()`;

@@ -808,6 +808,19 @@ export class WebRTCConnection {
         }
     }
 
+    /**
+     * The path is down, though the connection may still recover it: prefer another for new work.
+     * An ICE restart reports "connecting" until the path is back.
+     */
+    get interrupted(): boolean {
+        return this.closed || this.peer.connectionState !== "connected";
+    }
+
+    /** Observe changes that can affect `interrupted`. */
+    onStateChange(callback: () => void): void {
+        this.peer.addEventListener("connectionstatechange", callback);
+    }
+
     private stateChanged(): void {
         const state = this.peer.connectionState;
         if (state === "connected") {
@@ -977,7 +990,8 @@ export class WebRTCConnection {
             this.peer.close();
             this.incoming.close(new ProtocolError("WebRTC connection closed"));
             await Promise.allSettled([...this.channels].map((channel) => channel.close()));
-            await this.subscription?.unsubscribe().catch(() => undefined);
+            // Not awaited: a stalled signaling session may never answer.
+            void this.subscription?.unsubscribe().catch(() => undefined);
             this.remotePending.length = 0;
             this.localPending.length = 0;
         })());
