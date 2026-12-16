@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn::{
-    Codec, Result as RpcResult, Value,
+    Codec, Result as RpcResult,
     call::Call,
     router::{RealmConfig, Router},
     session::Session,
@@ -47,11 +47,6 @@ async fn watch(session: &Session, uri: &str, kind: &str) -> Call {
         .unwrap();
     call.receive().await.unwrap().unwrap();
     call
-}
-
-async fn subscribers(session: &Session, topic: &str) -> Vec<Value> {
-    let probe = session.call("io.xconn.probe").arg(topic).arg("subscribers");
-    probe.await.unwrap().args.unwrap()
 }
 
 #[tokio::main]
@@ -133,7 +128,7 @@ async fn main() {
                 begin = Instant::now();
                 session.close().await.unwrap();
                 // Another session sees the change without waiting for the watcher to read its updates.
-                while subscribers(&holder, "com.t0").await != [Value::Int(0)] {}
+                while holder.probe("com.t0").subscribers().await.unwrap() {}
                 times.push(begin.elapsed());
             }
             // Acknowledged publications to one subscriber.

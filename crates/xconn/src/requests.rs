@@ -23,7 +23,7 @@ awaitable_request!(PublishBuilder, Option<crate::PublishResponse>);
 awaitable_request!(RegisterBuilder, crate::RegisterResponse);
 awaitable_request!(SubscribeBuilder, crate::SubscribeResponse);
 awaitable_request!(HistoryBuilder, Vec<crate::HistoricalEvent>);
-awaitable_request!(ProbeRequest, crate::ProbeResult);
+awaitable_request!(ProbeRequest, bool);
 
 impl ProbeRequest<'_> {
     /// Wait until there is a callee or subscriber. Returns at once if there already is.

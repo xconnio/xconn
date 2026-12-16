@@ -692,7 +692,7 @@ impl Realm {
 
     /// Opens a watch and queues its first result.
     fn open_watch(&mut self, session: i64, request_id: i64, kind: ProbeKind, uri: &str) {
-        let router = self.router_callees(uri).map(|callees| callees > 0);
+        let router = self.answers(uri);
         let (broker, dealer) = (&self.broker, &self.dealer);
         let watch = self
             .probes
@@ -703,30 +703,23 @@ impl Realm {
         self.notify_watches(vec![(session, watch)]);
     }
 
-    /// Count the sessions behind `uri` for a probe by `session`. A publisher does not receive its
-    /// own events by default, so the probing session's subscriptions are left out.
-    fn probe(&self, session: i64, kind: ProbeKind, uri: &str) -> usize {
+    /// Whether a probe of `uri` by `session` finds a callee or subscriber. A publisher does not
+    /// receive its own events by default, so the probing session's subscriptions are left out.
+    fn probe(&self, session: i64, kind: ProbeKind, uri: &str) -> bool {
         match kind {
-            ProbeKind::Callees => self.callee_count(uri),
-            ProbeKind::Subscribers => self.broker.subscriber_count(uri, session),
+            ProbeKind::Callees => self.answers(uri).unwrap_or_else(|| self.dealer.has_callee(uri)),
+            ProbeKind::Subscribers => self.broker.has_subscriber(uri, session),
         }
     }
 
-    /// The number of callees a call to `procedure` can reach.
-    fn callee_count(&self, procedure: &str) -> usize {
-        self.router_callees(procedure)
-            .unwrap_or_else(|| self.dealer.callee_count(procedure))
-    }
-
-    /// The number of callees of a procedure that the router answers itself, whatever is registered:
-    /// the router, or none if the procedure is disabled.
-    fn router_callees(&self, procedure: &str) -> Option<usize> {
+    /// Whether the router answers `procedure` itself, whatever is registered. None if callees do.
+    fn answers(&self, procedure: &str) -> Option<bool> {
         let history = self.broker.has_event_history();
         match procedure {
-            PROBE => Some(1),
-            HISTORY => Some(usize::from(history)),
-            GET_EVENTS if history => Some(1),
-            _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => Some(1),
+            PROBE => Some(true),
+            HISTORY => Some(history),
+            GET_EVENTS if history => Some(true),
+            _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => Some(true),
             _ => None,
         }
     }
@@ -1070,8 +1063,9 @@ fn read_history(
     Ok(true)
 }
 
-/// Answers `io.xconn.probe` with a count, or keeps the call open and sends a progressive result
-/// whenever availability changes. Requires the probe action on the URI, not permission to call the procedure.
+/// Answers `io.xconn.probe` with whether there is a callee or subscriber, or keeps the call open
+/// and sends a progressive result whenever that changes. Requires the probe action on the URI, not
+/// permission to call the procedure.
 fn answer_probe(realm: &Arc<RwLock<Realm>>, id: i64, attachment: &Arc<()>, call: &Call) -> Result<(), Error> {
     let target = match call.payload.args() {
         Ok(Some([Value::Str(uri), Value::Str(kind)])) => match kind.as_str() {
@@ -1139,13 +1133,13 @@ fn answer_probe(realm: &Arc<RwLock<Realm>>, id: i64, attachment: &Arc<()>, call:
     if !allowed {
         return guard.deliver(id, call_error(call.request_id, "wamp.error.not_authorized"));
     }
-    let count = guard.probe(id, kind, uri);
+    let available = guard.probe(id, kind, uri);
     guard.deliver(
         id,
         wampproto::messages::result::Result_ {
             request_id: call.request_id,
             details: HashMap::new(),
-            payload: Payload::new(Some(vec![Value::Int(count as i64)]), None),
+            payload: Payload::new(Some(vec![Value::Bool(available)]), None),
         },
     )
 }

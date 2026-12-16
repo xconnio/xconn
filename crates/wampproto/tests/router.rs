@@ -116,16 +116,13 @@ fn broker_lists_each_matching_subscriber_once() {
     }
     assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [1, 3]);
     assert_eq!(b.subscribers("foo.x.baz").into_iter().collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(b.subscriber_count("foo.bar", 2), 2);
-    assert_eq!(b.subscriber_count("foo.bar", 1), 1);
-    assert_eq!(b.subscriber_count("foo.bar", 3), 1);
-    assert_eq!(b.subscriber_count("foo.x.baz", 3), 2);
+    assert!(b.has_subscriber("foo.bar", 1));
     b.remove_session(1).unwrap();
     assert_eq!(b.subscribers("foo.bar").into_iter().collect::<Vec<_>>(), [3]);
     assert!(b.subscribers("other").is_empty());
-    assert_eq!(b.subscriber_count("foo.bar", 2), 1);
-    assert_eq!(b.subscriber_count("foo.bar", 3), 0);
-    assert_eq!(b.subscriber_count("other", 3), 0);
+    assert!(b.has_subscriber("foo.bar", 2));
+    assert!(!b.has_subscriber("foo.bar", 3));
+    assert!(!b.has_subscriber("other", 3));
 }
 
 #[test]
@@ -416,26 +413,20 @@ fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
 }
 
 #[test]
-fn callee_count_follows_the_registration_a_call_is_routed_to() {
+fn has_callee_follows_registrations_of_any_match_policy() {
     let mut dealer = ConcurrentDealer::new(false);
-    for id in 1..=3 {
+    for (id, policy, procedure) in [(1, "exact", "a.b"), (2, "prefix", "foo."), (3, "wildcard", "bar..baz")] {
         dealer.add_session(session(id)).unwrap();
-    }
-    assert_eq!(dealer.callee_count("foo.bar"), 0);
-    dealer
-        .registration(1, msg(json!([64,1,{"match":"prefix"},"foo."])))
-        .unwrap();
-    assert_eq!(dealer.callee_count("foo.bar"), 1);
-    for id in [2, 3] {
         dealer
-            .registration(id, msg(json!([64,1,{"invoke":"roundrobin"},"foo.bar"])))
+            .registration(id, msg(json!([64,1,{"match":policy},procedure])))
             .unwrap();
     }
-    assert_eq!(dealer.callee_count("foo.bar"), 2);
-    assert_eq!(dealer.callee_count("foo.other"), 1);
+    for procedure in ["a.b", "foo.bar", "bar.x.baz"] {
+        assert!(dealer.has_callee(procedure), "{procedure}");
+    }
+    assert!(!dealer.has_callee("a.b.c"));
     dealer.remove_session(2).unwrap();
-    dealer.remove_session(3).unwrap();
-    assert_eq!(dealer.callee_count("foo.bar"), 1);
+    assert!(!dealer.has_callee("foo.bar"));
 }
 
 fn dealer() -> Dealer {
