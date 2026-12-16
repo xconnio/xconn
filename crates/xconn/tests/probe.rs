@@ -329,7 +329,7 @@ async fn a_watch_follows_procedures_the_router_answers() {
 #[tokio::test]
 async fn watches_agree_with_probes_after_every_change() {
     const URIS: [&str; 4] = ["a", "a.b", "a.b.c", "b.b.c"];
-    const PATTERNS: [(&str, &str); 8] = [
+    const PATTERNS: [(&str, &str); 11] = [
         ("a.b.c", "exact"),
         ("a.b", "exact"),
         ("", "prefix"),
@@ -338,6 +338,9 @@ async fn watches_agree_with_probes_after_every_change() {
         ("a.b.", "prefix"),
         ("a..c", "wildcard"),
         (".b.c", "wildcard"),
+        ("a.b.", "wildcard"),
+        ("a.?*", "wildcard"),
+        ("[ab].b.c", "wildcard"),
     ];
     const KINDS: [&str; 2] = ["callees", "subscribers"];
     let join = async |router: &Router| {

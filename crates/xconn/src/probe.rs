@@ -43,6 +43,17 @@ impl Route<'_> {
     }
 }
 
+/// What every URI that matches the wildcard `pattern` starts with: the part before its first empty
+/// component or glob.
+fn literal_prefix(pattern: &str) -> &str {
+    if pattern.starts_with('.') {
+        return "";
+    }
+    let glob = pattern.find(['*', '?', '[', '\\']).unwrap_or(pattern.len());
+    let literal = &pattern[..glob];
+    literal.find("..").map_or(literal, |dot| &literal[..=dot])
+}
+
 impl<'a> From<&'a Registration> for Route<'a> {
     fn from(registration: &'a Registration) -> Self {
         Self {
@@ -270,10 +281,14 @@ impl Probes {
                 .range_mut::<str, _>((Bound::Included(route.pattern), Bound::Unbounded))
                 .take_while(|(uri, _)| route.matches(uri))
                 .for_each(|(_, target)| change(target)),
-            MatchPolicy::Wildcard => targets
-                .iter_mut()
-                .filter(|(uri, _)| route.matches(uri))
-                .for_each(|(_, target)| change(target)),
+            MatchPolicy::Wildcard => {
+                let prefix = literal_prefix(route.pattern);
+                targets
+                    .range_mut::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+                    .take_while(|(uri, _)| uri.starts_with(prefix))
+                    .filter(|(uri, _)| route.matches(uri))
+                    .for_each(|(_, target)| change(target));
+            }
         }
     }
 
