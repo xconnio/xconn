@@ -58,7 +58,7 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
         assert_eq!(wire(e.event.as_ref())[4], json!(["payload"]));
         assert_eq!(wire(e.event.as_ref())[5], json!({"x":42}));
     }
-    b.remove_session(2).unwrap();
+    assert_eq!(b.remove_session(2).unwrap(), [(prefix_id, 1)]);
     let result = b.receive_publish(1, publish()).unwrap();
     assert_eq!(result.events.len(), 2);
     assert!(result.events.iter().all(|e| e.recipients == vec![3]));
@@ -399,14 +399,12 @@ fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
             .unwrap();
     }
     assert_eq!(dealer.receive_timeout(2, 1).unwrap().len(), 2);
-    let mut recipients: Vec<_> = dealer
-        .remove_session(4)
-        .unwrap()
-        .into_iter()
-        .map(|out| out.recipient)
-        .collect();
+    let (messages, left) = dealer.remove_session(4).unwrap();
+    let mut recipients: Vec<_> = messages.into_iter().map(|out| out.recipient).collect();
     recipients.sort();
     assert_eq!(recipients, [1, 3]);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1, 0);
     for caller in 1..=3 {
         assert!(!dealer.has_call(caller, 1));
     }

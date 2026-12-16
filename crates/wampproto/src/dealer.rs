@@ -18,7 +18,7 @@ use crate::{
         unregistered::Unregistered,
         yield_::Yield,
     },
-    routing::{self, MatchPolicy, RoutedMessage},
+    routing::{self, LeftRoutes, MatchPolicy, RoutedMessage},
     types::SessionDetails,
 };
 use std::{
@@ -198,14 +198,14 @@ impl ConcurrentDealer {
         self.registry.add_session(details)
     }
 
-    /// Returns errors and interrupts for affected peers.
-    pub fn remove_session(&mut self, session: i64) -> Result<Vec<RoutedMessage>, Error> {
-        self.registry.remove_session(session)?;
+    /// Returns errors and interrupts for affected peers, and the registrations the session left.
+    pub fn remove_session(&mut self, session: i64) -> Result<(Vec<RoutedMessage>, LeftRoutes), Error> {
+        let left = self.registry.remove_session(session)?;
         let mut out = Vec::new();
         for calls in &mut self.shards {
             out.extend(calls.get_mut().unwrap().remove_session(&self.registry, session)?);
         }
-        Ok(out)
+        Ok((out, left))
     }
 
     pub fn registrations(&self) -> impl Iterator<Item = &Registration> {
@@ -272,18 +272,23 @@ impl Registry {
         Ok(())
     }
 
-    /// Returns errors and interrupts for affected peers.
-    fn remove_session(&mut self, session: i64) -> Result<(), Error> {
+    /// Returns the registrations the session left.
+    fn remove_session(&mut self, session: i64) -> Result<LeftRoutes, Error> {
         if self.sessions.remove(&session).is_none() {
             return Err(Error::new("dealer: unknown session"));
         }
 
+        let mut left = Vec::new();
         self.registrations.retain(|_, r| {
+            let callees = r.callees.len();
             r.callees.retain(|id| *id != session);
+            if r.callees.len() < callees {
+                left.push((r.id, r.callees.len()));
+            }
             r.next.store(0, Ordering::Relaxed);
             !r.callees.is_empty()
         });
-        Ok(())
+        Ok(left)
     }
 
     fn matching(&self, procedure: &str) -> Option<i64> {

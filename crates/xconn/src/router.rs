@@ -663,12 +663,12 @@ impl Realm {
             hook(&client.details);
         }
 
-        let updates = self.probes.remove_session(id, &self.broker, &self.dealer);
-        let _ = self.broker.remove_session(id);
-
-        if let Ok(messages) = self.dealer.remove_session(id) {
-            self.routed(messages);
-        }
+        let subscriptions = self.broker.remove_session(id).unwrap_or_default();
+        let (messages, registrations) = self.dealer.remove_session(id).unwrap_or_default();
+        let updates = self
+            .probes
+            .remove_session(id, registrations, subscriptions, &self.broker);
+        self.routed(messages);
         self.notify_watches(updates);
     }
 

@@ -43,10 +43,10 @@ i3-12100. Each is the median of five runs:
 
 | Watches | `subscribe` | `subscribe-changed` | `register` | `wildcard` | `disconnect` | `disconnect-one` |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 379 | 357 | 375 | 421 | 537 | 543 |
-| 100 | 442 | 472 | 365 | 364 | 874 | 752 |
-| 1,000 | 678 | 1,062 | 544 | 368 | 1,968 | 814 |
-| 5,000 | 1,816 | 3,659 | 1,227 | 379 | 5,667 | 970 |
+| 0 | 379 | 357 | 375 | 421 | 579 | 586 |
+| 100 | 442 | 472 | 365 | 364 | 687 | 605 |
+| 1,000 | 678 | 1,062 | 544 | 368 | 1,492 | 638 |
+| 5,000 | 1,816 | 3,659 | 1,227 | 379 | 4,460 | 779 |
 
 `watch` makes 60 allocations for the first watch of a URI, and 57 for another.
 
@@ -65,6 +65,16 @@ it compiles.
 | 100 | 377 | 364 |
 | 1,000 | 680 | 368 |
 | 5,000 | 1,740 | 379 |
+
+A disconnect learns which routes the session had from their removal, instead of
+scanning every registration and subscription again.
+
+| Watches | `disconnect` before | After | `disconnect-one` before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 537 | 579 | 543 | 586 |
+| 100 | 874 | 687 | 752 | 605 |
+| 1,000 | 1,968 | 1,492 | 814 | 638 |
+| 5,000 | 5,667 | 4,460 | 970 | 779 |
 
 To check that watches cost nothing when none are open, compare `publish 0 1 5`
 and [RPC throughput](rpc-throughput.md) with a build that predates them.
