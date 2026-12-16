@@ -22,24 +22,33 @@ Scenarios:
   of every watched topic.
 - `register`: the holder also registers the prefix `com.`. Every watched
   procedure already has a callee, so nothing changes.
+- `wildcard`: the holder also subscribes to the wildcard `org..status`, which
+  matches no watched topic.
 - `disconnect`: the only subscriber of every watched topic leaves. It has four
   prefixes that match them all. The time ends when a probe by another session
   sees it gone.
+- `disconnect-one`: the same, for a session whose only route is the topic of one
+  watch.
+- `watch`: another watch of `com.t0` opens. With 0 watches, it is the first.
 - `publish`: acknowledged publications to one subscriber, as the time of each.
 
-Output is one CSV row: `scenario,watches,routes,iterations,median_microseconds`.
+Output is one CSV row: `scenario,watches,routes,iterations,median_microseconds,median_allocations`.
+Allocations are those of the client and router together, and only `watch` counts
+them.
 
 ## Results
 
 Median microseconds with 5,000 routes and 31 iterations, on an Intel Core
-i3-12100:
+i3-12100. Each is the median of five runs:
 
-| Watches | `subscribe` | `subscribe-changed` | `register` | `disconnect` |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 183 | 170 | 93 | 619 |
-| 100 | 165 | 201 | 138 | 901 |
-| 1,000 | 482 | 237 | 216 | 2,040 |
-| 5,000 | 903 | 1,610 | 912 | 6,661 |
+| Watches | `subscribe` | `subscribe-changed` | `register` | `wildcard` | `disconnect` | `disconnect-one` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 379 | 357 | 334 | 393 | 537 | 543 |
+| 100 | 442 | 472 | 357 | 377 | 874 | 752 |
+| 1,000 | 678 | 1,062 | 482 | 680 | 1,968 | 814 |
+| 5,000 | 1,816 | 3,659 | 1,065 | 1,740 | 5,667 | 970 |
+
+`watch` makes 60 allocations for the first watch of a URI, and 57 for another.
 
 To check that watches cost nothing when none are open, compare `publish 0 1 5`
 and [RPC throughput](rpc-throughput.md) with a build that predates them.
