@@ -43,12 +43,12 @@ i3-12100. Each is the median of five runs:
 
 | Watches | `subscribe` | `subscribe-changed` | `register` | `wildcard` | `disconnect` | `disconnect-one` |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 379 | 357 | 375 | 421 | 579 | 586 |
-| 100 | 442 | 472 | 365 | 364 | 687 | 605 |
-| 1,000 | 678 | 1,062 | 544 | 368 | 1,492 | 638 |
-| 5,000 | 1,816 | 3,659 | 1,227 | 379 | 4,460 | 779 |
+| 0 | 388 | 360 | 375 | 421 | 579 | 586 |
+| 100 | 426 | 473 | 365 | 364 | 687 | 605 |
+| 1,000 | 678 | 1,069 | 544 | 368 | 1,492 | 638 |
+| 5,000 | 1,821 | 3,684 | 1,227 | 379 | 4,460 | 779 |
 
-`watch` makes 60 allocations for the first watch of a URI, and 57 for another.
+`watch` makes 59 allocations for the first watch of a URI, and 55 for another.
 
 ### Optimizations
 
@@ -75,6 +75,10 @@ scanning every registration and subscription again.
 | 100 | 874 | 687 | 752 | 605 |
 | 1,000 | 1,968 | 1,492 | 814 | 638 |
 | 5,000 | 5,667 | 4,460 | 970 | 779 |
+
+A watch shares one copy of its URI, and reuses that of other watches. `watch`
+made 60 allocations before for the first watch of a URI, and 57 for another. Its
+time did not change measurably.
 
 To check that watches cost nothing when none are open, compare `publish 0 1 5`
 and [RPC throughput](rpc-throughput.md) with a build that predates them.

@@ -196,14 +196,14 @@ impl Target {
 /// The open watches of a realm, indexed by what they watch.
 #[derive(Default)]
 pub(super) struct Probes {
-    callees: BTreeMap<String, Target>,
-    subscribers: BTreeMap<String, Target>,
+    callees: BTreeMap<Arc<str>, Target>,
+    subscribers: BTreeMap<Arc<str>, Target>,
     /// What each watch watches, by session and request ID.
-    open: BTreeMap<(i64, i64), (ProbeKind, String)>,
+    open: BTreeMap<(i64, i64), (ProbeKind, Arc<str>)>,
 }
 
 impl Probes {
-    fn targets(&mut self, kind: ProbeKind) -> &mut BTreeMap<String, Target> {
+    fn targets(&mut self, kind: ProbeKind) -> &mut BTreeMap<Arc<str>, Target> {
         match kind {
             ProbeKind::Callees => &mut self.callees,
             ProbeKind::Subscribers => &mut self.subscribers,
@@ -221,11 +221,15 @@ impl Probes {
         target: impl FnOnce() -> Target,
     ) -> Arc<ProbeWatch> {
         self.close(key);
-        self.open.insert(key, (kind, uri.to_owned()));
-        let target = self.targets(kind).entry(uri.to_owned()).or_insert_with(target);
+        let targets = self.targets(kind);
+        let uri = targets
+            .get_key_value(uri)
+            .map_or_else(|| Arc::from(uri), |(uri, _)| uri.clone());
+        let target = targets.entry(uri.clone()).or_insert_with(target);
         let watch = Arc::new(ProbeWatch::new(key.1));
         watch.update(target.available(key.0, None, broker));
         target.watches.insert(key, watch.clone());
+        self.open.insert(key, (kind, uri));
         watch
     }
 
