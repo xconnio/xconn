@@ -43,12 +43,28 @@ i3-12100. Each is the median of five runs:
 
 | Watches | `subscribe` | `subscribe-changed` | `register` | `wildcard` | `disconnect` | `disconnect-one` |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 379 | 357 | 334 | 393 | 537 | 543 |
-| 100 | 442 | 472 | 357 | 377 | 874 | 752 |
-| 1,000 | 678 | 1,062 | 482 | 680 | 1,968 | 814 |
-| 5,000 | 1,816 | 3,659 | 1,065 | 1,740 | 5,667 | 970 |
+| 0 | 379 | 357 | 375 | 421 | 537 | 543 |
+| 100 | 442 | 472 | 365 | 364 | 874 | 752 |
+| 1,000 | 678 | 1,062 | 544 | 368 | 1,968 | 814 |
+| 5,000 | 1,816 | 3,659 | 1,227 | 379 | 5,667 | 970 |
 
 `watch` makes 60 allocations for the first watch of a URI, and 57 for another.
+
+### Optimizations
+
+A wildcard route visits only the watched URIs that start with the part before
+its first wildcard. One that starts with a wildcard still visits them all.
+
+With 5,000 watches, `register` takes about 10% longer, 1,180 instead of 1,080 over
+eleven runs. The prefix code is unchanged, so this is probably a difference in how
+it compiles.
+
+| Watches | `wildcard` before | After |
+| ---: | ---: | ---: |
+| 0 | 393 | 421 |
+| 100 | 377 | 364 |
+| 1,000 | 680 | 368 |
+| 5,000 | 1,740 | 379 |
 
 To check that watches cost nothing when none are open, compare `publish 0 1 5`
 and [RPC throughput](rpc-throughput.md) with a build that predates them.
