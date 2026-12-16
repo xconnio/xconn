@@ -13,7 +13,7 @@ use crate::{
         unsubscribe::Unsubscribe,
         unsubscribed::Unsubscribed,
     },
-    routing::{self, MatchPolicy, RoutedMessage},
+    routing::{self, LeftRoutes, MatchPolicy, RoutedMessage},
     types::SessionDetails,
 };
 use std::{
@@ -320,16 +320,20 @@ impl Broker {
         Ok(())
     }
 
-    pub fn remove_session(&mut self, id: i64) -> Result<(), Error> {
+    /// Returns the subscriptions the session left.
+    pub fn remove_session(&mut self, id: i64) -> Result<LeftRoutes, Error> {
         if self.sessions.remove(&id).is_none() {
             return Err(Error::new("broker: session does not exist"));
         }
 
+        let mut left = Vec::new();
         self.subscriptions.retain(|_, s| {
-            s.subscribers.remove(&id);
+            if s.subscribers.remove(&id) {
+                left.push((s.id, s.subscribers.len()));
+            }
             !s.subscribers.is_empty()
         });
-        Ok(())
+        Ok(left)
     }
 
     pub fn has_subscription(&self, topic: &str) -> bool {

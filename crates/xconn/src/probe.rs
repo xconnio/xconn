@@ -9,13 +9,25 @@ use wampproto::{
     broker::{Broker, Subscription},
     dealer::{ConcurrentDealer, Registration},
     messages::{payload::Payload, result::Result_, types::Value},
-    routing::MatchPolicy,
+    routing::{LeftRoutes, MatchPolicy},
 };
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ProbeKind {
     Callees,
     Subscribers,
+}
+
+impl ProbeKind {
+    /// Whether one session more or less can change what a watch reports, for a route with
+    /// `sessions`. It cannot while another callee, or another subscriber besides the watching
+    /// session, remains.
+    fn decides(self, sessions: usize) -> bool {
+        match self {
+            Self::Callees => sessions == 1,
+            Self::Subscribers => sessions <= 2,
+        }
+    }
 }
 
 /// A registration or subscription.
@@ -31,15 +43,6 @@ pub(super) struct Route<'a> {
 impl Route<'_> {
     fn matches(&self, uri: &str) -> bool {
         self.policy.matches(self.pattern, uri)
-    }
-
-    /// Whether one session more or less can change what a watch reports. It cannot while another
-    /// callee, or another subscriber besides the watching session, remains.
-    fn decides(&self) -> bool {
-        match self.kind {
-            ProbeKind::Callees => self.sessions == 1,
-            ProbeKind::Subscribers => self.sessions <= 2,
-        }
     }
 }
 
@@ -169,21 +172,19 @@ impl Target {
     }
 
     /// Whether a call by `watcher` would reach a callee, or a publication another subscriber.
-    /// `leaving` is a session that is about to leave the given routes, which are sorted.
-    fn available(&self, watcher: i64, leaving: Option<(i64, &[i64])>, broker: &Broker) -> bool {
+    /// `leaving` is a session that is about to leave the given route.
+    fn available(&self, watcher: i64, leaving: Option<(i64, i64)>, broker: &Broker) -> bool {
         match self.kind {
             ProbeKind::Callees => self.router.unwrap_or(!self.routes.is_empty()),
             ProbeKind::Subscribers => self.routes.iter().filter_map(|id| broker.subscription(*id)).any(|s| {
-                let left = leaving
-                    .filter(|(_, routes)| routes.binary_search(&s.id).is_ok())
-                    .map(|(session, _)| session);
+                let left = leaving.filter(|(_, route)| *route == s.id).map(|(session, _)| session);
                 s.subscribers.iter().any(|id| *id != watcher && Some(*id) != left)
             }),
         }
     }
 
     /// Update each watch, and collect those to queue.
-    fn refresh(&self, leaving: Option<(i64, &[i64])>, broker: &Broker, updates: &mut Updates) {
+    fn refresh(&self, leaving: Option<(i64, i64)>, broker: &Broker, updates: &mut Updates) {
         for ((watcher, _), watch) in &self.watches {
             if watch.update(self.available(*watcher, leaving, broker)) {
                 updates.push((*watcher, watch.clone()));
@@ -250,7 +251,7 @@ impl Probes {
     /// A session has joined `route`, perhaps again.
     pub(super) fn join(&mut self, route: Route, broker: &Broker) -> Updates {
         let mut updates = Vec::new();
-        if route.decides() {
+        if route.kind.decides(route.sessions) {
             self.each_match(&route, |target| {
                 target.routes.insert(route.id);
                 target.refresh(None, broker, &mut updates);
@@ -262,12 +263,12 @@ impl Probes {
     /// `session` is about to leave `route`, which it has.
     pub(super) fn leave(&mut self, session: i64, route: Route, broker: &Broker) -> Updates {
         let mut updates = Vec::new();
-        if route.decides() {
+        if route.kind.decides(route.sessions) {
             self.each_match(&route, |target| {
                 if route.sessions == 1 {
                     target.routes.remove(&route.id);
                 }
-                target.refresh(Some((session, &[route.id])), broker, &mut updates);
+                target.refresh(Some((session, route.id)), broker, &mut updates);
             });
         }
         updates
@@ -292,9 +293,15 @@ impl Probes {
         }
     }
 
-    /// `session` is about to leave the realm. Closes its watches, and changes each watched URI
-    /// once, however many of its routes match.
-    pub(super) fn remove_session(&mut self, session: i64, broker: &Broker, dealer: &ConcurrentDealer) -> Updates {
+    /// `session` has left the realm, and the given routes. Closes its watches, and changes each
+    /// watched URI once, however many of its routes match.
+    pub(super) fn remove_session(
+        &mut self,
+        session: i64,
+        registrations: LeftRoutes,
+        subscriptions: LeftRoutes,
+        broker: &Broker,
+    ) -> Updates {
         while let Some((&key, _)) = self.open.range((session, i64::MIN)..=(session, i64::MAX)).next() {
             self.close(key);
         }
@@ -302,34 +309,20 @@ impl Probes {
         if self.open.is_empty() {
             return updates;
         }
-        // Both tables are in ID order.
-        let registrations: Vec<_> = dealer
-            .registrations()
-            .filter(|r| r.callees == [session])
-            .map(|r| r.id)
-            .collect();
-        let subscriptions: Vec<_> = broker
-            .subscriptions()
-            .filter(|s| s.subscribers.contains(&session) && Route::from(*s).decides())
-            .map(|s| s.id)
-            .collect();
-        for (targets, routes) in [
-            (&mut self.callees, registrations),
-            (&mut self.subscribers, subscriptions),
+        for (kind, mut left) in [
+            (ProbeKind::Callees, registrations),
+            (ProbeKind::Subscribers, subscriptions),
         ] {
-            if routes.is_empty() {
+            left.retain(|(_, others)| kind.decides(others + 1));
+            if left.is_empty() {
                 continue;
             }
-            for target in targets.values_mut() {
-                if target.routes.iter().any(|id| routes.binary_search(id).is_ok()) {
-                    let kind = target.kind;
+            let others = |id: &i64| left.binary_search_by_key(id, |(id, _)| *id).ok().map(|i| left[i].1);
+            for target in self.targets(kind).values_mut() {
+                if target.routes.iter().any(|id| others(id).is_some()) {
                     // The last session takes the route with it.
-                    target.routes.retain(|id| {
-                        routes.binary_search(id).is_err()
-                            || kind == ProbeKind::Subscribers
-                                && broker.subscription(*id).is_some_and(|s| s.subscribers.len() > 1)
-                    });
-                    target.refresh(Some((session, &routes)), broker, &mut updates);
+                    target.routes.retain(|id| others(id) != Some(0));
+                    target.refresh(None, broker, &mut updates);
                 }
             }
         }

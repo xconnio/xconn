@@ -109,6 +109,10 @@ impl MatchPolicy {
     }
 }
 
+/// The IDs of the registrations or subscriptions that a session left, in order, and how many
+/// sessions remain on each.
+pub type LeftRoutes = Vec<(i64, usize)>;
+
 #[derive(Debug)]
 enum Atom {
     Star,
