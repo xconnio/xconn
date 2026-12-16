@@ -8,7 +8,7 @@ fail() {
   exit 1
 }
 
-version=0.9.3
+version=0.9.4
 case "${1:-}" in
   '')
     ;;
