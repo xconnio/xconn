@@ -84,12 +84,12 @@ is blocked or the NAT is symmetric, and 2 when the check can't run. `--json` for
 
 ## Router executable
 
-From the repository root, run `cargo build --locked -p xconn-cli` to build
+From the repository root, run `cargo build --locked -p xconn --features cli` to build
 `target/debug/xconn`.
 To install the CLI on your PATH:
 
 ```sh
-cargo install --locked --path crates/xconn-cli
+cargo install xconn --features cli
 
 xconn init
 xconn validate
@@ -295,6 +295,9 @@ on one realm. People sign up with an email, get codes by email, and sign in
 with a password (`wampcra`, the email as auth ID) or a registered key
 (`cryptosign`).
 
+The example below uses SQLite. Omit `store` for in-memory accounts, which
+are lost when the router stops.
+
 ```yaml
 iam:
   realm: realm1
@@ -471,7 +474,7 @@ read and write the configuration.
 ## Verification
 
 ```sh
-cargo test --locked -p xconn-cli
+cargo test --locked -p xconn --features cli
 ```
 
 MIT. Copyright XConnIO Ltd.

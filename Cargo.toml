@@ -7,7 +7,6 @@ members = [
     "bindings/runtime",
     "crates/wampproto",
     "crates/xconn",
-    "crates/xconn-cli",
     "crates/xconn-core",
     "crates/xconn-crypto",
     "crates/xconn-iam",
