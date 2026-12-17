@@ -9,7 +9,22 @@ Reusable native Rust WebRTC data transport with optional WAMP integration.
   the existing xconn-webrtc-go offer/candidate wire format.
 
 Disable the default `wamp` feature to use the raw transport without XConn or
-WAMP. Applications that use only the `xconn` crate do not need the WebRTC stack.
+WAMP. The `xconn` crate exposes this API as `xconn::webrtc` with its `webrtc` feature.
+
+## Connection setup
+
+Cargo applies patches only from the root workspace. To avoid a possible one-second
+delay during the DTLS handshake with `rtc` 0.21.4, add the following to your
+workspace's root `Cargo.toml`:
+
+```toml
+[patch.crates-io]
+rtc = { git = "https://github.com/xconnio/rtc", rev = "e657301c7bd440da137b60b3abbe5617279200ad" }
+```
+
+See [the RTC patch notes](https://github.com/xconnio/xconn/blob/main/docs/rtc-patch.md) for details.
+
+## Development
 
 Run these checks from the workspace root.
 

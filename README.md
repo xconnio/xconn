@@ -63,14 +63,18 @@ Browser clients use WASM for the protocol engine and browser APIs for networking
 See the [transport support matrix](bindings/README.md#transport-support) for details.
 
 Follow the language guides above for installation and examples, or run the
-[Rust router](crates/xconn-cli/README.md#router-executable).
+[Rust router](crates/xconn/CLI.md#router-executable).
 
 ## Architecture
 
 [`wampproto`](crates/wampproto) is the sans-I/O protocol engine: it handles WAMP
-messages and state without sockets or an async runtime. [`xconn`](crates/xconn)
-adds networking, sessions, routing, and service bridges. Native bindings share
-that Rust runtime; browser bindings pair the protocol engine with browser I/O.
+messages and state without sockets or an async runtime. [`xconn-core`](crates/xconn-core)
+provides networking, sessions, routing and service bridges for Rust and the
+native bindings. Browser bindings pair the protocol engine with browser I/O.
+
+[`xconn`](crates/xconn) exposes the runtime and optional [IAM](crates/xconn-iam)
+and [WebRTC](crates/xconn-webrtc) APIs. Use `cargo add xconn` for the library
+or `cargo install xconn --features cli` for the command-line tools.
 
 ## Development
 

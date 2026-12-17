@@ -31,15 +31,15 @@ jobs:
         run: python3 ci/release_version.py "$RELEASE_TAG"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-      - name: Verify the four crates without uploading
+      - name: Verify all crates without uploading
         if: github.event_name == 'workflow_dispatch'
         run: >-
           cargo publish --locked --dry-run
-          -p wampproto -p xconn-framing -p xconn-crypto -p xconn
+          -p wampproto -p xconn-framing -p xconn-crypto -p xconn-core -p xconn-iam -p xconn-webrtc -p xconn
       - uses: rust-lang/crates-io-auth-action@v1
         if: github.event_name == 'push'
         id: auth
-      - name: Publish and verify dependencies before the runtime crate
+      - name: Publish and verify crates in dependency order
         if: github.event_name == 'push'
         run: ci/publish-crates.sh
         env:

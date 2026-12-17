@@ -91,6 +91,11 @@ the authorizer decides. Without an authorizer, the router denies the request.
 | `services` | Generic RPC bridges, endpoint discovery, and attachment supervision |
 | `crypto` | Re-export portable packet encryption as `xconn::crypto` |
 | `async` | Async client, router, WebSocket and RawSocket transports (enabled by default) |
+| `cli` | Client commands and router executable with in-memory, SQLite and PostgreSQL account storage |
+| `iam` | Account service and in-memory storage through `xconn::iam` |
+| `webrtc` | WebRTC data channels and WAMP sessions through `xconn::webrtc` |
+| `rpc-streams` | RPC byte streams, including WebRTC streams when `webrtc` is enabled |
+| `yamux` | Multiplexed connections over TCP or Unix sockets |
 | `sync` | Blocking client and router adapters (opt-in, enables `async`) |
 | `quic` | QUIC connections and multiplexed byte streams |
 | `webtransport` | WebTransport connections and multiplexed byte streams |
@@ -101,15 +106,20 @@ are configured independently with `StreamOptions`. These RPCs are distinct
 from transport byte streams. Close unfinished calls to cancel remote work.
 See the workspace guide at `docs/streaming.md` for ownership and buffering rules.
 
+Enable `webrtc` together with `services` for managed peer connections.
+See the [RTC patch notes](https://github.com/xconnio/xconn/blob/main/docs/rtc-patch.md)
+for the optional handshake latency fix.
+
 ## Command-line tools
 
-The `xconn` executable (client commands and the configurable router) lives in
-the [`xconn-cli`](https://github.com/xconnio/xconn/tree/main/crates/xconn-cli) crate.
+Run `cargo install xconn --features cli` to install the
+[client commands and router](https://github.com/xconnio/xconn/blob/main/crates/xconn/CLI.md).
+The library defaults exclude CLI dependencies.
 
 ## Verification
 
 ```sh
-cargo test --locked -p xconn --all-features
+cargo test --locked -p xconn -p xconn-core --all-features
 ```
 
 Tests requiring an external Go reference are explicitly ignored in the normal

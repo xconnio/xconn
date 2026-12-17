@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CRATES = ("wampproto", "xconn-framing", "xconn-crypto", "xconn-core", "xconn-iam", "xconn-webrtc", "xconn")
 
 
 def release_version(tag):
@@ -16,12 +17,10 @@ def release_version(tag):
 
 def check_versions(tag, root=ROOT):
     version = release_version(tag)
-    crates = ["wampproto", "xconn-framing", "xconn-crypto", "xconn"]
     manifests = [
-        (f"crates/{crate}/Cargo.toml", r'^version = "([^"]+)"$') for crate in crates
+        (f"crates/{crate}/Cargo.toml", r'^version = "([^"]+)"$') for crate in CRATES
     ]
     for filename, pattern in manifests + [
-        ("crates/xconn-cli/Cargo.toml", r'^version = "([^"]+)"$'),
         ("bindings/ffi/Cargo.toml", r'^version = "([^"]+)"$'),
         ("bindings/python/pyproject.toml", r'^version = "([^"]+)"$'),
         ("bindings/dart/pubspec.yaml", r"^version: (\S+)$"),

@@ -8,14 +8,14 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
 | Distribution | Workflow | Starts after |
 | --- | --- | --- |
 | Native SDK archives on GitHub | `native-release.yaml` | Root tag push |
-| `wampproto`, `xconn-framing`, `xconn-crypto`, `xconn` on crates.io | `crates-release.yaml` | Root tag push |
+| `wampproto`, `xconn-framing`, `xconn-crypto`, `xconn-core`, `xconn-iam`, `xconn-webrtc`, `xconn` on crates.io | `crates-release.yaml` | Root tag push |
 | `@xconnio/xconn` on npm | `npm-release.yaml` | Root tag push |
 | `xconn` ABI3 wheels/source on PyPI | `python-release.yaml` | Root tag push |
 | `xconn` on pub.dev | `dart-release.yaml`, called by the SDK workflow | SDK publication |
 | Go submodule tag | SDK workflow | SDK publication |
 
-`xconn-webrtc` is not added to crates.io by this flow. Its native builds include
-the workspace's pinned `rtc` patch; see [rtc patch](rtc-patch.md).
+The native SDK uses the workspace's [pinned `rtc` patch](rtc-patch.md).
+Cargo does not apply this patch to downstream users of `xconn-webrtc`.
 
 ## Prepare and release
 
@@ -62,7 +62,7 @@ no registry token is stored in this repository.
   environment `pypi`.
 - pub.dev: enable GitHub Actions publishing for `xconn` from `xconnio/xconn`,
   with tag pattern `v{{version}}` and required environment `pub.dev`.
-- crates.io: configure all four crates, including the renamed `xconn`, for repository
+- crates.io: configure all seven crates, including the renamed `xconn`, for repository
   `xconnio/xconn`, workflow `crates-release.yaml`, environment `crates.io`.
   The authentication action obtains and revokes a temporary publishing token.
 
@@ -119,8 +119,8 @@ Android ARM64 matrix. Shared/static archives include headers, pkg-config files,
 checksums and build provenance. C and Go consumers verify host linking; Android
 checks verify ELF/API compatibility. See [native installation](native-install.md).
 
-The Rust job verifies each crate as it publishes dependencies before `xconn`.
-Manual runs verify all four crates without uploading. On retry, already-published
+The Rust job verifies and publishes crates in dependency order, ending with `xconn-webrtc` and `xconn`.
+Manual runs verify all seven crates without uploading. On retry, already-published
 versions are skipped without replacement.
 Cargo waits for newly uploaded dependencies to appear in the registry index.
 
