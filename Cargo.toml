@@ -8,6 +8,7 @@ members = [
     "crates/wampproto",
     "crates/xconn",
     "crates/xconn-cli",
+    "crates/xconn-core",
     "crates/xconn-crypto",
     "crates/xconn-iam",
     "crates/xconn-webrtc",
