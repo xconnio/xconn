@@ -5,13 +5,19 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Async and blocking WAMP clients, routers, and transports"
+description = "WAMP clients, routers, transports, and command-line tools"
 readme = "README.md"
+
+[[bin]]
+name = "xconn"
+path = "src/bin/xconn/main.rs"
+doc = false
+required-features = ["cli"]
 
 [features]
 default = ["async"]
-services = ["xconn-core/services", "async"]
-rpc-streams = ["xconn-core/rpc-streams", "async"]
+services = ["xconn-core/services", "xconn-webrtc?/services", "async"]
+rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams", "async"]
 stun = ["xconn-core/stun", "async"]
 yamux = ["xconn-core/yamux", "async"]
 crypto = ["xconn-core/crypto"]
@@ -24,10 +30,70 @@ tokio = ["xconn-core/tokio"]
 tokio-tungstenite = ["xconn-core/tokio-tungstenite"]
 futures-util = ["xconn-core/futures-util"]
 async-trait = ["xconn-core/async-trait"]
+iam = ["async", "dep:xconn-iam"]
+webrtc = ["async", "dep:xconn-webrtc"]
+cli = [
+    "quic", "webtransport", "yamux", "rpc-streams", "stun",
+    "iam", "xconn-iam/sqlite", "xconn-iam/postgres",
+    "dep:uuid",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:clap",
+    "dep:clap_complete",
+    "dep:futures-util",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:mimalloc",
+    "dep:quinn",
+    "dep:rcgen",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:serde-saphyr",
+    "dep:sha2",
+    "dep:time",
+    "dep:tokio",
+    "dep:tokio-rustls",
+    "dep:tokio-tungstenite",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:tungstenite",
+    "dep:url",
+]
 
 [dependencies]
 wampproto = { version = "0.9.4", path = "../wampproto" }
 xconn-core = { version = "0.9.4", path = "../xconn-core", default-features = false }
+xconn-iam = { version = "0.9.4", path = "../xconn-iam", optional = true }
+xconn-webrtc = { version = "0.9.4", path = "../xconn-webrtc", optional = true }
+uuid = { version = "1", optional = true }
+async-trait = { version = "0.1.88", optional = true }
+base64 = { version = "0.23", optional = true }
+clap = { version = "4.6", features = ["derive", "wrap_help"], optional = true }
+clap_complete = { version = "4.6", optional = true }
+futures-util = { version = "0.3.31", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+mimalloc = { version = "0.1", features = ["no_thp"], optional = true }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "0.14", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"], optional = true }
+sha2 = { version = "0.11", optional = true }
+time = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", optional = true }
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
+url = { version = "2.5.4", optional = true }
 
 [[example]]
 name = "sync_example"
@@ -67,3 +133,11 @@ required-features = ["async"]
 [[example]]
 name = "probe_watches"
 required-features = ["async"]
+
+[[test]]
+name = "doctor"
+required-features = ["cli"]
+
+[[test]]
+name = "router_binary"
+required-features = ["cli"]
