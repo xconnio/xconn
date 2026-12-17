@@ -11,7 +11,8 @@ pub struct OtpPolicy {
     pub cooldown: Duration,
     pub max_sends: u32,
     pub send_window: Duration,
-    /// Wrong guesses allowed before a new code must be requested.
+    /// Wrong guesses allowed before a new code must be requested, or for a fixed code,
+    /// before the send window must end.
     pub max_attempts: u32,
 }
 
@@ -36,15 +37,16 @@ pub(crate) enum Check {
     Locked,
 }
 
-/// Issues a code: `fixed`, if given, in place of a random one. A fixed code keeps the send
-/// limits, which bound guessing it.
+/// Issues a code: `fixed`, if given, in place of a random one. A fixed code has no send
+/// limits and does not count towards them. As it never changes, a new request does not clear
+/// its wrong guesses: only the end of the send window or a valid code does.
 pub(crate) fn issue(
     state: &mut OtpState,
     policy: &OtpPolicy,
     fixed: Option<&str>,
     now: Timestamp,
 ) -> Result<String, IamError> {
-    if let Some(last_sent_at) = state.last_sent_at {
+    if let (None, Some(last_sent_at)) = (fixed, state.last_sent_at) {
         let cooldown_ends_at = after(last_sent_at, policy.cooldown);
         if now < cooldown_ends_at {
             let retry_after = (cooldown_ends_at - now + 999) / 1000;
@@ -60,17 +62,22 @@ pub(crate) fn issue(
         .map(|started| after(started, policy.send_window));
     match window_ends_at {
         Some(ends_at) if now < ends_at => {
-            if state.send_count >= policy.max_sends {
+            let (limited, what) = match fixed {
+                Some(_) => (state.verify_attempts >= policy.max_attempts, "incorrect attempts"),
+                None => (state.send_count >= policy.max_sends, "code requests"),
+            };
+            if limited {
                 let retry_after = (ends_at - now + 999) / 1000;
                 return Err(IamError::new(
                     OTP_LIMIT_EXCEEDED,
-                    format!("Too many code requests, try again in {retry_after}s"),
+                    format!("Too many {what}, try again in {retry_after}s"),
                 ));
             }
         }
         _ => {
             state.window_started_at = Some(now);
             state.send_count = 0;
+            state.verify_attempts = 0;
         }
     }
 
@@ -80,9 +87,11 @@ pub(crate) fn issue(
     };
     state.code_hash = Some(hash(&code));
     state.expires_at = Some(after(now, policy.ttl));
-    state.last_sent_at = Some(now);
-    state.send_count += 1;
-    state.verify_attempts = 0;
+    if fixed.is_none() {
+        state.last_sent_at = Some(now);
+        state.send_count += 1;
+        state.verify_attempts = 0;
+    }
     Ok(code)
 }
 
@@ -91,11 +100,14 @@ pub(crate) fn check(state: &mut OtpState, policy: &OtpPolicy, code: &str, now: T
     if state.verify_attempts >= policy.max_attempts {
         return Check::Locked;
     }
-    let valid = state.expires_at.is_some_and(|expires_at| now <= expires_at)
-        && state
-            .code_hash
-            .as_deref()
-            .is_some_and(|stored| crate::constant_time_eq(stored.as_bytes(), hash(code).as_bytes()));
+    // Without a live code no guess can succeed, so none is counted.
+    if state.expires_at.is_none_or(|expires_at| now > expires_at) {
+        return Check::Invalid;
+    }
+    let valid = state
+        .code_hash
+        .as_deref()
+        .is_some_and(|stored| crate::constant_time_eq(stored.as_bytes(), hash(code).as_bytes()));
     if !valid {
         state.verify_attempts += 1;
         return Check::Invalid;
