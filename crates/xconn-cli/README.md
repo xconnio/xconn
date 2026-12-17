@@ -328,7 +328,8 @@ For App Store review, set both `XCONN_IAM_REVIEW_EMAIL` and
 `XCONN_IAM_REVIEW_CODE` (six digits) before starting the router.
 Create the account through normal sign-up and give reviewers its email,
 password and code. The fixed code replaces email delivery for verification,
-login and password reset. Send limits still apply. Unset both variables
+login and password reset. Code requests are not limited, but five wrong
+codes lock that purpose for up to an hour. Unset both variables
 and restart the router to resume normal delivery.
 
 With `resources`, each resource gets its own realm, which opens when the

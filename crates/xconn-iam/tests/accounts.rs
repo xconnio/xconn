@@ -223,7 +223,7 @@ async fn sign_up_is_undone_when_the_code_cannot_be_sent() {
 }
 
 #[tokio::test]
-async fn fixed_codes_are_not_sent_and_keep_the_send_limits() {
+async fn fixed_codes_are_not_sent_and_only_limit_guesses() {
     let mut h = Harness::new();
     let iam = std::sync::Arc::get_mut(&mut h.iam).unwrap();
     assert_eq!(
@@ -243,12 +243,71 @@ async fn fixed_codes_are_not_sent_and_keep_the_send_limits() {
     assert_eq!(error.uri, error::OTP_INVALID);
     h.iam.verify_account(EMAIL, "407887", None).await.unwrap();
 
+    for _ in 0..5 {
+        h.iam.request_login(EMAIL).await.unwrap();
+    }
+    h.iam.verify_login(EMAIL, "407887", &key).await.unwrap();
+
+    // New requests don't buy more guesses until the window ends.
+    let key = "b".repeat(64);
+    for _ in 0..5 {
+        h.iam.request_login(EMAIL).await.unwrap();
+        let error = h.iam.verify_login(EMAIL, "000000", &key).await.unwrap_err();
+        assert_eq!(error.uri, error::OTP_INVALID);
+    }
+    let error = h.iam.request_login(EMAIL).await.unwrap_err();
+    assert_eq!(error.uri, error::OTP_LIMIT_EXCEEDED);
+    let error = h.iam.verify_login(EMAIL, "407887", &key).await.unwrap_err();
+    assert_eq!(error.uri, error::OTP_TOO_MANY_ATTEMPTS);
+    h.advance_secs(60 * 60);
     h.iam.request_login(EMAIL).await.unwrap();
     h.iam.verify_login(EMAIL, "407887", &key).await.unwrap();
-    let error = h.iam.request_login(EMAIL).await.unwrap_err();
-    assert_eq!(error.uri, error::OTP_COOLDOWN);
     assert_eq!(h.outbox.len(), 0);
 
     h.iam.create_account("bob@example.com", "Bob", None).await.unwrap();
     assert_ne!(h.outbox.code("bob@example.com"), "");
+}
+
+#[tokio::test]
+async fn expired_and_used_codes_do_not_count_as_wrong_guesses() {
+    let mut h = Harness::new();
+    let iam = std::sync::Arc::get_mut(&mut h.iam).unwrap();
+    iam.set_fixed_code(EMAIL, "407887").unwrap();
+    h.iam.create_account(EMAIL, "Alice", None).await.unwrap();
+
+    h.advance_secs(5 * 60 + 1);
+    for _ in 0..6 {
+        let error = h.iam.verify_account(EMAIL, "407887", None).await.unwrap_err();
+        assert_eq!(error.uri, error::OTP_INVALID, "expired");
+    }
+    h.iam.resend_verification(EMAIL).await.unwrap();
+    h.iam.verify_account(EMAIL, "407887", None).await.unwrap();
+
+    let key = "a".repeat(64);
+    h.iam.request_login(EMAIL).await.unwrap();
+    h.iam.verify_login(EMAIL, "407887", &key).await.unwrap();
+    let key = "b".repeat(64);
+    for _ in 0..6 {
+        let error = h.iam.verify_login(EMAIL, "407887", &key).await.unwrap_err();
+        assert_eq!(error.uri, error::OTP_INVALID, "used");
+    }
+    h.iam.request_login(EMAIL).await.unwrap();
+    h.iam.verify_login(EMAIL, "407887", &key).await.unwrap();
+}
+
+#[tokio::test]
+async fn fixed_codes_do_not_use_up_the_normal_send_limits() {
+    let mut h = Harness::new();
+    let iam = std::sync::Arc::get_mut(&mut h.iam).unwrap();
+    iam.set_fixed_code(EMAIL, "407887").unwrap();
+    h.iam.create_account(EMAIL, "Alice", None).await.unwrap();
+    for _ in 0..3 {
+        h.iam.resend_verification(EMAIL).await.unwrap();
+    }
+
+    // Back to normal delivery for this account.
+    let iam = std::sync::Arc::get_mut(&mut h.iam).unwrap();
+    iam.set_fixed_code("other@example.com", "407887").unwrap();
+    h.iam.resend_verification(EMAIL).await.unwrap();
+    h.iam.verify_account(EMAIL, &h.outbox.code(EMAIL), None).await.unwrap();
 }
