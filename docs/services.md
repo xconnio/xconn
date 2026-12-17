@@ -102,7 +102,7 @@ their own authorization policy.
 ## Packet encryption
 
 The optional `crypto` feature exposes `xconn::crypto`. The independent
-[`xconn-crypto`](../crates/xconn-crypto) crate provides X25519, HKDF-SHA256, and
+[`xconn-crypto`](https://github.com/xconnio/xconn/tree/main/crates/xconn-crypto) crate provides X25519, HKDF-SHA256, and
 ChaCha20-Poly1305 packets for native and browser WASM consumers.
 
 Packets contain `12-byte random nonce || ciphertext || 16-byte tag`. Associated

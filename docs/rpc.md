@@ -1,0 +1,235 @@
+# RPC
+
+With a remote procedure call (RPC), one program registers a procedure and another calls it
+by name. The router passes the call along and returns the result.
+
+Before you start, [run a router and set up a project](README.md). Pick your language in any
+example below and the others switch with it. Services and clients work across languages, so
+you can run each side in a different one.
+
+## Register a procedure
+
+Start this first. It keeps running and answers calls:
+
+=== "Rust"
+
+    ```rust title="src/bin/callee.rs"
+    use xconn::Payload;
+    use xconn::client::connect_anonymous;
+    use xconn::types::{Invocation, Result as RpcResult};
+
+    async fn greet(invocation: Invocation) -> RpcResult {
+        let name = invocation.arg_str_or(0, "stranger");
+        RpcResult::arg(format!("Hello, {name}!"))
+    }
+
+    #[tokio::main]
+    async fn main() -> Result<(), xconn::Error> {
+        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+        session.register("com.example.greet", greet).await?;
+
+        println!("Waiting for calls");
+        session.wait_disconnect().await;
+        Ok(())
+    }
+    ```
+
+    Run it with `cargo run --bin callee`.
+
+=== "Go"
+
+    ```go title="callee/main.go"
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    func greet(_ context.Context, invocation *xconn.Invocation) *xconn.Result {
+    	name := invocation.ArgStringOr(0, "stranger")
+    	return xconn.NewResult("Hello, " + name + "!")
+    }
+
+    func main() {
+    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	if response := session.Register("com.example.greet", greet).Send(); response.Err != nil {
+    		log.Fatal(response.Err)
+    	}
+
+    	fmt.Println("Waiting for calls")
+    	<-session.Done()
+    }
+    ```
+
+    Run it with `go run ./callee`.
+
+=== "Python"
+
+    ```python title="callee.py"
+    from xconn import Client, Invocation, Result
+
+
+    def greet(invocation: Invocation) -> Result:
+        name = invocation.arg_str(0)
+        return Result.create(f"Hello, {name}!")
+
+
+    with Client().connect("ws://localhost:8080", "realm1") as session:
+        session.register("com.example.greet", greet).send()
+        print("Waiting for calls")
+        session.run_forever()
+    ```
+
+    Run it with `uv run callee.py`.
+
+=== "Dart"
+
+    ```dart title="bin/callee.dart"
+    import "package:xconn/xconn.dart";
+
+    Future<Result> greet(Invocation invocation) async {
+      final name = invocation.argString(0);
+      return Result(args: ["Hello, $name!"]);
+    }
+
+    Future<void> main() async {
+      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      await session.register("com.example.greet", greet);
+      print("Waiting for calls");
+    }
+    ```
+
+    Run it with `dart run bin/callee.dart`.
+
+=== "JavaScript / TypeScript"
+
+    ```js title="callee.mjs"
+    import { connect, Result } from "@xconnio/xconn";
+
+    const session = await connect("ws://localhost:8080", "realm1");
+
+    await session.register("com.example.greet", (invocation) => {
+        const name = invocation.argString(0);
+        return Result.create(`Hello, ${name}!`);
+    });
+
+    console.log("Waiting for calls");
+    ```
+
+    Run it with `node --import ./setup.mjs callee.mjs`.
+
+## Call it
+
+Run this in another terminal. It prints `Hello, Alice!`:
+
+=== "Rust"
+
+    ```rust title="src/bin/caller.rs"
+    use xconn::Payload;
+    use xconn::client::connect_anonymous;
+
+    #[tokio::main]
+    async fn main() -> Result<(), xconn::Error> {
+        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+
+        let result = session.call("com.example.greet").arg("Alice").await?;
+        println!("{}", result.arg_str_or(0, ""));
+
+        session.leave().await
+    }
+    ```
+
+    Run it with `cargo run --bin caller`.
+
+=== "Go"
+
+    ```go title="caller/main.go"
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    func main() {
+    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	result := session.Call("com.example.greet").Arg("Alice").Send()
+    	if result.Err != nil {
+    		log.Fatal(result.Err)
+    	}
+
+    	fmt.Println(result.ArgStringOr(0, ""))
+    }
+    ```
+
+    Run it with `go run ./caller`.
+
+=== "Python"
+
+    ```python title="caller.py"
+    from xconn import Client
+
+    with Client().connect("ws://localhost:8080", "realm1") as session:
+        result = session.call("com.example.greet").arg("Alice").send()
+        print(result.arg_str(0))
+    ```
+
+    Run it with `uv run caller.py`.
+
+=== "Dart"
+
+    ```dart title="bin/caller.dart"
+    import "package:xconn/xconn.dart";
+
+    Future<void> main() async {
+      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+
+      try {
+        final result = await session.call("com.example.greet").arg("Alice");
+        print(result.argString(0));
+      } finally {
+        await session.close();
+      }
+    }
+    ```
+
+    Run it with `dart run bin/caller.dart`.
+
+=== "JavaScript / TypeScript"
+
+    ```js title="caller.mjs"
+    import { connect } from "@xconnio/xconn";
+
+    const session = await connect("ws://localhost:8080", "realm1");
+
+    try {
+        const result = await session.call("com.example.greet").arg("Alice");
+        console.log(result.argString(0));
+    } finally {
+        await session.close();
+    }
+    ```
+
+    Run it with `node --import ./setup.mjs caller.mjs`.
+
+## Next steps
+
+- [Get progress during a long call](progressive-calls.md)
+- [Read arguments and results safely](payload.md)

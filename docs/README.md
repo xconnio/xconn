@@ -1,32 +1,119 @@
 # XConn documentation
 
-For installation and examples, start with the [language guides](../README.md#languages).
+XConn is an open-source connectivity toolkit for distributed applications. It gives
+services, devices and apps remote procedure calls, publish/subscribe messaging and byte
+streams, either routed through a server or directly between peers.
 
-## API
+It has a shared core written in Rust, with APIs for Rust, Go, Python, Dart/Flutter and
+JavaScript/TypeScript.
 
-- [Fluent requests](fluent-api.md)
-- [Result payloads](results.md)
-- [Progressive RPCs](streaming.md)
-- [Streams as RPC arguments and results](rpc-streams.md)
+## 1. Run a router
 
-## Features
+On Linux:
 
-- [Event history](event-history.md)
-- [Probing for callees and subscribers](probe.md)
-- [Subscription guards](subscription-guards.md)
-- [Service bridges](services.md)
-- [Direct peer connections](peer-connections.md)
-- [Yamux transport](yamux.md)
+```sh
+sudo snap install xconn
 
-## Internals
+xconn init
+xconn serve
+```
 
-- [Payload parsing](payload.md)
-- [Slow consumers and queue limits](slow-consumers.md)
-- [Pinned RTC patch](rtc-patch.md)
-- [WebTransport stream closure investigation](webtransport-eof.md)
+On another system, see [Run a router](router.md).
 
-## Project
+## 2. Set up a project
 
-- [Native SDK installation](native-install.md)
-- [Releases](releases.md)
-- [How XConn brought the language implementations together](consolidation.md)
+=== "Rust"
+
+    ```sh
+    cargo new demo
+    cd demo
+    cargo add xconn
+    cargo add tokio --features macros,rt-multi-thread
+    ```
+
+    More: [Rust setup](languages/rust.md).
+
+=== "Go"
+
+    You need a C compiler, `pkg-config` and `curl`. Install the XConn SDK once:
+
+    ```sh
+    curl -fL https://raw.githubusercontent.com/xconnio/xconn/main/scripts/install-xconn-sdk.sh -o install-xconn-sdk.sh
+    sh install-xconn-sdk.sh
+    ```
+
+    Then create a project:
+
+    ```sh
+    mkdir demo
+    cd demo
+    go mod init example.com/demo
+    go get github.com/xconnio/xconn/bindings/go
+    ```
+
+    More: [Go setup](languages/go.md).
+
+=== "Python"
+
+    With [uv](https://docs.astral.sh/uv/):
+
+    ```sh
+    uv init demo
+    cd demo
+    uv add xconn
+    ```
+
+    More: [Python setup, including pip](languages/python.md).
+
+=== "Dart"
+
+    ```sh
+    dart create demo
+    cd demo
+    dart pub add xconn
+    ```
+
+    In a Flutter app, run `flutter pub add xconn` instead.
+
+    More: [Dart and Flutter setup](languages/dart.md).
+
+=== "JavaScript / TypeScript"
+
+    Install from npm. TypeScript types are included:
+
+    ```sh
+    npm install @xconnio/xconn
+    ```
+
+    Using Vite? Add [one line to its config](languages/javascript.md#use-it-in-a-browser).
+
+    To run the examples in Node.js 24, save this file too:
+
+    ```js title="setup.mjs"
+    import { readFile } from "node:fs/promises";
+
+    import { initializeWasm } from "@xconnio/xconn";
+
+    const wasm = new URL("./wasm/xconn_browser_bg.wasm", import.meta.resolve("@xconnio/xconn"));
+    await initializeWasm(await readFile(wasm));
+    ```
+
+    More: [browser and Node.js setup](languages/javascript.md).
+
+## 3. Try the examples
+
+Each example is a complete program you can copy and run:
+
+- [RPC](rpc.md): call a procedure in another program
+- [Pub/Sub](pubsub.md): send events to every subscriber
+- [Progressive calls](progressive-calls.md): get progress, or send input in chunks
+- [Serializers](serializers.md): choose how messages are encoded
+
+## Go further
+
+- [Choose a transport](transports/README.md)
+- [Make clients log in](authentication/README.md)
+- [Send files and other byte streams](rpc-streams.md)
+- [Decide who may subscribe to a topic](subscription-guards.md)
+- [Read past events](event-history.md)
+- [Connect two peers directly](peer-connections.md)

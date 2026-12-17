@@ -99,4 +99,4 @@ alongside progressive input for a duplex call.
 Python supports context managers; Go callers should defer `call.Close()`.
 Dart and JS expose async result iteration and explicit `close()` methods. Close
 unfinished calls when stopping consumption. Per-language examples and cancellation
-rules live in the [binding READMEs](../bindings).
+rules live in the [binding READMEs](https://github.com/xconnio/xconn/tree/main/bindings).

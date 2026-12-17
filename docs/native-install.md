@@ -112,7 +112,7 @@ python3 scripts/package-native.py target/binding-dist/native
 ```
 
 Existing archives are never overwritten. These commands do not publish artifacts
-or change system library paths. See [binding distribution](releases.md) for
+or change system library paths. See [binding distribution](https://github.com/xconnio/xconn/blob/main/docs/releases.md) for
 maintainer release instructions.
 
 ## Static Linux linking

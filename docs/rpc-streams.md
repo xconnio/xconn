@@ -6,7 +6,7 @@ endpoints return streams in result arguments. WAMP selects and authorizes the
 procedure; the native transport carries the bytes.
 
 Enable Rust's optional `rpc-streams` feature together with `quic`, `webtransport`
-or [yamux](yamux.md). Native WebRTC uses `xconn-webrtc/rpc-streams`.
+or [yamux](transports/yamux.md). Native WebRTC uses `xconn-webrtc/rpc-streams`.
 In-process sessions also support the extension. The native
 FFI SDK enables RPC streams by default; Go requires an SDK built with this support.
 Existing WAMP and progressive RPC APIs retain their behavior.

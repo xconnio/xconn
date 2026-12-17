@@ -1,0 +1,91 @@
+[project]
+site_name = "XConn Docs"
+site_url = "https://docs.xconn.io/"
+repo_url = "https://github.com/xconnio/xconn"
+repo_name = "xconnio/xconn"
+edit_uri = "edit/main/docs/"
+nav = [
+  { "Get started" = [
+    { "Overview" = "README.md" },
+    "router.md",
+  ] },
+  { "Examples" = [
+    "rpc.md",
+    "pubsub.md",
+    "progressive-calls.md",
+    "serializers.md",
+  ] },
+  { "Authentication" = [
+    { "Overview" = "authentication/README.md" },
+    "authentication/ticket.md",
+    "authentication/wampcra.md",
+    "authentication/cryptosign.md",
+  ] },
+  { "Transports" = [
+    { "Overview" = "transports/README.md" },
+    "transports/websocket.md",
+    "transports/rawsocket.md",
+    "transports/quic.md",
+    "transports/webtransport.md",
+    "transports/webrtc.md",
+    "transports/yamux.md",
+  ] },
+  { "Languages" = [
+    "languages/rust.md",
+    "languages/go.md",
+    "languages/python.md",
+    "languages/dart.md",
+    "languages/javascript.md",
+  ] },
+  { "Guides" = [
+    { "Byte streams" = "rpc-streams.md" },
+    { "Event history" = "event-history.md" },
+    { "Direct connections" = "peer-connections.md" },
+    { "Probing" = "probe.md" },
+    { "Service bridges" = "services.md" },
+    { "Subscription guards" = "subscription-guards.md" },
+  ] },
+  { "Reference" = [
+    { "Sending requests" = "fluent-api.md" },
+    { "Progressive calls" = "streaming.md" },
+    { "Results" = "results.md" },
+    { "Reading payloads" = "payload.md" },
+    { "Slow consumers" = "slow-consumers.md" },
+    { "Native SDK" = "native-install.md" },
+  ] },
+]
+# Maintainer notes: kept in the repository, left off the site.
+exclude_docs = """
+/consolidation.md
+/releases.md
+/rtc-patch.md
+/webtransport-eof.md
+"""
+
+[project.theme]
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+toc.permalink = true
+pymdownx.highlight = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
