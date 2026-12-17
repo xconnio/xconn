@@ -1,5 +1,6 @@
 //! Async realm runtime. WAMP routing and authentication are delegated to wampproto.
 use super::{
+    guard::{self, Access, Guard, Guards, PendingRequest},
     joiner::join,
     peer::{MemoryPeer, Peer},
     probe::{ProbeKind, ProbeWatch, Probes, Target, Updates},
@@ -31,10 +32,12 @@ use wampproto::{
         publish::Publish,
         register::Register,
         registered::Registered,
+        result::Result_,
         subscribe::Subscribe,
         subscribed::Subscribed,
         types::{Error as AuthenticationError, Value},
         unregister::Unregister,
+        unregistered::Unregistered,
         unsubscribe::Unsubscribe,
     },
     routing::RoutedMessage,
@@ -53,6 +56,10 @@ pub enum Action {
     Call,
     History,
     Probe,
+    /// Decide who may subscribe. Granting it to any role makes a guard's approval a requirement
+    /// for every subscriber to the topics it covers. [`Permission::all`] leaves it out, and the
+    /// authorizer cannot grant it.
+    Guard,
 }
 
 pub struct AuthorizationRequest<'a> {
@@ -92,6 +99,13 @@ impl<'a> AuthorizationRequest<'a> {
             },
             id,
         ))
+    }
+
+    /// The topic pattern of a guard's procedure, which follows other rules than ordinary ones.
+    fn guard_pattern(&self) -> Option<&'a str> {
+        matches!(self.action, Action::Register | Action::Call)
+            .then(|| self.uri.strip_prefix(guard::PROCEDURE))
+            .flatten()
     }
 
     fn allowed_by(&self, roles: &HashMap<String, Vec<Permission>>, role: &str) -> bool {
@@ -170,6 +184,7 @@ impl Permission {
         self
     }
 
+    /// Every action but [`Action::Guard`], on every URI.
     pub fn all() -> Self {
         Self::prefix("").allow([
             Action::Publish,
@@ -231,7 +246,7 @@ const WRITE_BATCH_BYTES: usize = 64 * 1024;
 /// The writer sends queued items in order and encodes messages outside the realm lock.
 enum Outgoing {
     Frame(Vec<u8>),
-    History(Box<wampproto::messages::result::Result_>),
+    History(Box<Result_>),
     /// The availability that a watch reports when this is written, not when it is queued.
     Probe(Arc<ProbeWatch>),
     Message(Arc<dyn Message>),
@@ -239,6 +254,9 @@ enum Outgoing {
     Goodbye(Arc<dyn Message>),
 }
 
+/// The dealer's caller for requests to guards. Clients cannot have this ID.
+const ROUTER_SESSION: i64 = 0;
+const GUARD_OVERLAP: &str = "io.xconn.error.guard_overlap";
 const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
 const GET_EVENTS: &str = "wamp.subscription.get_events";
@@ -442,6 +460,7 @@ struct Realm {
     broker: Broker,
     dealer: ConcurrentDealer,
     probes: Probes,
+    guards: Guards,
     clients: HashMap<i64, Client>,
     /// Token of the last call timeout armed, so a late timer never ends a newer call.
     next_timer: u64,
@@ -465,8 +484,16 @@ impl Realm {
         let mut broker = Broker::new();
         broker.auto_disclose_publisher(config.disclose_publisher);
         broker.set_event_history(config.event_history.clone());
-        let dealer = ConcurrentDealer::new(config.disclose_caller);
-        Self {
+        let mut dealer = ConcurrentDealer::new(config.disclose_caller);
+        let router = SessionDetails::new(
+            ROUTER_SESSION,
+            String::new(),
+            ROUTER_AUTH_METHOD.into(),
+            ROUTER_AUTH_METHOD.into(),
+            false,
+        );
+        dealer.add_session(router).expect("the dealer has no sessions yet");
+        let mut realm = Self {
             #[cfg(feature = "rpc-streams")]
             rpc_streams: Arc::new(super::rpc_streams::Registry::default()),
             config,
@@ -476,11 +503,24 @@ impl Realm {
             broker,
             dealer,
             probes: Probes::default(),
+            guards: Guards::default(),
             clients: HashMap::new(),
             next_timer: 0,
             codecs: HashMap::new(),
             version: Arc::new(AtomicU64::new(0)),
-        }
+        };
+        realm.update_guard_policies();
+        realm
+    }
+
+    fn update_guard_policies(&mut self) {
+        let permissions = self.config.roles.values().flatten();
+        self.guards.set_policies(
+            permissions
+                .filter(|p| p.actions.contains(&Action::Guard))
+                .map(|p| (p.uri.clone(), p.matching))
+                .collect(),
+        );
     }
 
     fn deliver(&self, recipient: i64, message: impl Message + 'static) -> Result<(), Error> {
@@ -527,7 +567,7 @@ impl Realm {
     /// Cancel the call timer on the final RESULT or ERROR.
     fn call_ended(&self, caller: i64, message: &dyn Message) {
         let any = message.as_any();
-        let request_id = if let Some(result) = any.downcast_ref::<wampproto::messages::result::Result_>() {
+        let request_id = if let Some(result) = any.downcast_ref::<Result_>() {
             if result.details.get("progress") == Some(&Value::Bool(true)) {
                 return;
             }
@@ -617,6 +657,10 @@ impl Realm {
                     .finish_invocation(routed.recipient, interrupt.request_id);
             }
 
+            if routed.recipient == ROUTER_SESSION {
+                self.guard_reply(routed.message);
+                continue;
+            }
             self.call_ended(routed.recipient, routed.message.as_ref());
             let _ = self.deliver_own(routed.recipient, routed.message.into());
         }
@@ -663,6 +707,10 @@ impl Realm {
             hook(&client.details);
         }
 
+        for request in self.guards.take_session(id) {
+            self.cancel_guard_call(request);
+        }
+        self.guards.remove(|guard| guard.session == id);
         let subscriptions = self.broker.remove_session(id).unwrap_or_default();
         let (messages, registrations) = self.dealer.remove_session(id).unwrap_or_default();
         let updates = self
@@ -741,7 +789,17 @@ impl Realm {
             let (request, request_id) =
                 AuthorizationRequest::from_message(msg).ok_or_else(|| Error::new("missing URI"))?;
             let client = self.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
-            let allowed = dynamic_authorized || request.allowed_by(&self.config.roles, &client.details.auth_role);
+            let role = &client.details.auth_role;
+            let allowed = match request.guard_pattern() {
+                // The router alone calls a guard.
+                Some(_) if request.action == Action::Call => false,
+                Some(pattern) => self.config.roles.get(role).is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|p| p.allows_pattern(Action::Guard, pattern, request.matching))
+                }),
+                None => dynamic_authorized || request.allowed_by(&self.config.roles, role),
+            };
             if !allowed || (request.action == Action::Register && matches!(request.uri, HISTORY | PROBE)) {
                 let ack = code != 16
                     || msg
@@ -818,7 +876,7 @@ impl Realm {
 
                 Ok(Dispatch::Continue)
             }
-            32 | 34 => {
+            34 => {
                 if let Some(unsubscribe) = msg.as_any().downcast_ref::<Unsubscribe>()
                     && let Some(subscription) = self.broker.subscription(unsubscribe.subscription_id)
                     && subscription.subscribers.contains(&id)
@@ -827,12 +885,6 @@ impl Realm {
                     self.notify_watches(updates);
                 }
                 let routed = self.broker.receive_message(id, msg.as_ref())?;
-                if let Some(subscribed) = routed.message.as_any().downcast_ref::<Subscribed>()
-                    && let Some(subscription) = self.broker.subscription(subscribed.subscription_id)
-                {
-                    let updates = self.probes.join(subscription.into(), &self.broker);
-                    self.notify_watches(updates);
-                }
                 self.deliver_shared(routed.recipient, routed.message.into())?;
                 Ok(Dispatch::Continue)
             }
@@ -841,31 +893,282 @@ impl Realm {
                     .as_any()
                     .downcast_ref::<Cancel>()
                     .ok_or_else(|| Error::new("invalid CANCEL"))?;
-                if !self.end_watch(id, cancel.request_id) {
+                if !self.end_watch(id, cancel.request_id) && !self.cancel_guarded_call(id, cancel.request_id) {
                     let out = self.dealer.receive_cancel(id, cancel)?;
                     self.routed(out);
                 }
                 Ok(Dispatch::Continue)
             }
-            64 | 66 => {
-                if let Some(unregister) = msg.as_any().downcast_ref::<Unregister>()
-                    && let Some(registration) = self.dealer.find_registration(unregister.registration_id)
-                    && registration.callees.contains(&id)
-                {
-                    let updates = self.probes.leave(id, registration.into(), &self.broker);
-                    self.notify_watches(updates);
-                }
-                let routed = self.dealer.registration(id, msg)?;
-                if let Some(registered) = routed.message.as_any().downcast_ref::<Registered>()
-                    && let Some(registration) = self.dealer.find_registration(registered.registration_id)
-                {
-                    let updates = self.probes.join(registration.into(), &self.broker);
-                    self.notify_watches(updates);
-                }
-                Ok(Dispatch::Deliver(routed))
-            }
+            64 | 66 => self.registration(id, msg).map(Dispatch::Deliver),
             48 => self.rpc(id, msg),
             _ => Err(Error::new("unexpected router message")),
+        }
+    }
+
+    /// Handles an authorized REGISTER, or an UNREGISTER.
+    fn registration(&mut self, id: i64, msg: Box<dyn Message>) -> Result<RoutedMessage, Error> {
+        let pattern = msg.as_any().downcast_ref::<Register>().and_then(|register| {
+            let (request, request_id) = AuthorizationRequest::from_message(register)?;
+            Some((request.guard_pattern()?.to_owned(), request.matching, request_id))
+        });
+        if let Some((uri, policy, request_id)) = &pattern
+            && let Some(active) = self.guards.overlapping(uri, *policy)
+        {
+            tracing::trace!(
+                session = id,
+                pattern = uri,
+                r#match = ?policy,
+                active = active.uri,
+                active_match = ?active.policy,
+                "refused a guard that overlaps an active one"
+            );
+            return Ok(RoutedMessage {
+                recipient: id,
+                message: Box::new(ProtocolError {
+                    message_type: Value::Int(64),
+                    request_id: *request_id,
+                    options: HashMap::new(),
+                    uri: GUARD_OVERLAP.into(),
+                    payload: Payload::default(),
+                }),
+            });
+        }
+        let unregister = msg
+            .as_any()
+            .downcast_ref::<Unregister>()
+            .map(|unregister| unregister.registration_id);
+        if let Some(registration) = unregister.and_then(|id| self.dealer.find_registration(id))
+            && registration.callees.contains(&id)
+        {
+            let updates = self.probes.leave(id, registration.into(), &self.broker);
+            self.notify_watches(updates);
+        }
+
+        let routed = self.dealer.registration(id, msg)?;
+        if let Some(registered) = routed.message.as_any().downcast_ref::<Registered>()
+            && let Some(registration) = self.dealer.find_registration(registered.registration_id)
+        {
+            let updates = self.probes.join(registration.into(), &self.broker);
+            self.notify_watches(updates);
+            if let Some((uri, policy, _)) = pattern {
+                self.guards.add(Guard {
+                    registration: registered.registration_id,
+                    session: id,
+                    uri,
+                    policy,
+                });
+            }
+        } else if routed.message.as_any().is::<Unregistered>() {
+            self.guards
+                .remove(|guard| guard.session == id && Some(guard.registration) == unregister);
+        }
+        Ok(routed)
+    }
+
+    /// Handles an authorized SUBSCRIBE: adds the subscription, refuses it, or asks a guard.
+    fn subscribe(&mut self, realm: &Arc<RwLock<Realm>>, id: i64, msg: Box<dyn Message>) -> Result<(), Error> {
+        let (request, _) = AuthorizationRequest::from_message(msg.as_ref()).ok_or_else(|| Error::new("missing URI"))?;
+        match self.guards.check(id, request.uri, request.matching) {
+            Access::Open => self.add_subscription(id, msg.as_ref()),
+            Access::Ask(registration) => {
+                let topic = request.uri.to_owned();
+                self.ask_guard(realm, id, topic, registration, msg);
+                Ok(())
+            }
+            Access::Refused => {
+                self.refuse(id, msg.as_ref());
+                Ok(())
+            }
+        }
+    }
+
+    fn add_subscription(&mut self, id: i64, msg: &dyn Message) -> Result<(), Error> {
+        let routed = self.broker.receive_message(id, msg)?;
+        if let Some(subscribed) = routed.message.as_any().downcast_ref::<Subscribed>()
+            && let Some(subscription) = self.broker.subscription(subscribed.subscription_id)
+        {
+            let updates = self.probes.join(subscription.into(), &self.broker);
+            self.notify_watches(updates);
+        }
+        self.deliver_shared(routed.recipient, routed.message.into())
+    }
+
+    /// Calls a guard for `message`, a SUBSCRIBE or history CALL of `session`. `guard_reply` or the
+    /// timeout answers it.
+    fn ask_guard(
+        &mut self,
+        realm: &Arc<RwLock<Realm>>,
+        session: i64,
+        topic: String,
+        registration: i64,
+        message: Box<dyn Message>,
+    ) {
+        let reachable = self
+            .guards
+            .get(registration)
+            .and_then(|guard| self.clients.get(&guard.session))
+            .is_some_and(|client| !client.outgoing.lock().unwrap().state.full());
+        if !reachable || self.guards.is_full(session) {
+            tracing::warn!(session, topic, "a guard or its queue of requests is unavailable");
+            return self.refuse(session, message.as_ref());
+        }
+        let Some(details) = self.clients.get(&session).map(|client| &client.details) else {
+            return;
+        };
+
+        let call = Call {
+            request_id: self.guards.next_request(),
+            options: HashMap::new(),
+            procedure: format!("{}{topic}", guard::PROCEDURE),
+            payload: Payload::new(
+                None,
+                Some(HashMap::from([
+                    ("topic".into(), Value::Str(topic.clone())),
+                    ("session".into(), Value::Int(session)),
+                    ("authid".into(), Value::Str(details.authid.clone())),
+                    ("authrole".into(), Value::Str(details.auth_role.clone())),
+                ])),
+            ),
+        };
+        let request = call.request_id;
+        let invocation = match self.dealer.call_registration(ROUTER_SESSION, registration, call) {
+            Ok(Some(routed)) if routed.recipient != ROUTER_SESSION => routed,
+            _ => {
+                tracing::warn!(session, topic, "a guard could not be called");
+                return self.refuse(session, message.as_ref());
+            }
+        };
+        let realm = realm.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(guard::TIMEOUT).await;
+            let mut realm = realm.write().unwrap();
+            if let Some(pending) = realm.guards.take(request) {
+                tracing::warn!(
+                    session = pending.session,
+                    topic = pending.topic,
+                    "a guard did not decide in time"
+                );
+                realm.cancel_guard_call(request);
+                realm.refuse(pending.session, pending.message.as_ref());
+            }
+        })
+        .abort_handle();
+        self.guards.insert(
+            request,
+            PendingRequest {
+                session,
+                topic,
+                registration,
+                message,
+                timer,
+            },
+        );
+        // If the guard is already leaving, detaching it ends the call.
+        let _ = self.deliver_own(invocation.recipient, invocation.message.into());
+    }
+
+    /// Interrupts a guard whose decision is no longer needed.
+    fn cancel_guard_call(&mut self, request: i64) {
+        if let Ok(Some(interrupt)) = self.dealer.abandon_call(ROUTER_SESSION, request) {
+            self.routed(vec![interrupt]);
+        }
+    }
+
+    /// Ends a history CALL that its caller canceled while a guard decided. Returns false if no
+    /// such call waits for a guard.
+    fn cancel_guarded_call(&mut self, caller: i64, request_id: i64) -> bool {
+        let Some(request) = self.guards.take_call(caller, request_id) else {
+            return false;
+        };
+        self.cancel_guard_call(request);
+        let _ = self.deliver_own(caller, Arc::new(call_error(request_id, "wamp.error.canceled")));
+        true
+    }
+
+    /// Applies the reply to a call by `ask_guard`. Only a lone `true` approves.
+    fn guard_reply(&mut self, reply: Box<dyn Message>) {
+        let reply = reply.as_any();
+        let (request, decision) = if let Some(result) = reply.downcast_ref::<Result_>() {
+            let decision = match (result.payload.args(), result.payload.kwargs()) {
+                (Ok(Some([Value::Bool(approved)])), Ok(kwargs)) if kwargs.is_none_or(HashMap::is_empty) => {
+                    Ok(*approved)
+                }
+                _ => Err("invalid reply"),
+            };
+            (result.request_id, decision)
+        } else if let Some(error) = reply.downcast_ref::<ProtocolError>() {
+            (error.request_id, Err(error.uri.as_str()))
+        } else {
+            return;
+        };
+        let Some(pending) = self.guards.take(request) else {
+            return;
+        };
+
+        let (session, topic) = (pending.session, &pending.topic);
+        let approved = match decision {
+            // The guard may have been removed since it was asked.
+            Ok(_) if self.guards.get(pending.registration).is_none() => {
+                tracing::warn!(session, topic, "the guard was removed before it decided");
+                false
+            }
+            Ok(approved) => {
+                tracing::trace!(session, topic, approved, "a guard decided");
+                approved
+            }
+            Err(error) => {
+                tracing::warn!(session, topic, error, "a guard failed to decide");
+                false
+            }
+        };
+        if !approved {
+            self.refuse(session, pending.message.as_ref());
+        } else if let Some(call) = pending.message.as_any().downcast_ref::<Call>() {
+            let _ = self.send_history(session, call);
+        } else {
+            let _ = self.add_subscription(session, pending.message.as_ref());
+        }
+    }
+
+    /// Rejects a SUBSCRIBE or history CALL as if the role lacked the permission.
+    fn refuse(&self, session: i64, message: &dyn Message) {
+        let any = message.as_any();
+        let error = if let Some(call) = any.downcast_ref::<Call>() {
+            call_error(call.request_id, "wamp.error.not_authorized")
+        } else if let Some(subscribe) = any.downcast_ref::<Subscribe>() {
+            ProtocolError {
+                message_type: Value::Int(32),
+                request_id: subscribe.request_id,
+                options: HashMap::new(),
+                uri: "wamp.error.authorization_failed".into(),
+                payload: Payload::default(),
+            }
+        } else {
+            return;
+        };
+        let _ = self.deliver(session, error);
+    }
+
+    /// Answers an authorized history CALL.
+    fn send_history(&self, id: i64, call: &Call) -> Result<(), Error> {
+        let (subscription, topic, filters) = history_query(call);
+        let empty = HashMap::new();
+        let filters = filters.unwrap_or(&empty);
+        let result = match topic {
+            Some(topic) => self.broker.topic_events(id, topic, filters),
+            None => self.broker.events(id, subscription, filters),
+        };
+        match result {
+            Ok(events) => self.queue(
+                id,
+                Outgoing::History(Box::new(Result_ {
+                    request_id: call.request_id,
+                    details: HashMap::new(),
+                    payload: Payload::new(Some(vec![Value::List(events)]), None),
+                })),
+                false,
+            ),
+            Err(uri) => self.deliver(id, call_error(call.request_id, uri)),
         }
     }
 
@@ -884,6 +1187,9 @@ impl Realm {
         }
 
         if let Some(out) = self.dealer.receive_message(id, msg)? {
+            if out.recipient == ROUTER_SESSION {
+                return Ok(Dispatch::Deliver(out));
+            }
             #[cfg(feature = "rpc-streams")]
             self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
             self.call_ended(out.recipient, out.message.as_ref());
@@ -935,6 +1241,12 @@ fn dispatch_message(
     }
     let mut guard = realm.write().unwrap();
     guard.check_attachment(id, attachment)?;
+    if code == 32 {
+        if guard.authorize(id, code, msg.as_ref(), dynamic_authorized)? {
+            guard.subscribe(realm, id, msg)?;
+        }
+        return Ok(true);
+    }
     let dispatch = guard.dispatch(id, msg, dynamic_authorized)?;
     if let Some((request_id, timeout)) = timeout {
         guard.arm_timeout(realm, id, request_id, timeout);
@@ -957,44 +1269,39 @@ fn call_error(request_id: i64, uri: &str) -> ProtocolError {
     }
 }
 
-/// Both interfaces require topic history access. The WAMP procedure additionally
-/// requires permission to call the procedure and subscribe to the full pattern.
-fn read_history(
-    realm: &RwLock<Realm>,
-    id: i64,
-    attachment: &Arc<()>,
-    call: &Call,
-    dynamic_authorized: bool,
-) -> Result<bool, Error> {
-    let reply = |guard: &Realm, result: Result<Vec<Value>, &str>| match result {
-        Ok(events) => guard.queue(
-            id,
-            Outgoing::History(Box::new(wampproto::messages::result::Result_ {
-                request_id: call.request_id,
-                details: HashMap::new(),
-                payload: Payload::new(Some(vec![Value::List(events)]), None),
-            })),
-            false,
-        ),
-        Err(uri) => guard.deliver(id, call_error(call.request_id, uri)),
-    };
+/// The subscription or topic and the filters of a history CALL. Subscription 0 is invalid.
+fn history_query(call: &Call) -> (i64, Option<&String>, Option<&HashMap<String, Value>>) {
     let arguments = call
         .payload
         .args()
         .and_then(|args| Ok((args.unwrap_or_default(), call.payload.kwargs()?)));
     let by_topic = call.procedure == HISTORY;
-    let (subscription, topic, filters) = match arguments {
+    match arguments {
         Ok(([Value::Int(id)], kwargs)) if !by_topic => (*id, None, kwargs),
         Ok(([Value::UInt(id)], kwargs)) if !by_topic && i64::try_from(*id).is_ok() => (*id as i64, None, kwargs),
         Ok(([Value::Str(topic)], kwargs)) if by_topic => (0, Some(topic), kwargs),
         _ => (0, None, None),
-    };
+    }
+}
+
+/// Both interfaces require topic history access, and a guard's approval for a guarded topic. The WAMP procedure additionally
+/// requires permission to call the procedure and subscribe to the full pattern.
+fn read_history(
+    realm: &Arc<RwLock<Realm>>,
+    id: i64,
+    attachment: &Arc<()>,
+    call: &Call,
+    dynamic_authorized: bool,
+) -> Result<bool, Error> {
+    let refuse = |guard: &Realm, uri: &str| guard.deliver(id, call_error(call.request_id, uri));
+    let by_topic = call.procedure == HISTORY;
+    let (subscription, topic, _) = history_query(call);
     let mut guard = realm.read().unwrap();
     guard.check_attachment(id, attachment)?;
 
     if !guard.broker.has_event_history() {
         if by_topic {
-            reply(&guard, Err("wamp.error.no_such_procedure"))?;
+            refuse(&guard, "wamp.error.no_such_procedure")?;
         }
         return Ok(by_topic);
     }
@@ -1005,33 +1312,33 @@ fn read_history(
         rules.is_some_and(|rules| rules.iter().any(|p| p.allows_pattern(action, uri, policy)))
     };
     if !by_topic && !dynamic_authorized && !allowed(Action::Call, GET_EVENTS, MatchPolicy::Exact) {
-        reply(&guard, Err("wamp.error.not_authorized"))?;
+        refuse(&guard, "wamp.error.not_authorized")?;
         return Ok(true);
     }
 
     let (uri, policy) = match topic {
         Some(topic) => (topic, MatchPolicy::Exact),
         None if subscription == 0 => {
-            reply(&guard, Err("wamp.error.invalid_argument"))?;
+            refuse(&guard, "wamp.error.invalid_argument")?;
             return Ok(true);
         }
         None => match guard.broker.subscriptions().find(|s| s.id == subscription) {
             Some(sub) => (&sub.topic, sub.match_policy),
             None => {
-                reply(&guard, Err("wamp.error.no_such_subscription"))?;
+                refuse(&guard, "wamp.error.no_such_subscription")?;
                 return Ok(true);
             }
         },
     };
-    let history = allowed(Action::History, uri, policy);
-    let subscribe = by_topic || allowed(Action::Subscribe, uri, policy);
+    let uri = uri.clone();
+    let history = allowed(Action::History, &uri, policy);
+    let subscribe = by_topic || allowed(Action::Subscribe, &uri, policy);
     if !history || !subscribe {
         let Some(authorize) = guard.config.authorizer.clone() else {
-            reply(&guard, Err("wamp.error.not_authorized"))?;
+            refuse(&guard, "wamp.error.not_authorized")?;
             return Ok(true);
         };
         let details = client.details.clone();
-        let uri = uri.clone();
         // The authorizer may call back into the router.
         drop(guard);
         let check = |action| {
@@ -1049,17 +1356,26 @@ fn read_history(
         guard = realm.read().unwrap();
         guard.check_attachment(id, attachment)?;
         if !allowed {
-            reply(&guard, Err("wamp.error.not_authorized"))?;
+            refuse(&guard, "wamp.error.not_authorized")?;
             return Ok(true);
         }
     }
-    let empty = HashMap::new();
-    let filters = filters.unwrap_or(&empty);
-    let result = match topic {
-        Some(topic) => guard.broker.topic_events(id, topic, filters),
-        None => guard.broker.events(id, subscription, filters),
-    };
-    reply(&guard, result)?;
+    match guard.guards.check(id, &uri, policy) {
+        Access::Open => guard.send_history(id, call)?,
+        Access::Refused => guard.refuse(id, call),
+        Access::Ask(registration) => {
+            drop(guard);
+            let mut guard = realm.write().unwrap();
+            guard.check_attachment(id, attachment)?;
+            let call = Call {
+                request_id: call.request_id,
+                options: call.options.clone(),
+                procedure: call.procedure.clone(),
+                payload: call.payload.clone(),
+            };
+            guard.ask_guard(realm, id, uri, registration, Box::new(call));
+        }
+    }
     Ok(true)
 }
 
@@ -1136,7 +1452,7 @@ fn answer_probe(realm: &Arc<RwLock<Realm>>, id: i64, attachment: &Arc<()>, call:
     let available = guard.probe(id, kind, uri);
     guard.deliver(
         id,
-        wampproto::messages::result::Result_ {
+        Result_ {
             request_id: call.request_id,
             details: HashMap::new(),
             payload: Payload::new(Some(vec![Value::Bool(available)]), None),
@@ -1152,6 +1468,11 @@ fn deliver_rpc(
     sender: i64,
     out: RoutedMessage,
 ) -> Result<(), Error> {
+    if out.recipient == ROUTER_SESSION {
+        drop(guard);
+        realm.write().unwrap().guard_reply(out.message);
+        return Ok(());
+    }
     let Some(client) = guard.clients.get(&out.recipient) else {
         return Ok(());
     };
@@ -1856,7 +2177,9 @@ impl Router {
             }
             let dynamic_authorized = snapshot.authorizer.as_ref().is_some_and(|authorize| {
                 AuthorizationRequest::from_message(msg.as_ref()).is_some_and(|(request, _)| {
-                    !request.allowed_by(&snapshot.roles, &session.auth_role) && authorize(&session, &request)
+                    request.guard_pattern().is_none()
+                        && !request.allowed_by(&snapshot.roles, &session.auth_role)
+                        && authorize(&session, &request)
                 })
             });
             let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
@@ -2107,7 +2430,7 @@ impl Realm {
         match result {
             Ok(args) => self.deliver(
                 caller,
-                wampproto::messages::result::Result_ {
+                Result_ {
                     request_id: call.request_id,
                     details: HashMap::new(),
                     payload: Payload::new(Some(args), None),
@@ -2169,6 +2492,7 @@ impl Router {
         }
 
         realm.config.roles.insert(name, permissions);
+        realm.update_guard_policies();
         realm.changed();
         Ok(())
     }
@@ -2181,6 +2505,27 @@ impl Router {
             .roles
             .remove(name)
             .ok_or_else(|| Error::new("no such role"))?;
+        realm.update_guard_policies();
+        // A guard loses its authority with its role.
+        let revoked: Vec<_> = realm
+            .guards
+            .active()
+            .iter()
+            .filter(|guard| {
+                realm
+                    .clients
+                    .get(&guard.session)
+                    .is_some_and(|c| c.details.auth_role == name)
+            })
+            .map(|guard| (guard.session, guard.registration))
+            .collect();
+        for (session, registration_id) in revoked {
+            let unregister = Unregister {
+                request_id: 0,
+                registration_id,
+            };
+            realm.registration(session, Box::new(unregister))?;
+        }
         realm.changed();
         Ok(())
     }
@@ -2404,5 +2749,54 @@ impl Router {
             }),
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Codec;
+
+    #[tokio::test]
+    async fn ended_guard_calls_leave_no_invocation() {
+        let guard = Permission::prefix("orders.").allow([Action::Guard]);
+        let config = RealmConfig {
+            roles: HashMap::from([("trusted".into(), vec![Permission::all(), guard])]),
+            ..Default::default()
+        };
+        let router = Router::new();
+        router.add_realm("realm", config).unwrap();
+        let connect = || router.connect_internal("realm", "a", "trusted", Box::new(Codec::Cbor));
+        let (backend, leaving, waiting) = (
+            connect().await.unwrap(),
+            connect().await.unwrap(),
+            connect().await.unwrap(),
+        );
+        let (sender, mut asked) = mpsc::unbounded_channel();
+        backend
+            .guard_subscription("orders.", move |_| {
+                sender.send(()).unwrap();
+                std::future::pending()
+            })
+            .prefix()
+            .await
+            .unwrap();
+        let realm = router.realm("realm").unwrap();
+        let pending = || realm.read().unwrap().dealer.pending_invocations();
+
+        let subscribe = Subscribe {
+            request_id: 1,
+            options: HashMap::new(),
+            topic: "orders.1".into(),
+        };
+        leaving.send(&subscribe).await.unwrap();
+        asked.recv().await.unwrap();
+        assert_eq!(pending(), 1);
+        router.kill_session("realm", leaving.details().id(), "test").unwrap();
+        assert_eq!(pending(), 0, "the subscriber left");
+
+        let response = waiting.subscribe("orders.1", |_| async {}).await.unwrap();
+        assert!(response.error.is_some());
+        assert_eq!(pending(), 0, "the guard timed out");
     }
 }

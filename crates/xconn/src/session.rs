@@ -502,6 +502,20 @@ impl Session {
         }
     }
 
+    /// Build a guard that decides who may subscribe to a topic, for a role with guard access to it.
+    /// The handler returns whether to allow the request. The guard lasts until it is removed or
+    /// the session disconnects, whether or not the returned handle is kept.
+    pub fn guard_subscription<F, Fut>(&self, topic: &str, handler: F) -> super::requests::GuardBuilder<'_>
+    where
+        F: Fn(crate::SubscriptionGuardRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        super::requests::GuardBuilder {
+            session: self,
+            request: guard_request(topic, handler),
+        }
+    }
+
     pub fn new(details: SessionDetails, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Self {
         let peer: Arc<dyn Peer> = Arc::from(peer);
         let serializer = Arc::new(serializer);
@@ -1079,6 +1093,17 @@ impl Session {
             .await
     }
 
+    pub(crate) async fn execute_guard(&self, request: RegisterRequest) -> Result<SubscriptionGuard, Error> {
+        let response = self.execute_register(request).await?;
+        match response.error {
+            Some(error) => Err(Error::application(error)),
+            None => Ok(SubscriptionGuard {
+                session: self.clone(),
+                id: response.registration_id,
+            }),
+        }
+    }
+
     pub async fn register_context<F, Fut>(
         &self,
         procedure: impl Into<String>,
@@ -1409,6 +1434,44 @@ impl Drop for ProbeWatcher {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// A guard declared by `Session::guard_subscription`.
+#[derive(Debug)]
+pub struct SubscriptionGuard {
+    session: Session,
+    id: i64,
+}
+
+impl SubscriptionGuard {
+    /// Stop guarding. The router rejects new subscriptions to the topics until another guard is
+    /// available, and keeps approved ones.
+    pub async fn remove(self) -> Result<(), Error> {
+        match self.session.unregister(self.id).await? {
+            Some(error) => Err(Error::application(error)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A registration whose `handler` answers the router's requests to a guard of `topic`.
+pub(crate) fn guard_request<F, Fut>(topic: &str, handler: F) -> RegisterRequest
+where
+    F: Fn(crate::SubscriptionGuardRequest) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    RegisterRequest::new(format!("{}{topic}", super::guard::PROCEDURE), move |invocation| {
+        let decision = crate::SubscriptionGuardRequest::from_kwargs(invocation.kwargs).map(&handler);
+        async move {
+            match decision {
+                Some(decision) => RpcResult {
+                    args: Some(vec![decision.await.into()]),
+                    ..Default::default()
+                },
+                None => RpcResult::error("wamp.error.invalid_argument"),
+            }
+        }
+    })
 }
 
 /// An individual local subscription. Several handles can share one router ID.

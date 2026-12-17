@@ -13,6 +13,7 @@ For installation and examples, start with the [language guides](../README.md#lan
 
 - [Event history](event-history.md)
 - [Probing for callees and subscribers](probe.md)
+- [Subscription guards](subscription-guards.md)
 - [Service bridges](services.md)
 - [Direct peer connections](peer-connections.md)
 - [Yamux transport](yamux.md)

@@ -369,3 +369,33 @@ fn probe_reads_waits_and_watches() {
     drop(watcher);
     router.close();
 }
+
+#[test]
+fn guards_decide_subscriptions() {
+    use xconn::router::{Action, Permission};
+
+    let router = Router::new();
+    let permissions = vec![Permission::all(), Permission::prefix("orders.").allow([Action::Guard])];
+    let config = RealmConfig {
+        roles: std::collections::HashMap::from([("anonymous".into(), permissions)]),
+        ..Default::default()
+    };
+    router.add_realm("realm", config).unwrap();
+    let connect = || {
+        let auth = Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default());
+        router.connect("realm", Box::new(Codec::Json), auth).unwrap()
+    };
+    let (backend, customer) = (connect(), connect());
+    let owned = String::from("orders.1");
+    let guard = backend
+        .guard_subscription("orders.", move |request| request.topic == owned)
+        .prefix()
+        .send()
+        .unwrap();
+    let allowed = |topic| customer.subscribe(topic, |_| {}).send().unwrap().error.is_none();
+    assert!(allowed("orders.1"));
+    assert!(!allowed("orders.2"));
+    guard.remove().unwrap();
+    assert!(!allowed("orders.1"));
+    router.close();
+}

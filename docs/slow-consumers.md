@@ -77,6 +77,10 @@ A call with the `timeout` option, in milliseconds, ends with
 session.call("example.slow").option("timeout", 5000).await?;
 ```
 
+The router's own calls to [subscription guards](subscription-guards.md) time out
+after 5 seconds. A guard whose queue is full is not called, and the subscription
+is rejected.
+
 ## Disconnecting
 
 The router sends `GOODBYE` in place of anything still queued, waits up to a
