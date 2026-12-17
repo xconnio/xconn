@@ -222,6 +222,14 @@ impl ConcurrentDealer {
             .any(|r| r.match_policy.matches(&r.procedure, procedure))
     }
 
+    /// The number of invocations that wait for a callee's reply.
+    pub fn pending_invocations(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|calls| calls.lock().unwrap().pending.len())
+            .sum()
+    }
+
     /// Handles REGISTER and UNREGISTER while the host holds exclusive access.
     pub fn registration(&mut self, session: i64, message: Box<dyn Message>) -> Result<RoutedMessage, Error> {
         self.registry.registration(session, message)
@@ -240,6 +248,23 @@ impl ConcurrentDealer {
             .lock()
             .unwrap()
             .receive_message(&self.registry, session, message)
+    }
+
+    /// Routes `call` to the registration `id`, whichever registration its procedure matches.
+    pub fn call_registration(&self, session: i64, id: i64, call: Call) -> Result<Option<RoutedMessage>, Error> {
+        if !self.registry.sessions.contains_key(&session) {
+            return Err(Error::new("dealer: unknown session"));
+        }
+        self.shard(session)
+            .lock()
+            .unwrap()
+            .receive_call(&self.registry, session, call, Some(id))
+    }
+
+    /// Ends the call without waiting for its callee's reply, and returns the callee's interrupt.
+    /// Returns None if the call has already ended.
+    pub fn abandon_call(&self, session: i64, request_id: i64) -> Result<Option<RoutedMessage>, Error> {
+        self.shard(session).lock().unwrap().abandon(session, request_id)
     }
 
     pub fn receive_cancel(&self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
@@ -436,6 +461,15 @@ impl Calls {
         Some(p)
     }
 
+    fn abandon(&mut self, session: i64, request_id: i64) -> Result<Option<RoutedMessage>, Error> {
+        let Some(id) = self.calls.get(&(session, request_id)).copied() else {
+            return Ok(None);
+        };
+        self.finish(id)
+            .map(|p| self.interrupt(id, p.callee_id, "killnowait"))
+            .transpose()
+    }
+
     fn interrupt(&self, id: i64, callee: i64, mode: &str) -> Result<RoutedMessage, Error> {
         Ok(RoutedMessage::new(
             callee,
@@ -460,7 +494,7 @@ impl Calls {
         }
 
         let message = match message.into_any().downcast::<Call>() {
-            Ok(call) => return self.receive_call(registry, session, *call),
+            Ok(call) => return self.receive_call(registry, session, *call, None),
             Err(message) => message,
         };
         let message = match message.downcast::<Yield>() {
@@ -498,6 +532,7 @@ impl Calls {
         registry: &Registry,
         session: i64,
         mut call: Call,
+        target: Option<i64>,
     ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
@@ -518,10 +553,12 @@ impl Calls {
             caller.highest = caller.highest.max(request);
             caller.progressive |= progress;
 
-            let Some(id) = registry.matching(procedure) else {
+            let Some(r) = target
+                .or_else(|| registry.matching(procedure))
+                .and_then(|id| registry.registrations.get(&id))
+            else {
                 return routing::error(session, 48, request, "wamp.error.no_such_procedure").map(Some);
             };
-            let r = registry.registrations.get(&id).unwrap();
             let index = match r.invocation_policy {
                 InvocationPolicy::Single | InvocationPolicy::First => 0,
                 InvocationPolicy::Last => r.callees.len() - 1,
@@ -542,7 +579,7 @@ impl Calls {
                 request_id: request,
                 caller_id: session,
                 callee_id: r.callees[index],
-                registration_id: id,
+                registration_id: r.id,
                 progress,
                 receive_progress: routing::flag(opts, "receive_progress"),
                 cancel_mode: None,
