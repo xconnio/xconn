@@ -142,6 +142,9 @@ A prefix grant covers narrower prefixes and wildcard patterns whose fixed
 prefix it covers. A wildcard grant covers an identical wildcard pattern.
 An exact grant only covers an exact subscription.
 
+If the topic is guarded, both interfaces also need the approval of its
+[subscription guard](subscription-guards.md).
+
 If a role does not grant history access, the authorizer receives
 `Action::History` with the requested topic and match policy. For the WAMP
 procedure, it can also receive `Action::Call` and `Action::Subscribe` for

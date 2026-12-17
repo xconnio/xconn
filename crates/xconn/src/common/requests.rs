@@ -206,6 +206,33 @@ macro_rules! session_request_builders {
             }
         }
 
+        /// Prepare a subscription guard. It guards one exact topic unless `prefix` or `wildcard`
+        /// is set. Call `send` to submit the request.
+        #[must_use = "Requests do nothing until sent"]
+        pub struct GuardBuilder<'a> {
+            pub(super) session: &'a super::session::Session,
+            pub(super) request: crate::types::RegisterRequest,
+        }
+
+        impl GuardBuilder<'_> {
+            /// Guard every topic that starts with the URI.
+            pub fn prefix(mut self) -> Self {
+                self.request = self.request.with_option("match", "prefix");
+                self
+            }
+
+            /// Guard every topic that matches the URI, in which an empty component matches any.
+            pub fn wildcard(mut self) -> Self {
+                self.request = self.request.with_option("match", "wildcard");
+                self
+            }
+
+            /// Fails if the role may not guard the whole pattern, or an active guard overlaps it.
+            pub $($asyncness)* fn send(self) -> Result<super::session::SubscriptionGuard, crate::Error> {
+                self.session.execute_guard(self.request)$($wait)*
+            }
+        }
+
         /// Prepare a subscription. Call `send` to submit the request.
         #[must_use = "Requests do nothing until sent"]
         pub struct SubscribeBuilder<'a> {

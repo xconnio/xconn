@@ -82,4 +82,5 @@ cargo test --locked --workspace --all-features
 
 Browse the [documentation](docs/README.md) or read about [RPC byte streams](docs/rpc-streams.md),
 [progressive calls](docs/streaming.md), [service bridges](docs/services.md),
-[event history](docs/event-history.md), [probing](docs/probe.md), and the [project's origins](docs/consolidation.md).
+[event history](docs/event-history.md), [probing](docs/probe.md),
+[subscription guards](docs/subscription-guards.md), and the [project's origins](docs/consolidation.md).

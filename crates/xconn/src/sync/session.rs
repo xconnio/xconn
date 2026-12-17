@@ -91,6 +91,28 @@ impl Session {
         }
     }
 
+    /// Build a guard that decides who may subscribe to a topic, for a role with guard access to it.
+    /// The handler returns whether to allow the request. The guard lasts until it is removed or
+    /// the session disconnects, whether or not the returned handle is kept.
+    pub fn guard_subscription(
+        &self,
+        topic: &str,
+        handler: impl Fn(crate::SubscriptionGuardRequest) -> bool + Send + Sync + 'static,
+    ) -> super::requests::GuardBuilder<'_> {
+        let handler = std::sync::Arc::new(handler);
+        super::requests::GuardBuilder {
+            session: self,
+            request: crate::session::guard_request(topic, move |request| {
+                let handler = handler.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || handler(request))
+                        .await
+                        .unwrap_or(false)
+                }
+            }),
+        }
+    }
+
     pub fn from_async(inner: AsyncSession) -> Self {
         Self { inner }
     }
@@ -155,6 +177,10 @@ impl Session {
         block_on(self.inner.execute_register(request))
     }
 
+    pub(crate) fn execute_guard(&self, request: crate::types::RegisterRequest) -> Result<SubscriptionGuard, Error> {
+        block_on(self.inner.execute_guard(request)).map(|inner| SubscriptionGuard { inner })
+    }
+
     pub(crate) fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
         let handler = request.callback;
         let request = crate::types::SubscribeRequest::new(request.topic, move |event| async move {
@@ -214,6 +240,20 @@ impl Session {
 
     pub fn wait_disconnect(&self) {
         block_on(self.inner.wait_disconnect())
+    }
+}
+
+/// A guard declared by `Session::guard_subscription`.
+#[derive(Debug)]
+pub struct SubscriptionGuard {
+    inner: crate::session::SubscriptionGuard,
+}
+
+impl SubscriptionGuard {
+    /// Stop guarding. The router rejects new subscriptions to the topics until another guard is
+    /// available, and keeps approved ones.
+    pub fn remove(self) -> Result<(), Error> {
+        block_on(self.inner.remove())
     }
 }
 

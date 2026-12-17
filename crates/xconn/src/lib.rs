@@ -25,6 +25,8 @@ pub mod websocket;
 pub use types::{EventFn, RegisterFn};
 
 #[cfg(feature = "async")]
+mod guard;
+#[cfg(feature = "async")]
 mod probe;
 #[cfg(feature = "async")]
 pub mod router;
