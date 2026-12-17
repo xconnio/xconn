@@ -107,7 +107,7 @@ Start this first. It keeps running and prints each event:
 
     Run it with `dart run bin/subscriber.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="subscriber.mjs"
     import { connect } from "@xconnio/xconn";
@@ -211,7 +211,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
     Run it with `dart run bin/publisher.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="publisher.mjs"
     import { connect } from "@xconnio/xconn";

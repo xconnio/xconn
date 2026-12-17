@@ -1,4 +1,4 @@
-# JavaScript and TypeScript
+# JavaScript
 
 The package runs in browsers and in Node.js 24.
 
@@ -57,7 +57,7 @@ Pages served over HTTPS can only connect to `wss://` addresses.
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Progressive calls](../progressive-calls.md)
+- [Streaming calls](../progressive-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [WebTransport, WebRTC and cancellation in the browser](https://github.com/xconnio/xconn/blob/main/bindings/js/README.md#cancellation-and-progressive-results)

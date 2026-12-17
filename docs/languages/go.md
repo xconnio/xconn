@@ -28,7 +28,7 @@ setups, see [native SDK installation](../native-install.md).
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Progressive calls](../progressive-calls.md)
+- [Streaming calls](../progressive-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [Embed a router in a Go program](https://github.com/xconnio/xconn/blob/main/bindings/go/README.md#embedded-router)

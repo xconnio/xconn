@@ -1,6 +1,6 @@
-# Progressive calls
+# Streaming calls
 
-A normal call sends one request and gets one result. A progressive call can send several
+A normal call sends one request and gets one result. A streaming call can send several
 results, several inputs, or both. All five languages support both directions.
 
 Before you start, [run a router and set up a project](README.md). Pick your language in any
@@ -141,7 +141,7 @@ The procedure sends updates while it works, then returns the final result.
 
     Run it with `dart run bin/progress_callee.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="progress_callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
@@ -276,7 +276,7 @@ The procedure sends updates while it works, then returns the final result.
 
     Run it with `dart run bin/progress_caller.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="progress_caller.mjs"
     import { connect } from "@xconnio/xconn";
@@ -447,7 +447,7 @@ once for each chunk. While more are coming, it finishes without a final result.
 
     Run it with `dart run bin/upload_callee.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="upload_callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
@@ -608,7 +608,7 @@ once for each chunk. While more are coming, it finishes without a final result.
 
     Run it with `dart run bin/upload_caller.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="upload_caller.mjs"
     import { connect } from "@xconnio/xconn";
