@@ -114,7 +114,10 @@ its associations. Forwarding preserves transport backpressure and half-close.
 
 WAMP carries a reserved dictionary containing `io.xconn.stream.v1` and an opaque
 256-bit random reference. The transport control stream uses the otherwise invalid
-RawSocket handshake `7f 00 00 00`, followed by that reference. Ordinary raw streams
+RawSocket handshake `7f 00 00 00`, followed by that reference. It belongs to the first
+session that joined on its connection. On QUIC and WebTransport, later sessions precede
+it with `7f 00 00 01` and their big-endian 64-bit session ID, which the router accepts
+only for a session that joined on that same connection. Ordinary raw streams
 and valid WAMP RawSocket handshakes retain their previous classification.
 
 ## RPC bridges
@@ -173,10 +176,12 @@ implement this RPC stream carrier.
 
 - The stream-capable endpoints and router must use this implementation. There is
   no negotiation or compatibility promise with an older router for this extension.
-- The first authenticated WAMP session on each QUIC/WebTransport/WebRTC connection owns
-  its stream capability. Once that session joins, subsequent QUIC and WebTransport
-  sessions can join concurrently. Secondary sessions retain ordinary WAMP support and reject
-  stream offers explicitly.
+- Every WAMP session on a QUIC/WebTransport connection can carry streams, including
+  sessions in different realms. Sessions after the first need a router that accepts
+  session IDs on streams; an older router drops their streams.
+- On WebRTC, only the first authenticated WAMP session on each connection can carry
+  streams. Secondary sessions retain ordinary WAMP support and reject stream offers
+  explicitly.
 - In Go, pass streams as top-level positional arguments or results with
   `Send` or `SendContext`. Nested streams, keyword streams and streams combined
   with progressive RPCs are unsupported.
@@ -215,7 +220,6 @@ upload: pass the returned `reference` as a positional argument and use its
 
 The browser supports WebTransport and reliable ordered WebRTC data channels.
 Dart delegates stream creation, authorization and I/O to the native runtime.
-Plain WebSocket and RawSocket sessions reject stream operations. On a
-QUIC/WebTransport connection, use its first authenticated WAMP session for RPC
-streams; additional machine realms need dedicated connections. WAMP protocol
-options, procedure authorization and stream-reference binding remain unchanged.
+Plain WebSocket and RawSocket sessions reject stream operations. Every session on a
+QUIC/WebTransport connection supports RPC streams; on WebRTC only the first one does.
+WAMP protocol options, procedure authorization and stream-reference binding remain unchanged.

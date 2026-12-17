@@ -129,15 +129,22 @@ impl Connection {
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
         let session = Session::new(details, peer, serializer);
         #[cfg(feature = "rpc-streams")]
-        let session = if let Some(mut primary) = primary {
-            *primary = true;
+        let session = {
+            let secondary = primary.is_none().then(|| session.details().id());
+            if let Some(mut primary) = primary {
+                *primary = true;
+            }
             let connection = self.clone();
             session.with_stream_opener(Arc::new(move || {
                 let connection = connection.clone();
-                Box::pin(async move { Ok(Box::new(connection.open_raw().await?) as super::rawsocket::BoxStream) })
+                Box::pin(async move {
+                    let mut stream: super::rawsocket::BoxStream = Box::new(connection.open_raw().await?);
+                    if let Some(id) = secondary {
+                        super::rpc_streams::identify(&mut stream, id).await?;
+                    }
+                    Ok(stream)
+                })
             }))
-        } else {
-            session
         };
         Ok(session)
     }
@@ -290,6 +297,7 @@ impl Listener {
                                 #[cfg(feature = "rpc-streams")]
                                 rpc_session: Arc::new(Mutex::new(false)),
                             };
+                            let sessions = super::multiplex::ConnectionSessions::new(authenticated);
                             let mut identified = false;
                             let mut pending_notification = None;
                             let mut streams = tokio::task::JoinSet::new();
@@ -319,12 +327,12 @@ impl Listener {
                                         let router = router.clone();
                                         let raw = raw.clone();
                                         let serializers = serializers.clone();
-                                        let auth = authenticated.clone();
+                                        let sessions = sessions.clone();
                                         streams.spawn(async move {
                                             let _ = super::multiplex::serve_stream(
                                                 router,
                                                 Box::new(Stream { send, recv }),
-                                                auth,
+                                                sessions,
                                                 Some(raw),
                                                 &serializers,
                                             )

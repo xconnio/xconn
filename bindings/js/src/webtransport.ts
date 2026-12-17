@@ -3,6 +3,7 @@ import { ProtocolError } from "./exception.js";
 import { getNative, rustCall } from "./native.js";
 import { connectPeer, payloadBytes } from "./peer.js";
 import type { MessagePeer } from "./peer.js";
+import { identifyStream } from "./rpc-streams.js";
 import { getSubProtocol } from "./serializers.js";
 import type { Payload, Serializer } from "./serializers.js";
 import { Session } from "./session.js";
@@ -232,7 +233,7 @@ export class WebTransportConnection {
     }
 
     openSession(realm: string, options: ClientOptions = {}): Promise<Session> {
-        const streamOpener = this.rpcSessionOpened ? undefined : () => this.openStream();
+        const secondary = this.rpcSessionOpened;
         this.rpcSessionOpened = true;
         return connectPeer(
             async (serializer, signal) => {
@@ -258,7 +259,15 @@ export class WebTransportConnection {
             },
             realm,
             options,
-            (base, config) => new Session(base, { ...config, streamOpener }),
+            (base, config) =>
+                new Session(base, {
+                    ...config,
+                    streamOpener: async () => {
+                        const stream = await this.openStream();
+                        if (secondary) await identifyStream(stream, base.getSessionDetails().sessionID);
+                        return stream;
+                    },
+                }),
         );
     }
 

@@ -205,7 +205,7 @@ pub async fn serve_with_serializers(router: Router, stream: BoxStream, serialize
     let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, ::yamux::Mode::Server);
     #[cfg(feature = "rpc-streams")]
-    let (authenticated, _) = watch::channel(None);
+    let sessions = super::multiplex::ConnectionSessions::new(watch::channel(None).0);
     let mut streams = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -214,10 +214,10 @@ pub async fn serve_with_serializers(router: Router, stream: BoxStream, serialize
                 let router = router.clone();
                 let serializers = serializers.clone();
                 #[cfg(feature = "rpc-streams")]
-                let authenticated = authenticated.clone();
+                let sessions = sessions.clone();
                 streams.spawn(async move {
                     #[cfg(feature = "rpc-streams")]
-                    let _ = super::multiplex::serve_stream(router, stream, authenticated, None, &serializers).await;
+                    let _ = super::multiplex::serve_stream(router, stream, sessions, None, &serializers).await;
                     #[cfg(not(feature = "rpc-streams"))]
                     serve_wamp_stream(router, stream, &serializers).await;
                 });

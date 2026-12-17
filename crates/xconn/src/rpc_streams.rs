@@ -13,6 +13,10 @@ use tokio::{
 };
 
 pub(crate) const HEADER: [u8; 4] = [0x7f, 0, 0, 0];
+/// Precedes `HEADER`, followed by the big-endian ID of the session that owns the stream.
+/// Without it, a stream belongs to the first session that joined on its connection.
+#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
+pub(crate) const SESSION_HEADER: [u8; 4] = [0x7f, 0, 0, 1];
 const KEY: &str = "io.xconn.stream.v1";
 const WAIT: Duration = Duration::from_secs(30);
 const CAPACITY: usize = 8192;
@@ -54,6 +58,15 @@ pub(crate) async fn offer(open: &StreamOpener) -> Result<(Value, BoxStream), Err
 pub(crate) async fn accept(open: &StreamOpener, value: &Value) -> Result<BoxStream, Error> {
     let token = token(value)?.ok_or_else(|| Error::new("argument is not a stream"))?;
     connect(open, token).await
+}
+
+/// Name the session that owns a new stream, for sessions after the first on a connection.
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+pub(crate) async fn identify(stream: &mut BoxStream, session: i64) -> Result<(), Error> {
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(&SESSION_HEADER);
+    header[4..].copy_from_slice(&session.to_be_bytes());
+    stream.write_all(&header).await.map_err(|e| Error::new(e.to_string()))
 }
 
 async fn connect(open: &StreamOpener, token: Token) -> Result<BoxStream, Error> {

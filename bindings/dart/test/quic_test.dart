@@ -29,6 +29,7 @@ void main() {
     await exerciseRPCStreams(first);
     final second = await connection.openSession("realm");
     addTearDown(second.close);
+    await exerciseRPCStreams(second);
     expect((await first.call("echo").arg("hello").send()).args, ["hello"]);
     await first.close();
     expect((await second.call("echo").arg(42).send()).args, [42]);

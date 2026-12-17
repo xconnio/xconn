@@ -63,13 +63,7 @@ export async function exerciseWebTransport(api, peer, variant) {
         await exerciseRPCStreams(subscriber);
         const callee = await connection.openSession("realm");
         sessions.push(callee);
-        let secondaryRejected = false;
-        try {
-            await callee.offerStream();
-        } catch {
-            secondaryRejected = true;
-        }
-        check(secondaryRejected, "secondary WAMP session accepted RPC streams");
+        await exerciseRPCStreams(callee);
         const registration = await callee
             .register("browser.wt.echo", (inv) => new api.Result(inv.args, inv.kwargs))
             .send();

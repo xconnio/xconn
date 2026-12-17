@@ -34,6 +34,19 @@ async function connect(open: StreamOpener, bytes: Uint8Array): Promise<RPCStream
     }
 }
 
+/** Names the session that owns a new stream, for sessions after the first on a connection. */
+export async function identifyStream(stream: RPCStream, sessionID: number): Promise<void> {
+    const header = new Uint8Array(12);
+    header.set([0x7f, 0, 0, 1]);
+    new DataView(header.buffer).setBigInt64(4, BigInt(sessionID));
+    try {
+        await stream.write(header);
+    } catch (error) {
+        await stream.close();
+        throw error;
+    }
+}
+
 export async function offerStream(open: StreamOpener): Promise<{ reference: unknown; stream: RPCStream }> {
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     const reference = { [key]: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("") };
