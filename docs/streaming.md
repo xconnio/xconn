@@ -1,102 +1,114 @@
-# Progressive RPCs in Rust
+# Streaming calls
 
-`send()` returns the final result. `stream()` starts an RPC and returns an
-owned `Call`. Do not append `send()` to `stream()`.
+Options, cancellation and limits for streaming calls in every language. For complete programs
+to copy, start with the [streaming call examples](progressive-calls.md).
 
-```rust,no_run
-use xconn::StreamOptions;
+WAMP calls these progressive calls, so the option names start with `progressive`. They carry
+ordinary messages. To send raw bytes such as files, use [byte streams](rpc-streams.md).
 
-# async fn example(session: &xconn::session::Session) -> Result<(), xconn::Error> {
-let call = session.call("process").arg("first").stream_with(StreamOptions {
-    progressive_input: true,
-    progressive_results: true,
-    ..Default::default()
-}).await?;
+## Start a call
 
-call.end(vec!["last".into()], Default::default()).await?;
+Use `stream()` instead of `send()`. It returns a call that you read results from. By default,
+you send one input and can receive several results.
 
-while let Some(result) = call.receive().await? {
-    println!("{:?}: progressive={}", result.args, result.is_progress());
-}
-# Ok(())
-# }
-```
-
-The blocking API uses the same methods without `.await`. Runnable examples live
-in `crates/xconn/examples`.
-
-## Independent directions
-
-By default, callers send one input and can receive multiple results.
-Set `progressive_input: true` to send multiple input chunks. Set
-`progressive_results: false` to request only the final response. The stream
-options override conflicting `progress` and `receive_progress` request options.
-
-The builder's initial arguments are sent immediately. `write` adds an intermediate
-input chunk; `end` sends the final input chunk. A final input may be empty.
-Results can continue after `end`. A peer may also return a final result early,
-in which case further writes fail.
-
-`receive` delivers requested progressive results and exactly one final result,
-then `None`. `Result::is_progress()` identifies intermediate replies. Application
-errors retain their URI, arguments, and keyword arguments in `Error.application`.
-
-## Callee behavior
-
-For an intermediate input, return `Result::no_result()` to keep the invocation
-active. Send intermediate replies with `InvocationContext::send_progress`, and
-return a normal `Result` to complete the invocation. The callee can inspect the
-invocation details to determine whether the caller requested progressive results.
-
-## Ownership and cancellation
-
-The last call handle cancels unfinished work on drop. Call `cancel()` to cancel
-explicitly. Cancellation requests WAMP `killnowait`; cancellation and cleanup
-are idempotent. Receiving can run concurrently with sending, but only one receive
-may be pending. A dropped Rust receive future does not itself cancel the call.
-
-Dropping the last handle to a callee session cancels its active invocations.
-Tasks waiting on `InvocationContext::cancelled()` wake when the session ends.
-
-`StreamOptions.timeout` covers startup and result waiting, including the period
-after the final input. Zero disables the duration timeout. The result buffer
-defaults to 32 frames and accepts sizes from 1 through 65536. Overflow fails and
-cancels the call; it does not silently discard results or block unrelated session
-traffic. Producers of many chunks should receive concurrently.
-
-## Request IDs
-
-After a caller starts using progressive input, new call IDs must increase for
-the session lifetime. Continuations keep the original ID. The dealer discards
-late chunks after completion without creating another invocation or sending a
-second final reply. It retains one watermark per progressive caller, removed
-when the session leaves. Basic-only callers can reuse completed request IDs.
-
-The runtime allocates and sends new call IDs under an ordering guard. An
-exhausted or wrapped call ID sequence requires a new session.
-
-Progressive RPCs are separate from multiplexed transport byte streams.
-
-## Language bindings
-
-Start the call with `stream()` (`Stream()` in Go). Each binding lets you
-configure input and results independently. The default is one input with
-progressive results. A final-only call still reports success or an application
-error.
-
-| Binding | Default stream | Progressive input with final result only |
+| Language | Several results (default) | Several inputs and results |
 | --- | --- | --- |
-| Python asyncio | `await request.stream()` | `await request.stream(progressive_input=True, progressive_results=False)` |
-| Python blocking | `request.stream()` | `request.stream(progressive_input=True, progressive_results=False)` |
-| Go | `request.Stream()` / `request.StreamContext(ctx)` | `request.Stream(xconn.StreamOptions{ProgressiveInput: true, Results: xconn.ResultsFinalOnly})` |
-| Dart | `await request.stream()` | `await request.stream(progressiveInput: true, progressiveResults: false)` |
-| JavaScript | `await request.stream()` | `await request.stream({progressiveInput: true, progressiveResults: false})` |
+| Rust | `.stream()` | `.stream_with(StreamOptions { progressive_input: true, ..Default::default() })` |
+| Go | `.Stream()` | `.Stream(xconn.StreamOptions{ProgressiveInput: true})` |
+| Python | `.stream()` | `.stream(progressive_input=True)` |
+| Dart | `.stream()` | `.stream(progressiveInput: true)` |
+| JavaScript | `.stream()` | `.stream({ progressiveInput: true })` |
 
-Go accepts zero or one variadic `StreamOptions` value. Its zero-value result mode
-requests progress; `ResultsFinalOnly` disables it. Enable progressive results
-alongside progressive input for a duplex call.
+To send several inputs but receive only the final result, also turn off progressive results:
 
-Python supports context managers; Go callers should defer `call.Close()`.
-Dart and JS expose async result iteration and explicit `close()` methods. Close
-unfinished calls when stopping consumption. Per-language examples and cancellation
-rules live in the [binding READMEs](https://github.com/xconnio/xconn/tree/main/bindings).
+| Language | Option |
+| --- | --- |
+| Rust | `progressive_results: false` |
+| Go | `Results: xconn.ResultsFinalOnly` |
+| Python | `progressive_results=False` |
+| Dart | `progressiveResults: false` |
+| JavaScript | `progressiveResults: false` |
+
+In Rust, these options override conflicting `progress` and `receive_progress` request options.
+
+## Send input
+
+The arguments you start the call with are the first input. After that:
+
+- `write` sends another input.
+- `end` sends the last one, which may be empty.
+
+Results can keep arriving after `end`. The service may also finish early, and then further
+writes fail.
+
+## Receive results
+
+`receive` returns each intermediate result, then one final result. After that it returns `None`
+in Rust and Python, `null` in Dart and JavaScript, and `io.EOF` in Go. Only one `receive` can
+wait at a time, but you can send input while it waits.
+
+An application error from the service keeps its URI and arguments. See
+[received values and errors](results.md#received-values-and-errors).
+
+## Handle a streaming call
+
+The service's handler runs once for each input:
+
+- Send an intermediate result with `send_progress` in Rust and Python, `SendProgress` in Go, or
+  `sendProgress` in Dart and JavaScript.
+- The invocation's `progress` detail is true while more inputs are coming. Finish those runs
+  without a result.
+- For the last input, return a normal result. This completes the call.
+
+To finish a run without a result:
+
+| Language | Return |
+| --- | --- |
+| Rust | `Result::no_result()` |
+| Go | `xconn.NewResultError(xconn.ErrNoResult)` |
+| Python | `None` |
+| Dart | `null` |
+| JavaScript | Nothing (`return;`) |
+
+## Cancel a call
+
+Call `cancel()` to stop early. The router tells the service to stop, and the caller doesn't
+wait for it. Cancelling more than once is safe.
+
+Release a call that you stop reading before its final result:
+
+| Language | How |
+| --- | --- |
+| Rust | Drop the last handle to the call |
+| Go | `defer call.Close()` |
+| Python | Use the call in a `with` or `async with` block |
+| Dart | `await call.close()` |
+| JavaScript | `await call.close()` |
+
+In a Rust service, `InvocationContext::cancelled()` returns when the call is cancelled or
+finished, or when the session ends.
+
+## Limits
+
+**Timeout.** Rust, Python and Dart have a `timeout` option that covers the whole call, including
+the wait after the last input. There's none by default. In Go, pass a context with a deadline to
+`StreamContext`. In JavaScript, call `.timeout(milliseconds)` before `.stream()`.
+
+**Buffer.** A call holds up to 32 results that you haven't read yet. If more arrive, the call
+fails and is cancelled, so no result is lost silently. Read results while you send many inputs,
+or raise the limit, up to 65536:
+
+| Language | Option |
+| --- | --- |
+| Rust | `buffer_size` |
+| Go | `BufferSize` |
+| Python | `buffer_size` |
+| Dart | `bufferSize` |
+| JavaScript | `bufferSize` |
+
+## Call IDs
+
+You only need this if you write your own WAMP client. Once a caller has sent several inputs in
+one call, each new call ID in that session must be higher than the last. Later inputs reuse
+their call's ID, and the router ignores inputs that arrive after the call has finished. A
+session that runs out of call IDs has to reconnect.

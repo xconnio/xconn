@@ -5,7 +5,7 @@ publish/subscribe messaging, adding byte streams tied to RPCs, service bridging,
 and direct WebRTC connectivity.
 
 Built in Rust, it provides one shared implementation with native APIs for Rust,
-Go, Python, Dart/Flutter, and browser JavaScript/TypeScript.
+Go, Python, Dart, and browser JavaScript.
 
 Use it to build distributed services, device management, remote tools, or
 applications that need both structured messages and continuous data transfer.
@@ -13,14 +13,14 @@ applications that need both structured messages and continuous data transfer.
 ## Capabilities
 
 - **RPC and pub/sub:** call procedures across services, publish events, and
-  stream progressive call inputs and results.
+  stream call inputs and results.
 - **Streams tied to RPCs:** an XConn extension for passing byte streams as
   arguments or results, supporting uploads, downloads, and interactive sessions.
 - **Routed and direct connections:** bridge services through routers or connect
   directly over WebRTC, with WAMP-based signaling and trickle ICE.
 - **Multiple transports:** WebSocket, RawSocket, QUIC, WebTransport, and yamux,
   with TCP and Unix socket options where applicable.
-- **Authentication and codecs:** anonymous, ticket, WAMP-CRA, and cryptosign
+- **Authentication and codecs:** anonymous, ticket, challenge response, and cryptosign
   authentication; JSON, CBOR, and MessagePack serialization.
 
 ## How it works
@@ -54,8 +54,8 @@ WebSocket and RawSocket; byte streams require a stream-capable transport.
 | [Rust](crates/xconn) | [`xconn`](https://crates.io/crates/xconn) | Async and blocking clients and routers |
 | [Go](bindings/go) | [`bindings/go`](https://pkg.go.dev/github.com/xconnio/xconn/bindings/go) | Context-aware clients and routers |
 | [Python](bindings/python) | [`xconn`](https://pypi.org/project/xconn/) | Blocking and asyncio clients |
-| [Dart / Flutter](bindings/dart) | [`xconn`](https://pub.dev/packages/xconn) | Future-based native clients |
-| [JavaScript / TypeScript](bindings/js) | [`@xconnio/xconn`](https://www.npmjs.com/package/@xconnio/xconn) | Promise-based browser clients |
+| [Dart](bindings/dart) | [`xconn`](https://pub.dev/packages/xconn) | Future-based native clients |
+| [JavaScript](bindings/js) | [`@xconnio/xconn`](https://www.npmjs.com/package/@xconnio/xconn) | Promise-based browser clients |
 
 Python wheels include the native runtime. Dart downloads it automatically during
 builds. Go uses a one-time [native SDK installation](docs/native-install.md).
@@ -87,6 +87,6 @@ make run
 ```
 
 Browse the [documentation](docs/README.md) or read about [RPC byte streams](docs/rpc-streams.md),
-[progressive calls](docs/streaming.md), [service bridges](docs/services.md),
+[streaming calls](docs/streaming.md), [service bridges](docs/services.md),
 [event history](docs/event-history.md), [probing](docs/probe.md),
 [subscription guards](docs/subscription-guards.md), and the [project's origins](docs/consolidation.md).

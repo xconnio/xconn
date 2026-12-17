@@ -91,7 +91,7 @@ This prints `Hello, WebSocket!`:
 
     Run it with `dart run bin/websocket.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="websocket.mjs"
     import { connect } from "@xconnio/xconn";

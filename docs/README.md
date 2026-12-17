@@ -4,8 +4,8 @@ XConn is an open-source connectivity toolkit for distributed applications. It gi
 services, devices and apps remote procedure calls, publish/subscribe messaging and byte
 streams, either routed through a server or directly between peers.
 
-It has a shared core written in Rust, with APIs for Rust, Go, Python, Dart/Flutter and
-JavaScript/TypeScript.
+It has a shared core written in Rust, with APIs for Rust, Go, Python, Dart and
+JavaScript.
 
 ## 1. Run a router
 
@@ -73,13 +73,11 @@ On another system, see [Run a router](router.md).
     dart pub add xconn
     ```
 
-    In a Flutter app, run `flutter pub add xconn` instead.
+    More: [Dart setup](languages/dart.md).
 
-    More: [Dart and Flutter setup](languages/dart.md).
+=== "JavaScript"
 
-=== "JavaScript / TypeScript"
-
-    Install from npm. TypeScript types are included:
+    Install from npm:
 
     ```sh
     npm install @xconnio/xconn
@@ -106,7 +104,7 @@ Each example is a complete program you can copy and run:
 
 - [RPC](rpc.md): call a procedure in another program
 - [Pub/Sub](pubsub.md): send events to every subscriber
-- [Progressive calls](progressive-calls.md): get progress, or send input in chunks
+- [Streaming calls](progressive-calls.md): get progress, or send input in chunks
 - [Serializers](serializers.md): choose how messages are encoded
 
 ## Go further

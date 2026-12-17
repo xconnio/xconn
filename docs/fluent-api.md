@@ -4,8 +4,8 @@ A builder configures a request locally. To submit a call, registration,
 subscription or publication, use `send()` in Python, JavaScript, Dart and Rust.
 Go provides `Send()` and `SendContext(ctx)`.
 
-For progressive RPCs, use `stream()` to start the call and obtain a handle.
-See the [streaming API](streaming.md) for input, results and cancellation.
+For streaming calls, use `stream()` to start the call and obtain a handle.
+See the [streaming call reference](streaming.md) for input, results and cancellation.
 
 | Language | Example |
 | --- | --- |

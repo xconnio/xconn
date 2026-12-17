@@ -116,7 +116,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
 
     Run it with `dart run bin/cryptosign.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="cryptosign.mjs"
     import { connectCryptosign } from "@xconnio/xconn";

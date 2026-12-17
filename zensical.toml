@@ -47,7 +47,7 @@ nav = [
   ] },
   { "Reference" = [
     { "Sending requests" = "fluent-api.md" },
-    { "Progressive calls" = "streaming.md" },
+    { "Streaming calls" = "streaming.md" },
     { "Results" = "results.md" },
     { "Reading payloads" = "payload.md" },
     { "Slow consumers" = "slow-consumers.md" },

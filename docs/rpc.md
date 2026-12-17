@@ -110,7 +110,7 @@ Start this first. It keeps running and answers calls:
 
     Run it with `dart run bin/callee.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
@@ -212,7 +212,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
     Run it with `dart run bin/caller.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="caller.mjs"
     import { connect } from "@xconnio/xconn";

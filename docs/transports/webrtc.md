@@ -200,7 +200,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
 
     Run it with `dart run bin/webrtc.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="webrtc.mjs"
     import { connect, WebRTCConnection } from "@xconnio/xconn";

@@ -104,7 +104,7 @@ This prints `Logged in as alice`:
 
     Run it with `dart run bin/ticket.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="ticket.mjs"
     import { connectTicket } from "@xconnio/xconn";

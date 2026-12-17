@@ -146,7 +146,7 @@ This prints `Hello, WebTransport!`:
 
     Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem dart run bin/webtransport.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="webtransport.mjs"
     import { WebTransportConnection } from "@xconnio/xconn";

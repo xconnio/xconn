@@ -1,8 +1,8 @@
-# WAMP-CRA
+# Challenge Response
 
-WAMP-CRA is a challenge-response login. The router sends a random challenge, and the client
-signs it with a secret they share. The secret itself never crosses the network, but the router
-has to store it.
+The router sends a random challenge, and the client signs it with a secret they share. The
+secret itself never crosses the network, but the router has to store it. In the APIs, this
+method is called WAMP-CRA.
 
 ## Set up the router
 
@@ -104,7 +104,7 @@ This prints `Logged in as bob`:
 
     Run it with `dart run bin/wampcra.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="wampcra.mjs"
     import { connectCRA } from "@xconnio/xconn";

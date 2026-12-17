@@ -41,7 +41,7 @@ fn main() -> Result<(), xconn::Error> {
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Progressive calls](../progressive-calls.md)
+- [Streaming calls](../progressive-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [Embed a router and set permissions](https://github.com/xconnio/xconn/tree/main/crates/xconn#router)

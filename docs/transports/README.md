@@ -22,7 +22,7 @@ Byte streams let a call carry files or other raw data. See
 
 ## Language support
 
-| Transport | Rust | Go | Python | Dart / Flutter | JavaScript |
+| Transport | Rust | Go | Python | Dart | JavaScript |
 | --- | --- | --- | --- | --- | --- |
 | WebSocket | Yes | Yes | Yes | Yes | Yes |
 | RawSocket | Yes | Yes | Yes | Yes | No |

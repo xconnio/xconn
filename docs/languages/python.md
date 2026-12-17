@@ -52,7 +52,7 @@ asyncio.run(main())
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Progressive calls](../progressive-calls.md)
+- [Streaming calls](../progressive-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [QUIC, WebTransport and WebRTC in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#quic-connections)

@@ -1,4 +1,4 @@
-# Dart and Flutter
+# Dart
 
 The same package works in Dart programs and in Flutter apps on mobile and desktop. For
 Flutter Web, use the [JavaScript package](javascript.md).
@@ -41,7 +41,7 @@ Windows and Intel Macs aren't supported yet.
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Progressive calls](../progressive-calls.md)
+- [Streaming calls](../progressive-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [QUIC, WebTransport and WebRTC in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#quic)

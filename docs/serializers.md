@@ -172,7 +172,7 @@ This program starts a service, then calls it with each serializer in turn:
 
     Run it with `dart run bin/serializers.dart`.
 
-=== "JavaScript / TypeScript"
+=== "JavaScript"
 
     ```js title="serializers.mjs"
     import { CBORSerializer, connect, JSONSerializer, MsgPackSerializer, Result } from "@xconnio/xconn";
