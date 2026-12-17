@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # CI helpers are standalone scripts rather than an installed package.
 sys.path.insert(0, str(ROOT / "ci"))
 from prepare_dart_release import TARGETS, sdk_metadata  # noqa: E402
-from prepare_release import CRATES, prepare_release  # noqa: E402
-from release_version import check_versions, release_version  # noqa: E402
+from prepare_release import prepare_release  # noqa: E402
+from release_version import CRATES, check_versions, release_version  # noqa: E402
 
 
 class ReleaseVersionTests(unittest.TestCase):
@@ -28,7 +28,6 @@ class ReleaseVersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = {
-                "crates/xconn-cli/Cargo.toml": 'version = "0.1.5"\n',
                 "bindings/ffi/Cargo.toml": 'version = "0.1.5"\n',
                 "bindings/python/pyproject.toml": 'version = "0.1.5"\n',
                 "bindings/dart/pubspec.yaml": "version: 0.1.5\n",
@@ -38,7 +37,7 @@ class ReleaseVersionTests(unittest.TestCase):
                     {"version": "0.1.5", "packages": {"": {"version": "0.1.5"}}}
                 ),
             }
-            for crate in ["wampproto", "xconn-framing", "xconn-crypto", "xconn"]:
+            for crate in CRATES:
                 files[f"crates/{crate}/Cargo.toml"] = 'version = "0.1.5"\n'
             for filename, text in files.items():
                 path = root / filename
@@ -97,11 +96,12 @@ class ReleasePreparationTests(unittest.TestCase):
                 self.assertEqual(updated_npm["packages"][name], package)
         for language in ("js", "python", "dart"):
             self.assertIn(f"## {self.version}\n", (self.root / f"bindings/{language}/CHANGELOG.md").read_text())
-        for name in (*CRATES, "xconn-cli", "xconn-ffi"):
+        for name in (*CRATES, "xconn-ffi"):
             self.assertIn(f'[[package]]\nname = "{name}"\nversion = "{self.version}"\n', updated_lock)
         for relative in (
             "crates/xconn/Cargo.toml",
-            "crates/xconn-cli/Cargo.toml",
+            "crates/xconn-core/Cargo.toml",
+            "crates/xconn-iam/Cargo.toml",
             "crates/xconn-webrtc/Cargo.toml",
             "bindings/runtime/Cargo.toml",
             "bindings/js/wasm/Cargo.toml",
@@ -260,6 +260,9 @@ class CratePublicationTests(unittest.TestCase):
                 [
                     "publish --locked -p xconn-framing",
                     "publish --locked -p xconn-crypto",
+                    "publish --locked -p xconn-core",
+                    "publish --locked -p xconn-iam",
+                    "publish --locked -p xconn-webrtc",
                     "publish --locked -p xconn",
                 ],
             )

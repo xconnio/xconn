@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs the xconn snap from a release build: the one given, or one built here.
-# The snap's version is xconn-cli's, with the commit appended unless it is tagged v<version>.
+# The snap's version is xconn's, with the commit appended unless it is tagged v<version>.
 # SNAPCRAFT and SNAPCRAFT_ARGS change how snapcraft runs; the snap is written to target/snap.
 # SNAP_COMMIT names the commit the version gets when HEAD isn't it, as in a pull request's merge.
 set -euo pipefail
@@ -8,7 +8,7 @@ binary=${1:+$(realpath "$1")}
 cd "$(dirname "$0")/.."
 
 if [ -z "$binary" ]; then
-  cargo build --locked --release -p xconn-cli
+  cargo build --locked --release -p xconn --features cli
   binary=target/release/xconn
 fi
 
@@ -20,7 +20,7 @@ if [ -n "$needed" ] && [ "$(printf '%s\n%s\n' "$needed" "$max_glibc" | sort -V |
   exit 1
 fi
 
-version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/xconn-cli/Cargo.toml)
+version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/xconn/Cargo.toml)
 revision=${SNAP_COMMIT:-$(git rev-parse --verify HEAD)}
 if [ -z "$(git tag --points-at "$revision" --list "v$version")" ]; then
   version="$version+${revision:0:6}"

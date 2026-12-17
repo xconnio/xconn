@@ -110,7 +110,11 @@ jobs:
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn --no-default-features --features sync
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
-        run: cargo check --locked -p xconn-cli
+        run: |
+          cargo check --locked -p xconn --no-default-features --features mio,tokio,tokio-tungstenite,futures-util,async-trait
+          cargo check --locked -p xconn --no-default-features --features iam
+          cargo check --locked -p xconn --no-default-features --features webrtc
+          cargo check --locked -p xconn --features cli --bin xconn
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn-iam --no-default-features --features sqlite
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
@@ -171,11 +175,13 @@ jobs:
           retention-days: 1
           compression-level: 0
       # Separate from the SDK's build, so cargo doesn't merge the CLI's features into the SDK.
-      - run: cargo build --locked --release -p xconn-cli
+      - run: |
+          cargo install --locked --path crates/xconn --features cli --root target/cli
+          target/cli/bin/xconn --help
       - uses: actions/upload-artifact@v4
         with:
           name: linux-cli
-          path: target/release/xconn
+          path: target/cli/bin/xconn
           retention-days: 1
 
   snap:
@@ -262,7 +268,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-test-helpers
-      - run: cargo build --locked -p xconn-cli
+      - run: cargo build --locked -p xconn --features cli
       - run: cargo build --locked -p xconn --features services --example discovery --example streaming_peer
       - run: cargo build --locked -p xconn-binding-runtime --all-features --example transport_peer
       - run: >-

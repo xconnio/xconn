@@ -76,7 +76,7 @@ uv venv target/python-release-venv
 uv pip install --python target/python-release-venv/bin/python target/python-dist/xconn-*.whl
 uv pip install --python target/python-release-venv/bin/python pytest pytest-asyncio ruff==0.17.1
 
-cargo build -p xconn-cli
+cargo build -p xconn --features cli
 target/python-release-venv/bin/python -m pytest bindings/python/tests
 ```
 

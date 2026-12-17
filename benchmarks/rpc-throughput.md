@@ -38,4 +38,4 @@ taskset -c 8,10,12,14 $bench rs://127.0.0.1:PORT 4 1 64 int 2048 msgpack 8
 
 The CSV then describes the client process; use the same realm count on both sides.
 
-For the CLI, see the throughput section of `crates/xconn-cli/README.md`.
+For the CLI, see the throughput section of `crates/xconn/CLI.md`.

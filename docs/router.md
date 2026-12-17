@@ -14,7 +14,7 @@ sudo snap install xconn
 On other systems, build it with [Rust](https://rustup.rs/):
 
 ```sh
-cargo install --locked --git https://github.com/xconnio/xconn xconn-cli
+cargo install xconn --features cli
 ```
 
 ## Start
@@ -51,7 +51,7 @@ xconn call com.example.echo hello
 - [Try the examples](rpc.md)
 - [Require clients to log in](authentication/README.md)
 
-See the [command-line reference](https://github.com/xconnio/xconn/blob/main/crates/xconn-cli/README.md)
+See the [command-line reference](https://github.com/xconnio/xconn/blob/main/crates/xconn/CLI.md)
 for TLS, other transports, permissions and accounts. You can also embed a router in a
 [Rust](https://github.com/xconnio/xconn/tree/main/crates/xconn#router) or
 [Go](https://github.com/xconnio/xconn/tree/main/bindings/go#embedded-router) program.
