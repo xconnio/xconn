@@ -365,6 +365,7 @@ enum Action {
     Subscribe,
     History,
     Probe,
+    Guard,
 }
 
 impl From<Action> for router::Action {
@@ -376,6 +377,7 @@ impl From<Action> for router::Action {
             Action::Subscribe => Self::Subscribe,
             Action::History => Self::History,
             Action::Probe => Self::Probe,
+            Action::Guard => Self::Guard,
         }
     }
 }
@@ -1752,13 +1754,14 @@ realms: {{realm1: {{roles: {{admin: [{{uri: '', allow: [call]}}]}}, users: [{use
 
     #[test]
     fn role_rules_keep_the_configured_actions_and_uri_matching() {
-        use router::Action::{Call, Publish, Register, Subscribe};
+        use router::Action::{Call, Guard, Publish, Register, Subscribe};
 
         let role: Role = serde_saphyr::from_str(
             "name: app
 permissions:
   - {uri: news., allow: [publish, subscribe]}
-  - {uri: echo, match: exact, allow: [call, register]}",
+  - {uri: echo, match: exact, allow: [call, register]}
+  - {uri: orders., allow: [publish, guard]}",
         )
         .unwrap();
         let rules = role.rules().unwrap();
@@ -1768,6 +1771,9 @@ permissions:
         assert!(rules[1].allows(Call, "echo"));
         assert!(rules[1].allows(Register, "echo"));
         assert!(!rules[1].allows(Call, "echo.other"));
+        assert!(rules[2].allows(Guard, "orders.1"));
+        assert!(!rules[2].allows(Subscribe, "orders.1"));
+        assert!(!rules[0].allows(Guard, "news.item"));
     }
 
     #[test]
