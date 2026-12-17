@@ -15,7 +15,7 @@
 - Docs in `docs/` describe current behavior. A change to that behavior updates the doc in the
   same change.
 - Slow consumers, queue limits, write deadlines, keepalive and call timeouts in
-  `crates/xconn/src/router.rs` are described in `docs/slow-consumers.md`, including its TODO list.
+  `crates/xconn-core/src/router.rs` are described in `docs/slow-consumers.md`, including its TODO list.
 
 ## Validation
 Before finishing:

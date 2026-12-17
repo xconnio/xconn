@@ -4081,25 +4081,16 @@ version = "0.9.4"
 dependencies = [
  "async-trait",
  "futures-util",
- "mio",
  "quinn",
  "rcgen",
  "rustls",
- "rustls-native-certs",
- "rustls-platform-verifier",
- "socket2",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "tokio-util",
- "tracing",
  "tracing-subscriber",
  "tungstenite",
- "url",
  "wampproto",
- "wtransport",
- "xconn-crypto",
- "yamux",
+ "xconn-core",
 ]
 
 [[package]]
@@ -4118,7 +4109,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
- "xconn",
+ "xconn-core",
  "xconn-webrtc",
 ]
 
@@ -4171,6 +4162,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "xconn-core"
+version = "0.9.4"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "mio",
+ "quinn",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier",
+ "socket2",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite",
+ "url",
+ "wampproto",
+ "wtransport",
+ "xconn-crypto",
+ "yamux",
+]
+
+[[package]]
 name = "xconn-crypto"
 version = "0.9.4"
 dependencies = [
@@ -4200,7 +4218,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-iam"
-version = "0.8.1"
+version = "0.9.4"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4211,7 +4229,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
- "xconn",
+ "xconn-core",
 ]
 
 [[package]]
@@ -4225,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-webrtc"
-version = "0.1.0"
+version = "0.9.4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4235,7 +4253,7 @@ dependencies = [
  "tokio",
  "uuid",
  "webrtc",
- "xconn",
+ "xconn-core",
  "xconn-framing",
 ]
 
