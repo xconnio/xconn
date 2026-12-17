@@ -112,7 +112,7 @@ order between calls made without awaiting each other.
 
 In browsers, `ManagedPeer` borrows an open hub session, and `sessionFor(procedure)`
 selects the session for each new operation. See the
-[JavaScript README](../bindings/js/README.md#managed-direct-connections).
+[JavaScript README](https://github.com/xconnio/xconn/blob/main/bindings/js/README.md#managed-direct-connections).
 
 ## Lifecycle and fallback
 

@@ -1,0 +1,35 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', zensical.toml, Makefile, .github/workflows/docs.yaml]
+  pull_request:
+    paths: ['docs/**', zensical.toml, Makefile, .github/workflows/docs.yaml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.8.10'
+      - run: make build-site
+      # Vercel only hosts the built files; docs/vercel.json is copied into site/ by the build.
+      - name: Deploy docs.xconn.io
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: npx --yes vercel@69 deploy site --prod --yes --token "$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_DOCS_PROJECT_ID }}

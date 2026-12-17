@@ -88,7 +88,7 @@ The change intentionally removes Python's old Result string/numeric coercions,
 Dart's fractional truncation, and Go's fractional truncation/string-to-bytes
 conversion. Invocation/Event access no longer differs from Result access.
 
-The shared acceptance matrix lives in [tests/payload/cases.json](../tests/payload/cases.json).
+The shared acceptance matrix lives in [tests/payload/cases.json](https://github.com/xconnio/xconn/blob/main/tests/payload/cases.json).
 Each language checks positional/keyword parsing, typed defaults, missing indices
 and keys, binary/container distinctions, 64-bit bounds and non-finite numbers.
 The JS suite runs in Node and Chromium. Rust aliases Invocation and Event to the

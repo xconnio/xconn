@@ -80,6 +80,12 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 ```
 
+Preview the documentation site at http://localhost:8000 (needs [uv](https://docs.astral.sh/uv/)):
+
+```sh
+make run
+```
+
 Browse the [documentation](docs/README.md) or read about [RPC byte streams](docs/rpc-streams.md),
 [progressive calls](docs/streaming.md), [service bridges](docs/services.md),
 [event history](docs/event-history.md), [probing](docs/probe.md),
