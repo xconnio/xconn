@@ -107,6 +107,114 @@ impl MatchPolicy {
             },
         }
     }
+
+    /// True when some URI matches both patterns.
+    pub fn overlaps(self, pattern: &str, policy: Self, other: &str) -> bool {
+        match (self, policy) {
+            (Self::Exact, _) => policy.matches(other, pattern),
+            (_, Self::Exact) => self.matches(pattern, other),
+            (Self::Prefix, Self::Prefix) => pattern.starts_with(other) || other.starts_with(pattern),
+            _ => match (self.steps(pattern), policy.steps(other)) {
+                (Some(a), Some(b)) => steps_overlap(&a, &b),
+                // A malformed glob matches nothing.
+                _ => false,
+            },
+        }
+    }
+
+    /// The characters a matching URI consists of, or None if no URI matches.
+    fn steps(self, pattern: &str) -> Option<Vec<Step>> {
+        let any_except = |excluded: &[char]| Atom::Class {
+            ranges: excluded.iter().map(|c| (*c, *c)).collect(),
+            negate: true,
+        };
+        let literals = |text: &str| text.chars().map(|c| Step::once(Atom::Literal(c))).collect::<Vec<_>>();
+        match self {
+            Self::Exact => Some(literals(pattern)),
+            Self::Prefix => {
+                let mut steps = literals(pattern);
+                steps.push(Step::repeated(any_except(&[])));
+                Some(steps)
+            }
+            Self::Wildcard if is_glob(pattern) => Some(
+                glob(pattern)?
+                    .into_iter()
+                    .map(|atom| match atom {
+                        Atom::Star => Step::repeated(Atom::Any),
+                        atom => Step::once(atom),
+                    })
+                    .collect(),
+            ),
+            Self::Wildcard => {
+                let mut steps = Vec::new();
+                for (i, component) in pattern.split('.').enumerate() {
+                    if i > 0 {
+                        steps.push(Step::once(Atom::Literal('.')));
+                    }
+                    if component.is_empty() {
+                        steps.push(Step::once(any_except(&['.'])));
+                        steps.push(Step::repeated(any_except(&['.'])));
+                    } else {
+                        steps.extend(literals(component));
+                    }
+                }
+                Some(steps)
+            }
+        }
+    }
+}
+
+/// One character of a pattern, or any number of them if `repeat`.
+struct Step {
+    atom: Atom,
+    repeat: bool,
+}
+
+impl Step {
+    fn once(atom: Atom) -> Self {
+        Self { atom, repeat: false }
+    }
+
+    fn repeated(atom: Atom) -> Self {
+        Self { atom, repeat: true }
+    }
+}
+
+/// Whether some text matches both patterns. Walks every reachable pair of positions, one row of
+/// `b` for each position in `a`.
+fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
+    let mut row = vec![false; b.len() + 1];
+    row[0] = true;
+    for step in a {
+        let mut next = vec![false; b.len() + 1];
+        for j in 0..=b.len() {
+            if !row[j] {
+                continue;
+            }
+            if step.repeat {
+                next[j] = true;
+            }
+            let Some(other) = b.get(j) else { continue };
+            if other.repeat {
+                row[j + 1] = true;
+            }
+            if step.atom.intersects(&other.atom) {
+                match (step.repeat, other.repeat) {
+                    (false, false) => next[j + 1] = true,
+                    (false, true) => next[j] = true,
+                    (true, false) => row[j + 1] = true,
+                    (true, true) => {}
+                }
+            }
+        }
+        if !next.contains(&true) {
+            return false;
+        }
+        row = next;
+    }
+    // The rest of `b` must be able to match nothing.
+    let rest = b.iter().rposition(|step| !step.repeat).map_or(0, |last| last + 1);
+    row[rest..].contains(&true)
 }
 
 /// The IDs of the registrations or subscriptions that a session left, in order, and how many
@@ -129,6 +237,50 @@ impl Atom {
             Self::Literal(v) => *v == c,
             Self::Class { ranges, negate } => ranges.iter().any(|(lo, hi)| *lo <= c && c <= *hi) != *negate,
         }
+    }
+
+    /// Whether some character matches both.
+    fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Literal(c), atom) | (atom, Self::Literal(c)) => atom.matches(*c),
+            _ => {
+                let other = other.ranges();
+                self.ranges()
+                    .iter()
+                    .any(|(lo, hi)| other.iter().any(|(start, end)| lo <= end && start <= hi))
+            }
+        }
+    }
+
+    /// The code points that match, as inclusive ranges.
+    fn ranges(&self) -> Vec<(u32, u32)> {
+        let (ranges, negate) = match self {
+            Self::Star => return Vec::new(),
+            Self::Any => (&[('/', '/')][..], true),
+            Self::Literal(c) => (&[(*c, *c)][..], false),
+            Self::Class { ranges, negate } => (ranges.as_slice(), *negate),
+        };
+        let mut ranges: Vec<_> = ranges
+            .iter()
+            .map(|(lo, hi)| (*lo as u32, *hi as u32))
+            .filter(|(lo, hi)| lo <= hi)
+            .collect();
+        if !negate {
+            return ranges;
+        }
+        ranges.sort_unstable();
+        let mut next = 0;
+        let mut rest = Vec::new();
+        for (lo, hi) in ranges {
+            if next < lo {
+                rest.push((next, lo - 1));
+            }
+            next = next.max(hi + 1);
+        }
+        if next <= char::MAX as u32 {
+            rest.push((next, char::MAX as u32));
+        }
+        rest
     }
 }
 
@@ -196,9 +348,13 @@ fn glob(pattern: &str) -> Option<Vec<Atom>> {
     Some(out)
 }
 
+fn is_glob(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '[', '\\'])
+}
+
 /// Empty dot-components match one component. Legacy Go path globs are accepted too.
 pub fn wildcard_match(pattern: &str, uri: &str) -> bool {
-    if !pattern.contains(['*', '?', '[', '\\']) {
+    if !is_glob(pattern) {
         let p: Vec<_> = pattern.split('.').collect();
         let u: Vec<_> = uri.split('.').collect();
         return p.len() == u.len() && p.iter().zip(u).all(|(p, u)| !u.is_empty() && (p.is_empty() || *p == u));
@@ -234,4 +390,93 @@ pub fn wildcard_match(pattern: &str, uri: &str) -> bool {
     }
 
     i == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MatchPolicy,
+        MatchPolicy::{Exact, Prefix, Wildcard},
+    };
+
+    #[test]
+    fn overlapping_patterns_share_a_uri() {
+        type Pattern = (MatchPolicy, &'static str);
+        let cases: &[(Pattern, Pattern, bool)] = &[
+            ((Exact, "com.a"), (Exact, "com.a"), true),
+            ((Exact, "com.a"), (Exact, "com.b"), false),
+            ((Exact, "com.a"), (Prefix, "com."), true),
+            ((Exact, "com.a"), (Wildcard, "com."), true),
+            ((Exact, "com."), (Wildcard, "com."), false),
+            ((Prefix, "com."), (Prefix, "com.a."), true),
+            ((Prefix, "com.a"), (Prefix, "com.b"), false),
+            ((Prefix, ""), (Wildcard, "a..b"), true),
+            ((Prefix, "com.orders."), (Wildcard, "com.orders..updates"), true),
+            ((Prefix, "com.orders.1.up"), (Wildcard, "com.orders..updates"), true),
+            ((Prefix, "com.orders.1.s"), (Wildcard, "com.orders..updates"), false),
+            (
+                (Prefix, "com.orders.1.updates."),
+                (Wildcard, "com.orders..updates"),
+                false,
+            ),
+            ((Prefix, "com.orders.."), (Wildcard, "com.orders..updates"), false),
+            (
+                (Wildcard, "com.orders..status"),
+                (Wildcard, "com.orders..updates"),
+                false,
+            ),
+            ((Wildcard, "com..updates"), (Wildcard, "com.orders."), true),
+            ((Wildcard, "com..updates"), (Wildcard, "com.orders"), false),
+            ((Wildcard, "com."), (Wildcard, "com."), true),
+            // Globs. `*` crosses dots but not slashes.
+            ((Wildcard, "com.*.updates"), (Wildcard, "com.orders..updates"), true),
+            ((Wildcard, "com.*"), (Prefix, "com/"), false),
+            ((Wildcard, "a*b"), (Wildcard, "*a"), false),
+            ((Wildcard, "a*"), (Wildcard, "*a"), true),
+            ((Wildcard, "[a-c]"), (Wildcard, "[c-e]"), true),
+            ((Wildcard, "[a-c]"), (Wildcard, "[d-e]"), false),
+            ((Wildcard, "[^a]"), (Wildcard, "[a]"), false),
+            ((Wildcard, "[^a]"), (Wildcard, "?"), true),
+            ((Wildcard, "x["), (Prefix, ""), false),
+        ];
+        for ((a, left), (b, right), expected) in cases {
+            assert_eq!(a.overlaps(left, *b, right), *expected, "{a:?} {left} and {b:?} {right}");
+            assert_eq!(b.overlaps(right, *a, left), *expected, "{b:?} {right} and {a:?} {left}");
+        }
+    }
+
+    /// Compares `overlaps` with every short URI over a small alphabet.
+    #[test]
+    fn overlaps_agrees_with_matches() {
+        let words = |alphabet: &str, length: usize| {
+            let mut all = vec![String::new()];
+            let mut last = all.clone();
+            for _ in 0..length {
+                last = last
+                    .iter()
+                    .flat_map(|word| alphabet.chars().map(move |c| format!("{word}{c}")))
+                    .collect();
+                all.extend(last.iter().cloned());
+            }
+            all
+        };
+        let uris = words("a./", 6);
+        // The shortest URI two such patterns share has at most six characters.
+        let patterns: Vec<_> = words("a.*?", 2)
+            .into_iter()
+            .flat_map(|p| [(Exact, p.clone()), (Prefix, p.clone()), (Wildcard, p)])
+            .map(|(policy, p)| {
+                let matches: Vec<_> = uris.iter().map(|uri| policy.matches(&p, uri)).collect();
+                (policy, p, matches)
+            })
+            // The literals `*` and `?` are not in the URI alphabet.
+            .filter(|(policy, p, _)| *policy == Wildcard || !p.contains(['*', '?']))
+            .collect();
+        for (a, left, left_matches) in &patterns {
+            for (b, right, right_matches) in &patterns {
+                let expected = left_matches.iter().zip(right_matches).any(|(l, r)| *l && *r);
+                assert_eq!(a.overlaps(left, *b, right), expected, "{a:?} {left} and {b:?} {right}");
+            }
+        }
+    }
 }
