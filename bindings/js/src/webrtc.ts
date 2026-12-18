@@ -1,4 +1,4 @@
-import type { RPCStream } from "./rpc-streams.js";
+import { IncomingStream, MultiplexedStreams, type RPCStream } from "./rpc-streams.js";
 import type { ClientOptions } from "./client.js";
 import { ProtocolError } from "./exception.js";
 import { Inbox } from "./inbox.js";
@@ -429,7 +429,7 @@ export class WebRTCSession extends Session {
 
 /** Browser ICE, DTLS and SCTP; WAMP and message framing remain in Rust/WASM. */
 export class WebRTCConnection {
-    private rpcSessionOpened = false;
+    private readonly streams = new MultiplexedStreams(() => this.openRPCStream());
     private readonly incoming = new Inbox<DataChannel>(() => 1, 256, 256);
     private readonly channels = new Set<DataChannel>();
     private initial?: DataChannel;
@@ -458,6 +458,19 @@ export class WebRTCConnection {
         private readonly options: WebRTCOptions,
     ) {
         peer.addEventListener("datachannel", (event) => {
+            const channelInfo = event.channel;
+            if (channelInfo.protocol === rpcProtocol) {
+                if (
+                    !channelInfo.ordered ||
+                    channelInfo.maxRetransmits != null ||
+                    channelInfo.maxPacketLifeTime != null
+                ) {
+                    channelInfo.close();
+                    return;
+                }
+                this.streams.receive(new ChannelStream(this.track(channelInfo)));
+                return;
+            }
             if (event.channel.protocol !== getNative().raw_channel_protocol()) {
                 event.channel.close();
                 return;
@@ -673,8 +686,7 @@ export class WebRTCConnection {
     }
 
     openSession(realm: string, options: ClientOptions = {}): Promise<WebRTCSession> {
-        const streamOpener = this.rpcSessionOpened ? undefined : () => this.openRPCStream();
-        this.rpcSessionOpened = true;
+        const streamOpener = this.streams;
         return connectPeer(
             async (serializer, signal) => {
                 if (this.closed) {
@@ -744,9 +756,9 @@ export class WebRTCConnection {
     async openRPCStream(): Promise<RPCStream> {
         if (this.closed) throw new ProtocolError("WebRTC connection closed");
         const channel = this.track(
-            this.peer.createDataChannel("xconn.rpc.stream.v1", {
+            this.peer.createDataChannel(rpcProtocol, {
                 ordered: true,
-                protocol: "xconn.rpc.stream.v1",
+                protocol: rpcProtocol,
             }),
         );
         try {
@@ -988,6 +1000,7 @@ export class WebRTCConnection {
             this.setup?.abort(new ProtocolError("WebRTC connection closed"));
             this.peer.onicecandidate = null;
             this.peer.close();
+            this.streams.close();
             this.incoming.close(new ProtocolError("WebRTC connection closed"));
             await Promise.allSettled([...this.channels].map((channel) => channel.close()));
             // Not awaited: a stalled signaling session may never answer.
@@ -999,14 +1012,18 @@ export class WebRTCConnection {
 }
 
 /** SCTP carries independent streams; one marker distinguishes bytes from write EOF. */
-class ChannelStream implements RPCStream {
+const rpcProtocol = "xconn.rpc.stream.v2";
+
+class ChannelStream extends IncomingStream implements RPCStream {
     private writes = Promise.resolve();
     private eof = false;
     private finished = false;
 
-    constructor(private readonly channel: DataChannel) {}
+    constructor(private readonly channel: DataChannel) {
+        super();
+    }
 
-    async read(): Promise<Uint8Array | undefined> {
+    protected async readChunk(): Promise<Uint8Array | undefined> {
         if (this.eof) return undefined;
         const packet = await this.channel.receive();
         if (!(packet instanceof Uint8Array) || packet.length === 0 || packet.length > 16385) {
@@ -1038,6 +1055,7 @@ class ChannelStream implements RPCStream {
     }
 
     close(): Promise<void> {
+        this.remaining = undefined;
         return this.channel.close();
     }
 }

@@ -206,9 +206,9 @@ QUIC listeners cannot accept browser connections. The XConn router defaults to
 `/xconn`. Use the listener's configured path if it differs. Browser certificate validation
 is mandatory. For development certificates, pass the standard
 `serverCertificateHashes` option with SHA-256 hashes obtained through a trusted
-channel. WAMP sessions are independent of sibling byte streams. `openStream()`
-and `acceptStream()` expose `read`, `write`, `writeEof`, and `close`; EOF is
-`undefined`. `connectTimeout` and `signal` bound connection setup.
+channel. Every session can offer and receive RPC streams. Raw streams are
+reserved. Share connections only among mutually trusted sessions.
+`connectTimeout` and `signal` bound connection setup.
 
 ## Browser WebRTC
 

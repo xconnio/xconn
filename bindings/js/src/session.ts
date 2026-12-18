@@ -1,4 +1,4 @@
-import { acceptStream, offerStream, type StreamOpener } from "./rpc-streams.js";
+import type { MultiplexedStreams } from "./rpc-streams.js";
 import { Discovery } from "./discovery.js";
 import { Call } from "./call.js";
 import type { StreamOptions } from "./call.js";
@@ -43,7 +43,7 @@ interface Subscribed {
 
 export interface SessionOptions {
     closeTimeout?: number;
-    streamOpener?: StreamOpener;
+    streamOpener?: MultiplexedStreams;
 }
 
 export class Session {
@@ -63,7 +63,7 @@ export class Session {
         this.resolveClosed = resolve;
     });
     private readonly closeTimeout: number;
-    private readonly streamOpener?: StreamOpener;
+    private readonly streamOpener?: MultiplexedStreams;
 
     readonly #requestOperations: RequestOperations = {
         call: this.#executeCall.bind(this),
@@ -87,13 +87,13 @@ export class Session {
     offerStream() {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
         if (!this.streamOpener) throw new ProtocolError("Session transport does not support RPC streams");
-        return offerStream(this.streamOpener);
+        return this.streamOpener.offer();
     }
 
     openStreamArgument(reference: unknown) {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
         if (!this.streamOpener) throw new ProtocolError("Session transport does not support RPC streams");
-        return acceptStream(this.streamOpener, reference);
+        return this.streamOpener.take(reference);
     }
 
     discovery(prefix: string): Discovery {
