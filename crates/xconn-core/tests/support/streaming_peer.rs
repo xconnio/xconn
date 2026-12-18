@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use xconn::{
+use xconn_core::{
     Codec, Error, Payload, Result as RpcResult, StreamOptions, Value, WampError,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
@@ -22,7 +22,7 @@ fn check(condition: bool, message: &str) -> Outcome<()> {
 }
 
 async fn receive(
-    call: &xconn::call::Call,
+    call: &xconn_core::call::Call,
     args: Vec<Value>,
     kwargs: HashMap<String, Value>,
     progress: bool,

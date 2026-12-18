@@ -13,7 +13,7 @@ use wampproto::messages::{
     call::Call, cancel::Cancel, error::Error as ProtocolError, message::Message, payload::Payload as MessagePayload,
     subscribe::Subscribe, yield_::Yield,
 };
-use xconn::{
+use xconn_core::{
     Codec, Error, Payload, Result as RpcResult, Serializer, SubscriptionGuardRequest, Value,
     router::{Action, EventHistory, HistoryRule, Permission, RealmConfig, Router},
     session::Session,
@@ -92,7 +92,7 @@ async fn received(events: &mut mpsc::UnboundedReceiver<i64>) -> i64 {
 /// Declares a guard of `ORDERS` whose replies are raw RPC results.
 async fn raw_guard<F, Fut>(session: &Session, handler: F) -> i64
 where
-    F: Fn(xconn::Invocation) -> Fut + Send + Sync + 'static,
+    F: Fn(xconn_core::Invocation) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = RpcResult> + Send + 'static,
 {
     let response = session

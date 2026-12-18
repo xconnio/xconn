@@ -90,7 +90,7 @@ jobs:
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo test --locked --workspace --all-features
       - if: runner.os != 'Linux' && env.FULL_NATIVE != 'true'
-        run: cargo test --locked -p xconn -p xconn-webrtc --all-features --test multiplex --test connection
+        run: cargo test --locked -p xconn-core -p xconn-webrtc --all-features --test multiplex --test connection
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn-webrtc --no-default-features
       - if: runner.os == 'Linux'
@@ -269,7 +269,7 @@ jobs:
         with:
           shared-key: linux-test-helpers
       - run: cargo build --locked -p xconn --features cli
-      - run: cargo build --locked -p xconn --features services --example discovery --example streaming_peer
+      - run: cargo build --locked -p xconn -p xconn-core --features xconn/services --example discovery --example streaming_peer
       - run: cargo build --locked -p xconn-binding-runtime --all-features --example transport_peer
       - run: >-
           tar -cf "$RUNNER_TEMP/test-helpers.tar"

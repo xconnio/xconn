@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xconn::{
+use xconn_core::{
     Codec, Result as RpcResult,
     {
         router::{RealmConfig, Router},
@@ -98,7 +98,7 @@ async fn bridge_translates_input_and_result_streams_without_network_transports()
 async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
     use std::{collections::HashMap, sync::Arc};
     use tokio::sync::{Notify, mpsc};
-    use xconn::{StreamOptions, session::Session};
+    use xconn_core::{StreamOptions, session::Session};
 
     async fn join(router: &Router, realm: &str) -> Session {
         router
@@ -117,25 +117,27 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
         let backend = join(&local, "local").await;
         let opening = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let target = join(&local, "local").await.with_streams(xconn::peer::Streams::new({
-            let opening = opening.clone();
-            let release = release.clone();
-            Arc::new(move || {
+        let target = join(&local, "local")
+            .await
+            .with_streams(xconn_core::peer::Streams::new({
                 let opening = opening.clone();
                 let release = release.clone();
-                Box::pin(async move {
-                    opening.notify_one();
-                    release.notified().await;
-                    // Model a slow transport opening an otherwise writable stream.
-                    // Byte transfer itself is covered by the end-to-end test above.
-                    let (stream, mut remote) = tokio::io::duplex(1024);
-                    tokio::spawn(async move {
-                        let _ = tokio::io::copy(&mut remote, &mut tokio::io::sink()).await;
-                    });
-                    Ok(Box::new(stream) as xconn::rawsocket::BoxStream)
+                Arc::new(move || {
+                    let opening = opening.clone();
+                    let release = release.clone();
+                    Box::pin(async move {
+                        opening.notify_one();
+                        release.notified().await;
+                        // Model a slow transport opening an otherwise writable stream.
+                        // Byte transfer itself is covered by the end-to-end test above.
+                        let (stream, mut remote) = tokio::io::duplex(1024);
+                        tokio::spawn(async move {
+                            let _ = tokio::io::copy(&mut remote, &mut tokio::io::sink()).await;
+                        });
+                        Ok(Box::new(stream) as xconn_core::rawsocket::BoxStream)
+                    })
                 })
-            })
-        }));
+            }));
         let (observed, mut chunks) = mpsc::channel(3);
         backend
             .register_context("app.ordered", HashMap::new(), move |invocation| {

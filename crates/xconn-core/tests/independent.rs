@@ -13,8 +13,8 @@ use wampproto::authenticators::{
     ticket::TicketAuthenticator,
     wampcra::WAMPCRAAuthenticator,
 };
-use xconn::Result as RpcResult;
-use xconn::{
+use xconn_core::Result as RpcResult;
+use xconn_core::{
     *,
     {
         client::Client,

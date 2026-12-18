@@ -1,8 +1,8 @@
 #![cfg(feature = "async")]
 use std::time::Duration;
-use xconn::router::{RealmConfig, Router};
-use xconn::wampproto::authenticators::anonymous::AnonymousAuthenticator;
-use xconn::{Codec, Payload, Result as RpcResult};
+use xconn_core::router::{RealmConfig, Router};
+use xconn_core::wampproto::authenticators::anonymous::AnonymousAuthenticator;
+use xconn_core::{Codec, Payload, Result as RpcResult};
 
 #[tokio::test]
 async fn received_result_can_be_returned_from_a_handler() {

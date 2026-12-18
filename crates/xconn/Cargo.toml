@@ -106,21 +106,7 @@ path = "examples/async/main.rs"
 required-features = ["async"]
 
 [dev-dependencies]
-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
-futures-util = { version = "0.3.31" }
-async-trait = { version = "0.1.88" }
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
-rcgen = "0.14"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[[example]]
-name = "streaming_peer"
-path = "tests/support/streaming_peer.rs"
-required-features = ["async"]
 
 [[example]]
 name = "discovery"

@@ -1,7 +1,7 @@
 #![cfg(feature = "async")]
 use std::time::Duration;
 use tokio::sync::mpsc;
-use xconn::{
+use xconn_core::{
     Codec, Serializer, SessionDetails, Value,
     {
         peer::{MemoryPeer, Peer},
@@ -158,7 +158,7 @@ async fn abandoned_registration_is_removed_after_acknowledgement() {
         let mut registering = Box::pin(
             fixture
                 .session
-                .register("test", |_| async { xconn::Result::default() })
+                .register("test", |_| async { xconn_core::Result::default() })
                 .send(),
         );
         assert!(futures_util::poll!(&mut registering).is_pending());

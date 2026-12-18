@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use xconn::wampproto::{messages::types::ByteArray, serializers::codec::Codec};
-use xconn::{Event, Invocation, Payload, PayloadError, Result as RpcResult, Value};
+use xconn_core::wampproto::{messages::types::ByteArray, serializers::codec::Codec};
+use xconn_core::{Event, Invocation, Payload, PayloadError, Result as RpcResult, Value};
 
 fn read(payload: &dyn Payload, kind: &str, keyword: bool) -> std::result::Result<Value, PayloadError> {
     if kind == "string" {

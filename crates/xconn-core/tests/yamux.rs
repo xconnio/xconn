@@ -1,7 +1,7 @@
 #![cfg(feature = "yamux")]
 
 use std::{sync::Arc, time::Duration};
-use xconn::{
+use xconn_core::{
     Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
@@ -94,7 +94,7 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
             .unwrap();
         assert!(registered.error.is_none());
         let caller = connect().await;
-        let payload = xconn::Value::Bytes(xconn::wampproto::messages::types::ByteArray(vec![42; 512 * 1024]));
+        let payload = xconn_core::Value::Bytes(xconn_core::wampproto::messages::types::ByteArray(vec![42; 512 * 1024]));
         let result = caller.call("app.echo").arg(payload.clone()).send().await.unwrap();
         assert!(result.error.is_none());
         assert_eq!(result.args.unwrap(), vec![payload]);

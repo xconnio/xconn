@@ -56,3 +56,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls-platform-verifier = "0.7"
+
+[[example]]
+name = "streaming_peer"
+path = "tests/support/streaming_peer.rs"
+required-features = ["async"]
