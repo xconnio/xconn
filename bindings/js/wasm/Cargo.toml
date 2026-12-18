@@ -12,16 +12,16 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["binary-codecs", "wampcra", "cryptosign", "packet-crypto"]
-binary-codecs = []
-wampcra = []
-cryptosign = []
+binary-codecs = ["wampproto/msgpack", "wampproto/cbor"]
+wampcra = ["wampproto/wampcra", "dep:getrandom"]
+cryptosign = ["wampproto/cryptosign", "dep:getrandom"]
 packet-crypto = ["dep:xconn-crypto"]
 
 [dependencies]
 xconn-framing = { version = "0.9.4", path = "../../../crates/xconn-framing" }
 xconn-crypto = { path = "../../../crates/xconn-crypto", optional = true }
-wampproto = { path = "../../../crates/wampproto" }
+wampproto = { path = "../../../crates/wampproto", default-features = false, features = ["json"] }
 wasm-bindgen = "=0.2.130"
 serde-wasm-bindgen = "0.6"
 js-sys = "=0.3.107"
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }

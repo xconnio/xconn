@@ -56,10 +56,13 @@ pub struct Acceptor {
 
 impl Default for Acceptor {
     fn default() -> Self {
-        Self::new(
-            Box::new(crate::serializers::codec::Codec::ALL[0]),
-            Box::new(server::AnonymousAuthenticator),
-        )
+        use crate::serializers::codec::Codec;
+
+        #[cfg(feature = "msgpack")]
+        let codec = Codec::MsgPack;
+        #[cfg(not(feature = "msgpack"))]
+        let codec = Codec::ALL[0];
+        Self::new(Box::new(codec), Box::new(server::AnonymousAuthenticator))
     }
 }
 

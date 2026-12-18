@@ -85,6 +85,15 @@ fn acceptor(s: Box<dyn Serializer>, _salted: bool) -> Acceptor {
     )
 }
 
+#[cfg(feature = "msgpack")]
+#[test]
+fn default_acceptor_uses_messagepack() {
+    let mut joiner = Joiner::new("realm", Box::new(Codec::MsgPack), client("anonymous", ""));
+    let (reply, welcomed) = Acceptor::default().receive(joiner.send_hello().unwrap()).unwrap();
+    assert!(welcomed);
+    assert!(joiner.receive(reply).unwrap().is_none());
+}
+
 #[test]
 fn every_client_authenticator_joins_through_every_codec() {
     for codec in Codec::ALL {

@@ -99,6 +99,7 @@ jobs:
           cargo test --locked -p wampproto
           cargo test --locked -p wampproto --no-default-features --features cbor
           cargo test --locked -p wampproto --no-default-features --features msgpack,cryptosign
+          cargo test --locked -p wampproto --no-default-features --features router,msgpack,wampcra
           cargo test --locked -p wampproto --no-default-features --features router,json
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features
