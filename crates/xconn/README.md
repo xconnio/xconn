@@ -90,13 +90,12 @@ the authorizer decides. Without an authorizer, the router denies the request.
 | --- | --- |
 | `services` | Generic RPC bridges, endpoint discovery, and attachment supervision |
 | `crypto` | Re-export portable packet encryption as `xconn::crypto` |
-| `async` | Async client, router, WebSocket and RawSocket transports (enabled by default) |
 | `cli` | Client commands and router executable with in-memory, SQLite and PostgreSQL account storage |
 | `iam` | Account service and in-memory storage through `xconn::iam` |
 | `webrtc` | WebRTC data channels and WAMP sessions through `xconn::webrtc` |
 | `rpc-streams` | RPC byte streams, including WebRTC streams when `webrtc` is enabled |
 | `yamux` | Multiplexed connections over TCP or Unix sockets |
-| `sync` | Blocking client and router adapters (opt-in, enables `async`) |
+| `sync` | Blocking client and router adapters |
 | `quic` | QUIC connections and multiplexed byte streams |
 | `webtransport` | WebTransport connections and multiplexed byte streams |
 | `stun` | STUN client that detects the NAT type (`xconn::stun`) |

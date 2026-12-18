@@ -16,7 +16,7 @@ services = ["wamp", "xconn/services"]
 
 [dependencies]
 xconn-framing = { version = "0.9.4", path = "../xconn-framing" }
-xconn = { version = "0.9.4", package = "xconn-core", path = "../xconn-core", default-features = false, features = ["async"], optional = true }
+xconn = { version = "0.9.4", package = "xconn-core", path = "../xconn-core", default-features = false, optional = true }
 webrtc = "0.21.4"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 bytes = "1"

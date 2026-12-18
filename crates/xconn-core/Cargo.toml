@@ -8,17 +8,16 @@ repository.workspace = true
 description = "Async and blocking WAMP clients, routers, and transports"
 
 [features]
-services = ["async"]
-rpc-streams = ["async"]
-stun = ["async"]
-yamux = ["async", "dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
+default = []
+services = []
+rpc-streams = []
+stun = []
+yamux = ["dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
-default = ["async"]
-sync = ["mio", "async", "tokio/rt-multi-thread"]
-async = ["dep:rustls", "dep:tungstenite", "tokio", "tokio-tungstenite", "futures-util", "async-trait", "dep:tracing"]
+sync = ["dep:mio", "tokio/rt-multi-thread"]
 
-quic = ["async", "dep:quinn", "dep:rcgen", "dep:socket2"]
-webtransport = ["async", "dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
+quic = ["dep:quinn", "dep:rcgen", "dep:socket2"]
+webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
 
 [dependencies]
 yamux = { version = "0.14", optional = true }
@@ -28,26 +27,25 @@ socket2 = { version = "0.6", optional = true }
 xconn-crypto = { version = "0.9.4", path = "../xconn-crypto", optional = true }
 # base dependencies
 wampproto = { version = "0.9.4", path = "../wampproto", default-features = false, features = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"] }
-tungstenite = { version = "0.30", optional = true, features = ["rustls-tls-native-roots"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 url = { version = "2.5.4", optional = true }
 
 # sync websocket
 mio = { version = "1.0.4", optional = true }
 
-# async websocket
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
-futures-util = { version = "0.3.31", optional = true }
-async-trait = { version = "0.1.88", optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3.31"
+async-trait = "0.1.88"
 
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", optional = true }
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"], optional = true }
 
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 
-tracing = { version = "0.1", optional = true }
+tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
@@ -60,4 +58,3 @@ rustls-platform-verifier = "0.7"
 [[example]]
 name = "streaming_peer"
 path = "tests/support/streaming_peer.rs"
-required-features = ["async"]

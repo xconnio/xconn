@@ -1,4 +1,3 @@
-#![cfg(feature = "async")]
 //! Verifies that binary values reach JSON clients, as the WAMP spec's "Binary support in JSON"
 //! describes, and come back from them as binary.
 

@@ -15,7 +15,7 @@ pub struct WebSocketJoiner {
 
 impl Default for WebSocketJoiner {
     fn default() -> Self {
-        Self::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
+        Self::new(Box::new(Codec::MsgPack), Box::new(AnonymousAuthenticator::default()))
     }
 }
 
