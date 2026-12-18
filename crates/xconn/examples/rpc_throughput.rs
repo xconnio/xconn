@@ -13,6 +13,10 @@ use xconn::{
     session::Session,
 };
 
+// Measure with the allocator of the xconn CLI. glibc is slow to free memory allocated on another thread.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const CALLERS: usize = 64;
 const WARMUP: usize = 100;
 
