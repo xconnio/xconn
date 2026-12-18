@@ -4189,6 +4189,7 @@ dependencies = [
 name = "xconn-ffi"
 version = "0.9.4"
 dependencies = [
+ "mimalloc",
  "xconn-binding-runtime",
 ]
 
@@ -4219,6 +4220,7 @@ dependencies = [
 name = "xconn-python"
 version = "0.1.0"
 dependencies = [
+ "mimalloc",
  "pyo3",
  "pyo3-async-runtimes",
  "xconn-binding-runtime",

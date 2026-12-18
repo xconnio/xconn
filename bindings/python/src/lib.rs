@@ -6,6 +6,11 @@ use pyo3::{
 use std::collections::HashMap;
 use xconn_binding_runtime::{self as bridge, ByteArray, Value};
 
+// Freeing messages on a different thread from the allocating thread is slow with glibc.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn from_python(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     if depth > 64 {
         return Err(PyValueError::new_err("WAMP values exceed maximum nesting depth of 64"));

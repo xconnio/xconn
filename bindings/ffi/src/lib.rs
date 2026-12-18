@@ -3,6 +3,11 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use xconn_binding_runtime as bridge;
 use xconn_binding_runtime::protocol::values;
 
+// Freeing messages on a different thread from the allocating thread is slow with glibc.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn completions() -> &'static (mpsc::Sender<u64>, Mutex<mpsc::Receiver<u64>>) {
     static QUEUE: OnceLock<(mpsc::Sender<u64>, Mutex<mpsc::Receiver<u64>>)> = OnceLock::new();
     QUEUE.get_or_init(|| {
