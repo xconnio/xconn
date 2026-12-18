@@ -406,6 +406,12 @@ impl RawSocketFraming {
         rawsocket::send_handshake(&rawsocket::Handshake::new(self.serializer, self.receive_limit)).map_err(error)
     }
 
+    pub fn multiplex_header(&mut self) -> Vec<u8> {
+        self.receive_limit = rawsocket::MAX_MESSAGE_LENGTH;
+        self.send_limit = rawsocket::MAX_MESSAGE_LENGTH;
+        vec![0, self.serializer.id()]
+    }
+
     pub fn accept_handshake(&mut self, data: &[u8]) -> Result<(), JsValue> {
         let handshake = rawsocket::receive_handshake(data).map_err(error)?;
         if handshake.codec() != self.serializer {

@@ -2,6 +2,17 @@ import { check } from "./helpers.mjs";
 import { exerciseRPCStreams } from "./rpc-streams.mjs";
 
 export async function exerciseWebTransport(api, peer, variant) {
+    const buffered = new api.ByteStream({
+        readable: new ReadableStream({ start: (controller) => controller.enqueue(Uint8Array.of(1, 128, 1, 42)) }),
+        writable: new WritableStream(),
+    });
+    check((await buffered.readStreamId()) === 128, "incorrect RPC stream ID");
+    await buffered.close();
+    await buffered.read().then(
+        () => check(false, "closed stream returned buffered bytes"),
+        (error) => check(error.message.includes("closed"), "unexpected stream error"),
+    );
+
     const cert = Uint8Array.from(peer.webtransport_certificate.match(/../g), (v) => parseInt(v, 16));
     const hash = await globalThis.crypto.subtle.digest("SHA-256", cert);
     const options = { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }], connectTimeout: 5000 };
@@ -48,6 +59,7 @@ export async function exerciseWebTransport(api, peer, variant) {
         for (const serializer of serializers) {
             const session = await connection.openSession("realm", { serializer });
             sessions.push(session);
+            await exerciseRPCStreams(session);
             const large = "x".repeat(200000);
             check(
                 (await session.call("echo").arg(large).send()).args[0] === large,
@@ -60,16 +72,9 @@ export async function exerciseWebTransport(api, peer, variant) {
             );
         }
         const subscriber = sessions[0];
-        await exerciseRPCStreams(subscriber);
         const callee = await connection.openSession("realm");
         sessions.push(callee);
-        let secondaryRejected = false;
-        try {
-            await callee.offerStream();
-        } catch {
-            secondaryRejected = true;
-        }
-        check(secondaryRejected, "secondary WAMP session accepted RPC streams");
+        await exerciseRPCStreams(callee);
         const registration = await callee
             .register("browser.wt.echo", (inv) => new api.Result(inv.args, inv.kwargs))
             .send();
@@ -97,24 +102,7 @@ export async function exerciseWebTransport(api, peer, variant) {
             (await callee.call("echo").arg("sibling").send()).args[0] === "sibling",
             "closing a session closed its connection",
         );
-        const stream = await connection.openStream();
-        try {
-            await stream.write(new TextEncoder().encode("browser bytes"));
-            await stream.writeEof();
-            const received = [];
-            for (;;) {
-                const chunk = await stream.read();
-                if (chunk === undefined) break;
-                received.push(...chunk);
-            }
-            check(
-                new TextDecoder().decode(new Uint8Array(received)) === "browser bytes",
-                "WebTransport raw stream mismatch",
-            );
-        } finally {
-            await stream.close();
-        }
-        return { codecs: serializers.length, concurrentRPC: true, callee: true, rawStreams: true, abort: true };
+        return { codecs: serializers.length, concurrentRPC: true, callee: true, rpcStreams: true, abort: true };
     } finally {
         await Promise.allSettled(sessions.map((s) => s.close()));
         await connection.close();

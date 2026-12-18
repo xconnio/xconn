@@ -5,6 +5,7 @@ import { connectPeer, payloadBytes } from "./peer.js";
 import type { MessagePeer } from "./peer.js";
 import { getSubProtocol } from "./serializers.js";
 import type { Payload, Serializer } from "./serializers.js";
+import { IncomingStream, MultiplexedStreams } from "./rpc-streams.js";
 import { Session } from "./session.js";
 import { abortable, timeoutValue } from "./util.js";
 import type { RawSocketFraming } from "./wasm/xconn_browser.js";
@@ -16,16 +17,17 @@ export interface WebTransportOptions {
 }
 
 /** A native browser byte stream. EOF is undefined, not an empty data packet. */
-export class ByteStream {
+export class ByteStream extends IncomingStream {
     private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
     private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
     private closing?: Promise<void>;
     constructor(stream: WebTransportBidirectionalStream) {
+        super();
         this.reader = stream.readable.getReader();
         this.writer = stream.writable.getWriter();
     }
 
-    async read(): Promise<Uint8Array | undefined> {
+    protected async readChunk(): Promise<Uint8Array | undefined> {
         if (this.closing) {
             throw new ProtocolError("Byte stream closed");
         }
@@ -51,6 +53,7 @@ export class ByteStream {
     }
 
     close(): Promise<void> {
+        this.remaining = undefined;
         return (this.closing ??= (async () => {
             await Promise.allSettled([this.reader.cancel(), this.writer.abort()]);
             this.reader.releaseLock();
@@ -105,9 +108,7 @@ class RawSocketPeer implements MessagePeer {
     }
 
     async negotiate(signal: AbortSignal): Promise<void> {
-        await abortable(this.stream.write(rustCall(() => this.framing.handshake())), signal);
-        const response = await abortable(this.input.exact(4), signal);
-        rustCall(() => this.framing.accept_handshake(response));
+        await abortable(this.stream.write(rustCall(() => this.framing.multiplex_header())), signal);
     }
 
     send(data: Payload): Promise<void> {
@@ -185,15 +186,17 @@ class RawSocketPeer implements MessagePeer {
 
 /** Browser QUIC connectivity uses HTTP/3 WebTransport, not arbitrary QUIC sockets. */
 export class WebTransportConnection {
-    private rpcSessionOpened = false;
+    private readonly streams = new MultiplexedStreams(() => this.openTransportStream());
     private readonly incoming: ReadableStreamDefaultReader<WebTransportBidirectionalStream>;
     private closed = false;
     private constructor(private readonly transport: WebTransport) {
         this.incoming = transport.incomingBidirectionalStreams.getReader();
+        void this.receiveStreams();
         void transport.closed
             .catch(() => undefined)
             .finally(() => {
                 this.closed = true;
+                this.streams.close();
             });
     }
 
@@ -232,12 +235,11 @@ export class WebTransportConnection {
     }
 
     openSession(realm: string, options: ClientOptions = {}): Promise<Session> {
-        const streamOpener = this.rpcSessionOpened ? undefined : () => this.openStream();
-        this.rpcSessionOpened = true;
+        const streamOpener = this.streams;
         return connectPeer(
             async (serializer, signal) => {
                 const stream = await abortable(
-                    this.openStream().then(async (value) => {
+                    this.openTransportStream().then(async (value) => {
                         if (signal.aborted) {
                             await value.close();
                             signal.throwIfAborted();
@@ -263,6 +265,14 @@ export class WebTransportConnection {
     }
 
     async openStream(): Promise<ByteStream> {
+        throw new ProtocolError("Raw streams are reserved");
+    }
+
+    async acceptStream(): Promise<ByteStream> {
+        throw new ProtocolError("Raw streams are reserved");
+    }
+
+    private async openTransportStream(): Promise<ByteStream> {
         if (this.closed) {
             throw new ProtocolError("WebTransport connection closed");
         }
@@ -270,13 +280,12 @@ export class WebTransportConnection {
         return new ByteStream(await this.transport.createBidirectionalStream());
     }
 
-    async acceptStream(): Promise<ByteStream> {
-        const result = await this.incoming.read();
-        if (result.done) {
-            throw new ProtocolError("WebTransport connection closed");
+    private async receiveStreams() {
+        while (!this.closed) {
+            const result = await this.incoming.read().catch(() => undefined);
+            if (!result || result.done) return;
+            this.streams.receive(new ByteStream(result.value));
         }
-
-        return new ByteStream(result.value);
     }
 
     async close(): Promise<void> {

@@ -170,13 +170,7 @@ export async function exerciseWebRTC(api, server, variant) {
         for (const serializer of serializers) {
             const session = await peer.connection.openSession("realm", { serializer });
             sessions.push(session);
-            let secondaryRejected = false;
-            try {
-                await session.offerStream();
-            } catch {
-                secondaryRejected = true;
-            }
-            check(secondaryRejected, "secondary WAMP session accepted RPC streams");
+            await exerciseRPCStreams(session);
             const large = "rtc".repeat(50000);
             check((await session.call("echo").arg(large).send()).args[0] === large, "chunked WAMP RPC failed");
         }
