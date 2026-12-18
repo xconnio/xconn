@@ -18,7 +18,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use wampproto::messages::payload::Payload;
 use wampproto::{
     idgen::SessionScopeIDGenerator,
@@ -86,9 +86,55 @@ enum PendingAction {
     Watch(watch::Sender<Option<bool>>),
 }
 
+/// Where a request's replies go. Only a call that asked for progressive results needs a queue.
+enum ReplySender {
+    Single(oneshot::Sender<Box<dyn Message>>),
+    Queue {
+        sender: mpsc::Sender<Box<dyn Message>>,
+        overflow: Arc<AtomicBool>,
+    },
+}
+
+impl ReplySender {
+    /// Sends the last reply.
+    fn finish(self, msg: Box<dyn Message>) {
+        match self {
+            Self::Single(sender) => {
+                let _ = sender.send(msg);
+            }
+            Self::Queue { sender, overflow } => {
+                if sender.try_send(msg).is_err() {
+                    overflow.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+}
+
+enum ReplyReceiver {
+    Single(oneshot::Receiver<Box<dyn Message>>),
+    Queue {
+        receiver: mpsc::Receiver<Box<dyn Message>>,
+        overflow: Arc<AtomicBool>,
+    },
+}
+
+impl ReplyReceiver {
+    /// Returns `None` once the session has dropped the request, as it does when it disconnects.
+    async fn recv(&mut self) -> Option<Box<dyn Message>> {
+        match self {
+            Self::Single(receiver) => receiver.await.ok(),
+            Self::Queue { receiver, .. } => receiver.recv().await,
+        }
+    }
+
+    fn overflowed(&self) -> bool {
+        matches!(self, Self::Queue { overflow, .. } if overflow.load(Ordering::Acquire))
+    }
+}
+
 struct Pending {
-    overflow: Arc<AtomicBool>,
-    sender: mpsc::Sender<Box<dyn Message>>,
+    sender: ReplySender,
     action: PendingAction,
 }
 
@@ -101,6 +147,8 @@ struct State {
     subscriptions: HashMap<i64, Vec<(i64, SubscriptionHandler)>>,
     invocations: HashMap<i64, Arc<Cancellation>>,
     closing: bool,
+    /// The receive task has ended, so no more replies will arrive.
+    ended: bool,
 }
 
 // Dropping the last session aborts the receive task before it can report a disconnect.
@@ -109,6 +157,7 @@ struct ReceiveGuard<'a>(&'a Mutex<State>);
 impl Drop for ReceiveGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        state.ended = true;
         // Release captured application resources outside the session lock.
         let pending = std::mem::take(&mut state.pending);
         let registrations = std::mem::take(&mut state.registrations);
@@ -315,7 +364,6 @@ impl InvocationContext {
 }
 
 struct PendingGuard {
-    overflow: Arc<AtomicBool>,
     state: Arc<Mutex<State>>,
     key: (i64, i64),
 }
@@ -330,7 +378,7 @@ impl Drop for PendingGuard {
 /// unfinished call requests killnowait cancellation and removes local correlation.
 pub(super) struct CallStream {
     pub request_id: i64,
-    receiver: mpsc::Receiver<Box<dyn Message>>,
+    receiver: ReplyReceiver,
     session: Session,
     _guard: PendingGuard,
     finished: bool,
@@ -345,13 +393,12 @@ impl CallStream {
             return Ok(None);
         }
 
-        let msg = tokio::select! {
-            msg = self.receiver.recv() => msg.ok_or_else(|| Error::new(
-                if self._guard.overflow.load(Ordering::Acquire) { "call result queue overflow" } else { "call closed" }
-            ))?,
-            _ = self.session.wait_disconnect() => {
-                return Err(Error::new("connection closed"));
-            }
+        let Some(msg) = self.receiver.recv().await else {
+            return Err(if self.receiver.overflowed() {
+                Error::new("call result queue overflow")
+            } else {
+                self.session.dropped("call closed")
+            });
         };
 
         if let Some(error) = msg.as_any().downcast_ref::<ProtocolError>() {
@@ -700,11 +747,18 @@ impl Session {
                                     state.pending.remove(&key);
                                 }
                             }
-                        } else if let Some(pending) = state.pending.get(&key)
-                            && pending.sender.try_send(msg).is_err()
+                        } else if let Some(Pending {
+                            sender: ReplySender::Queue { sender, overflow },
+                            ..
+                        }) = state.pending.get(&key)
                         {
-                            pending.overflow.store(true, Ordering::Release);
-                            state.pending.remove(&key);
+                            if sender.try_send(msg).is_err() {
+                                overflow.store(true, Ordering::Release);
+                                state.pending.remove(&key);
+                            }
+                        } else if let Some(pending) = state.pending.remove(&key) {
+                            // The call did not ask for progress, so its reader closes the session.
+                            pending.sender.finish(msg);
                         }
 
                         return true;
@@ -733,9 +787,7 @@ impl Session {
                             }
                         }
 
-                        if pending.sender.try_send(msg).is_err() {
-                            pending.overflow.store(true, Ordering::Release);
-                        }
+                        pending.sender.finish(msg);
                     }
                 }
             }
@@ -908,26 +960,49 @@ impl Session {
         async move { self.peer.write(payload?).await }
     }
 
-    fn pending(&self, kind: i64, id: i64, action: PendingAction) -> (PendingGuard, mpsc::Receiver<Box<dyn Message>>) {
-        let (sender, receiver) = mpsc::channel(32);
+    /// Adds a request whose replies go to the returned receiver. `progress` allows more than one.
+    fn pending(
+        &self,
+        kind: i64,
+        id: i64,
+        action: PendingAction,
+        progress: bool,
+    ) -> Result<(PendingGuard, ReplyReceiver), Error> {
+        let (sender, receiver) = if progress {
+            let (sender, receiver) = mpsc::channel(32);
+            let overflow = Arc::new(AtomicBool::new(false));
+            (
+                ReplySender::Queue {
+                    sender,
+                    overflow: overflow.clone(),
+                },
+                ReplyReceiver::Queue { receiver, overflow },
+            )
+        } else {
+            let (sender, receiver) = oneshot::channel();
+            (ReplySender::Single(sender), ReplyReceiver::Single(receiver))
+        };
         let key = (kind, id);
-        let overflow = Arc::new(AtomicBool::new(false));
-        self.state.lock().unwrap().pending.insert(
-            key,
-            Pending {
-                sender,
-                action,
-                overflow: overflow.clone(),
-            },
-        );
-        (
+        let mut state = self.state.lock().unwrap();
+        // Nothing would drop the request if it were added after the receive task ended.
+        if state.ended {
+            return Err(Error::new("connection closed"));
+        }
+        state.pending.insert(key, Pending { sender, action });
+        drop(state);
+        Ok((
             PendingGuard {
-                overflow,
                 state: self.state.clone(),
                 key,
             },
             receiver,
-        )
+        ))
+    }
+
+    /// The error for a request that the session dropped without a reply.
+    fn dropped(&self, message: &str) -> Error {
+        let ended = self.state.lock().unwrap().ended;
+        Error::new(if ended { "connection closed" } else { message })
     }
 
     async fn request(
@@ -941,11 +1016,10 @@ impl Session {
             return Err(Error::new("session not established"));
         }
 
-        let (_guard, mut receiver) = self.pending(kind, id, action);
+        let (_guard, mut receiver) = self.pending(kind, id, action, false)?;
         self.send(msg.as_ref()).await?;
         tokio::select! {
-            result = receiver.recv() => result.ok_or_else(|| Error::new("request closed")),
-            _ = self.wait_disconnect() => Err(Error::new("connection closed")),
+            result = receiver.recv() => result.ok_or_else(|| self.dropped("request closed")),
             _ = tokio::time::sleep(Duration::from_secs(10)) => Err(Error::new("request timed out")),
         }
     }
@@ -969,7 +1043,8 @@ impl Session {
         *last_call = id;
 
         let msg = request.into_call(id);
-        let (guard, receiver) = self.pending(48, id, action);
+        let receive_progress = msg.options.get("receive_progress") == Some(&Value::Bool(true));
+        let (guard, receiver) = self.pending(48, id, action, receive_progress)?;
         let progressive_input = msg.options.get("progress") == Some(&Value::Bool(true));
         let stream = CallStream {
             request_id: id,
@@ -977,7 +1052,7 @@ impl Session {
             session: self.clone(),
             _guard: guard,
             finished: false,
-            receive_progress: msg.options.get("receive_progress") == Some(&Value::Bool(true)),
+            receive_progress,
             input: progressive_input.then(|| (msg.procedure.clone(), msg.options.clone())),
         };
         self.send(&msg).await?;
@@ -1545,7 +1620,10 @@ mod tests {
             .start_call(OutgoingRequest::new("burst").option("receive_progress", true))
             .await
             .unwrap();
-        let capacity = call.receiver.max_capacity();
+        let ReplyReceiver::Queue { receiver, .. } = &call.receiver else {
+            panic!("expected a queue")
+        };
+        let capacity = receiver.max_capacity();
 
         for _ in 0..=capacity {
             let result = Result_ {
