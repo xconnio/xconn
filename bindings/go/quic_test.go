@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"io"
 	"math/big"
 	"net"
 	"testing"
@@ -46,18 +45,8 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, session.ID(), identity.ID())
 	t.Cleanup(func() { _ = session.Close(); require.NoError(t, accepted.Close()) })
-	reverse, err := accepted.OpenStream(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, reverse.Close()) })
-	_, err = reverse.WriteContext(ctx, []byte("reverse"))
-	require.NoError(t, err)
-	require.NoError(t, reverse.CloseWrite())
-	remote, err := connection.AcceptStream(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, remote.Close()) })
-	received, err := io.ReadAll(remote)
-	require.NoError(t, err)
-	require.Equal(t, "reverse", string(received))
+	_, err = accepted.OpenStream(ctx)
+	require.ErrorContains(t, err, "raw streams are reserved")
 
 	require.NoError(
 		t,
@@ -69,36 +58,8 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 	require.NoError(t, response.Err)
 	require.Equal(t, "hello", response.ArgStringOr(0, ""))
 
-	stream, err := connection.OpenStream(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, stream.Close()) })
-	_, err = stream.WriteContext(ctx, []byte("request"))
-	require.NoError(t, err)
-	require.NoError(t, stream.CloseWriteContext(ctx))
-	incoming, streamIdentity, err := listener.AcceptStream(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, incoming.Close()) })
-	require.Equal(t, session.ID(), streamIdentity.ID())
-	require.Equal(t, "quic", streamIdentity.Realm())
-	body, err := io.ReadAll(incoming)
-	require.NoError(t, err)
-	require.Equal(t, "request", string(body))
-	_, err = incoming.WriteContext(ctx, []byte("response"))
-	require.NoError(t, err)
-	require.NoError(t, incoming.CloseWriteContext(ctx))
-	body, err = io.ReadAll(stream)
-	require.NoError(t, err)
-	require.Equal(t, "response", string(body))
-
-	blocked, err := connection.OpenStream(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, blocked.Close()) })
-	readContext, cancelRead := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancelRead()
-	_, err = blocked.ReadContext(readContext, make([]byte, 1))
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	// Stream cleanup must not close sibling WAMP sessions.
-	require.NoError(t, blocked.Close())
+	_, err = connection.OpenStream(ctx)
+	require.ErrorContains(t, err, "raw streams are reserved")
 	require.NoError(t, session.Call("test.echo").SendContext(ctx).Err)
 	require.NoError(t, session.Close())
 	require.NoError(t, connection.Close())

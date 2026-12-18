@@ -1,12 +1,11 @@
-import "dart:typed_data";
-
 import "package:test/test.dart";
 import "package:xconn/webtransport.dart";
 
+import "rpc_streams.dart";
 import "transport_peer.dart";
 
 void main() {
-  test("WebTransport verifies certificates and transports WAMP and raw bytes", () async {
+  test("WebTransport verifies certificates and transports WAMP and RPC streams", () async {
     final peer = await TransportPeer.start();
     addTearDown(peer.close);
     final url = peer.addresses["webtransport"] as String;
@@ -16,11 +15,7 @@ void main() {
     final session = await connection.openSession("realm");
     addTearDown(session.close);
     expect((await session.call("echo").arg("HTTP/3").send()).args, ["HTTP/3"]);
-    final stream = await connection.openStream();
-    addTearDown(stream.close);
-    await stream.writeAll(Uint8List.fromList([1, 2, 3]));
-    await stream.writeEof();
-    expect(await stream.read(), [1, 2, 3]);
-    expect(await stream.read(), isEmpty);
+    await exerciseRPCStreams(session);
+    await expectLater(connection.openStream(), throwsException);
   }, skip: TransportPeer.binary == null ? "Set XCONN_TRANSPORT_PEER" : false);
 }

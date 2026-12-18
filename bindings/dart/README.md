@@ -165,15 +165,15 @@ try {
 TLS verifies the hostname and system roots, or an explicit DER `certificate`.
 Pass `verifyPeerCertificate` to verify the server yourself instead, for example by
 pinning a self-signed certificate's SHA-256; it receives the DER chain, leaf first.
-`openStream` and `acceptStream` provide independent byte streams with `read`,
-`write`, `writeAll`, `writeEof`, and `close`. Closing a WAMP session leaves sibling
-sessions and streams open. Connection timeouts cancel native attempts.
+Every session can offer and receive RPC streams. Share connections only among
+mutually trusted sessions. Raw streams are reserved. Closing one WAMP session
+leaves its siblings open.
 
 ## WebTransport
 
 Import `package:xconn/webtransport.dart` and use
 `WebTransportConnection.connect('https://host:443/xconn')`. The connection exposes
-`openSession`, `openStream`, `acceptStream`, and `close`, like QUIC. Rust verifies
+`openSession`, RPC streams and `close`, like QUIC. Rust verifies
 the server identity using system roots or an explicit DER `certificate`.
 
 ## WebRTC

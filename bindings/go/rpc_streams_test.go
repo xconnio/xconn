@@ -434,7 +434,7 @@ func TestRPCStreamsPreserveMultiplePositionalStreams(t *testing.T) {
 	}
 }
 
-func TestRPCStreamsRemainBoundToThePrimaryQUICSession(t *testing.T) {
+func TestEverySessionOnAQUICConnectionCarriesRPCStreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	router, err := api.NewRouter(nil)
@@ -470,7 +470,8 @@ func TestRPCStreamsRemainBoundToThePrimaryQUICSession(t *testing.T) {
 	}).SendContext(ctx).Err)
 	source := &streamFile{Reader: bytes.NewReader([]byte("input"))}
 	result := secondary.Call("app.upload").Arg(api.ReadStream(source)).SendContext(ctx)
-	require.ErrorContains(t, result.Err, "transport does not support RPC streams")
+	require.NoError(t, result.Err)
+	require.Equal(t, "input", result.ArgStringOr(0, ""))
 	require.EqualValues(t, 1, source.closed.Load())
 	caller, err := api.ConnectInMemory(router, "streams")
 	require.NoError(t, err)

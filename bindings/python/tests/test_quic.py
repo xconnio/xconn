@@ -1,5 +1,3 @@
-import asyncio
-
 import pytest
 from xconn.quic import AsyncQUICConnection, QUICConnection
 
@@ -20,11 +18,8 @@ def test_quic_sessions_streams_and_certificate_validation(transport_peer):
             assert first.call("echo").arg("first").send().args == ["first"]
             first.close()
             assert second.call("echo").arg("second").send().args == ["second"]
-            with connection.open_stream() as stream:
-                stream.write_all(b"hello")
-                stream.write_eof()
-                assert stream.read() == b"hello"
-                assert stream.read() == b""
+            with pytest.raises(RuntimeError, match="raw streams are reserved"):
+                connection.open_stream()
         finally:
             first.close()
             second.close()
@@ -38,12 +33,7 @@ async def test_async_quic_and_cancelled_read(transport_peer):
         session = await connection.open_session("realm")
         try:
             assert (await session.call("echo").arg(42).send()).args == [42]
-            async with await connection.open_stream() as stream:
-                await stream.write_all(b"hi")
-                assert await stream.read() == b"hi"
-                with pytest.raises(asyncio.TimeoutError):
-                    await asyncio.wait_for(stream.read(), 0.02)
-                await stream.write_eof()
-                assert await stream.read() == b""
+            with pytest.raises(RuntimeError, match="raw streams are reserved"):
+                await connection.open_stream()
         finally:
             await session.close()

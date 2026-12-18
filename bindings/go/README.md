@@ -170,48 +170,33 @@ application-supplied DER certificate chain and exportable private key. Pass its 
 certificate and hostname verification remain enabled. Configure trust through a
 trusted channel rather than downloading a certificate from an untrusted endpoint.
 
-A `QUICConnection` opens WAMP sessions with `OpenSession(ctx, realm, client)` and
-raw streams with `OpenStream(ctx)`. `QUICListener.AcceptStream(ctx)` returns the
-stream and the identity authenticated by WAMP on that connection. Authenticate a
-WAMP session before sending raw data. Raw classification uses the existing Rust
-transport convention: the first byte must differ from the RawSocket magic byte
-`0x7f`; the receiver accepts a raw stream after its first data arrives.
-
-Streams implement `io.Reader` and `io.Writer`, context-aware reads/writes,
-`CloseWrite()`/`CloseWriteContext(ctx)`, and `Close()`. Individual bridge reads and
-writes are bounded to 1 MiB. Close resources explicitly. Closing the connection
-closes its sessions and streams; closing a session or stream leaves siblings
-open. Router closure also closes its QUIC listeners.
+A `QUICConnection` opens WAMP sessions with `OpenSession(ctx, realm, client)`.
+Every session supports RPC stream arguments and results. Raw streams are
+reserved. `OpenStream` and `AcceptStream` return an error.
 
 `ConnectQUIC(ctx, address, realm, config)` and `ConnectWebTransport(ctx, url,
-realm, config)` retain the multiplexed-session convenience API. Their raw streams
-implement `net.Conn`, including real endpoint addresses and read/write deadlines.
-Updating a deadline preserves pending native I/O; clearing it permits new I/O.
-Closing a session leaves its independently owned connection open.
+realm, config)` retain the multiplexed-session convenience API. Closing a
+session leaves its connection and sibling sessions open. Share a connection
+only among mutually trusted sessions.
 
 Server `KeepAliveInterval` and `KeepAliveTimeout` configure native transport
 PING probes; peers that do not answer are disconnected. Network queue tuning,
 TLS client certificates and arbitrary TLS algorithm configuration remain
-unsupported. QUIC and WebTransport WAMP interoperability is tested in both
-directions against pinned original Go peers across all three codecs. QUIC raw
-byte echo is also tested against the original Go server.
+unsupported. Upgrade QUIC and WebTransport clients and routers together.
+Older peers expect a RawSocket handshake and cannot join.
 
 Cancellation of a write can leave a partial payload on the wire; applications
 must close that stream rather than retry the payload blindly.
 
 `AcceptConnection(ctx)` returns the connection and its first authenticated WAMP
-identity. The accepted handle can open reverse streams toward the client, which
-receives them with `QUICConnection.AcceptStream(ctx)`. `Wait(ctx)` observes
+identity. `Wait(ctx)` observes
 transport disconnection, allowing relay connection maps to remove stale entries.
 Closing any connection handle closes the shared connection. Listener connection
 notifications use a bounded queue; consumers should drain it continuously.
 
 Rust listeners opt into these notifications with
 `enable_connection_notifications()` before clients connect. The Go bridge enables
-them automatically. Existing Rust listeners retain their previous behavior.
-The notification identity is the first authenticated session; raw stream identity
-continues to follow the existing transport's authentication watch. Authorization
-for multi-realm/multi-identity connection reuse needs review before cloud rollout.
+them automatically.
 
 Raw WebRTC channels now preserve text/binary metadata through
 `ReadDataPacketContext` and `OnMessage`, including legacy classification packets.
@@ -241,10 +226,9 @@ supported. Default dialing keeps TLS verification entirely in Rust.
 ### Native WebTransport
 
 `DialWebTransport(ctx, "https://host:port/wamp", tlsConfig)` opens an HTTP/3
-connection backed by Rust. `OpenSession` joins independent WAMP sessions;
-`OpenStream` and `AcceptStream` carry application bytes alongside them.
-`Server.ListenWebTransport(ctx, address, path, certificate)` serves authenticated
-WAMP sessions and exposes incoming raw streams with their WAMP identity.
+connection backed by Rust. `OpenSession` joins independent WAMP sessions with
+RPC streams. `Server.ListenWebTransport(ctx, address, path, certificate)` serves
+these sessions.
 
 TLS trust uses Go certificate pools and verification callbacks before the
 connection is returned or WAMP data is sent. Rust verifies handshake signatures.

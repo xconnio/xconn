@@ -144,14 +144,13 @@ with QUICConnection.connect("host:443", server_name="host") as connection:
 
 TLS uses system roots, or an explicit DER `certificate`. `AsyncQUICConnection`
 provides the same operations with `await` and `async with`. Connections own their
-sessions and byte streams. Closing a session leaves the connection usable.
-`open_stream()`/`accept_stream()` return independent byte streams with `read`,
-`write`, `write_all`, `write_eof`, and `close`.
+sessions. Closing a session leaves the connection usable. Raw streams are
+reserved. Calling `open_stream()` or `accept_stream()` raises an error.
 
 ## WebTransport
 
 `xconn.webtransport.WebTransportConnection` and
-`AsyncWebTransportConnection` provide the same session and byte-stream operations
+`AsyncWebTransportConnection` provide the same session operations
 as QUIC. Connect using an HTTPS URL:
 
 ```python
