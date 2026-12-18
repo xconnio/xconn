@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::thread;
 
-use wampproto::idgen::{ID_MAX, SessionScopeIDGenerator, generate_session_id};
+use wampproto::idgen::{ID_MAX, SessionScopeIDGenerator};
 
 #[test]
 fn sequential_counter_restores_wraps_and_rejects_invalid_state() {
@@ -33,9 +33,10 @@ fn concurrent_callers_receive_unique_sequential_ids() {
     assert_eq!(generator.current_id(), 8000);
 }
 
+#[cfg(feature = "router")]
 #[test]
 fn generated_session_ids_are_within_the_wamp_domain() {
     for _ in 0..100 {
-        assert!((1..=ID_MAX).contains(&generate_session_id().unwrap()));
+        assert!((1..=ID_MAX).contains(&wampproto::idgen::generate_session_id().unwrap()));
     }
 }

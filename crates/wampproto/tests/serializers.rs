@@ -2,8 +2,15 @@ use wampproto::messages::payload::Payload;
 use wampproto::messages::types::Value;
 use wampproto::serializers::{codec::Codec, serializer::Serializer};
 
-fn serializers() -> Vec<Box<dyn Serializer>> {
-    vec![Box::new(Codec::Json), Box::new(Codec::MsgPack), Box::new(Codec::Cbor)]
+fn encode(codec: Codec, values: &[Value]) -> Vec<u8> {
+    match codec {
+        #[cfg(feature = "json")]
+        Codec::Json => serde_json::to_vec(values).unwrap(),
+        #[cfg(feature = "msgpack")]
+        Codec::MsgPack => rmp_serde::to_vec(values).unwrap(),
+        #[cfg(feature = "cbor")]
+        Codec::Cbor => cbor(values),
+    }
 }
 
 #[test]
@@ -44,12 +51,8 @@ fn independently_encoded_messages_decode_and_reencode_in_every_format() {
     ];
     for fixture in fixtures {
         let values: Vec<Value> = serde_json::from_str(fixture).unwrap();
-        let encodings = [
-            serde_json::to_vec(&values).unwrap(),
-            rmp_serde::to_vec(&values).unwrap(),
-            cbor(&values),
-        ];
-        for (serializer, wire) in serializers().iter().zip(encodings) {
+        for serializer in Codec::ALL {
+            let wire = encode(serializer, &values);
             let message = serializer
                 .deserialize(wire)
                 .unwrap_or_else(|err| panic!("{serializer:?}: {fixture}: {err}"));
@@ -74,16 +77,12 @@ fn invalid_messages_are_errors_in_every_format() {
         r#"[48,1,{},42]"#,
     ] {
         let values: Vec<Value> = serde_json::from_str(fixture).unwrap();
-        let encodings = [
-            serde_json::to_vec(&values).unwrap(),
-            rmp_serde::to_vec(&values).unwrap(),
-            cbor(&values),
-        ];
-        for (serializer, wire) in serializers().iter().zip(encodings) {
+        for serializer in Codec::ALL {
+            let wire = encode(serializer, &values);
             assert!(serializer.deserialize(wire).is_err(), "{serializer:?}: {fixture}");
         }
     }
-    for serializer in serializers() {
+    for serializer in Codec::ALL {
         assert!(serializer.deserialize(vec![]).is_err());
         assert!(serializer.deserialize(vec![0xff]).is_err());
     }
@@ -98,12 +97,8 @@ fn invalid_payloads_are_errors_when_decoded_read_or_sent() {
         r#"[48,1,{},"proc",7]"#,
     ] {
         let values: Vec<Value> = serde_json::from_str(fixture).unwrap();
-        let encodings = [
-            serde_json::to_vec(&values).unwrap(),
-            rmp_serde::to_vec(&values).unwrap(),
-            cbor(&values),
-        ];
-        for (serializer, wire) in serializers().iter().zip(encodings) {
+        for serializer in Codec::ALL {
+            let wire = encode(serializer, &values);
             let codec = serializer.codec();
             // A payload is read lazily, so the error may come from decoding or from the payload.
             let Ok(message) = serializer.deserialize(wire) else {
@@ -119,16 +114,21 @@ fn invalid_payloads_are_errors_when_decoded_read_or_sent() {
 
 #[test]
 fn known_wire_bytes_match_each_serializer() {
-    let message = Codec::Json.deserialize(b"[17,1,2]".to_vec()).unwrap();
-    for (serializer, expected) in
-        serializers()
-            .iter()
-            .zip([b"[17,1,2]".to_vec(), vec![0x93, 17, 1, 2], vec![0x83, 17, 1, 2]])
-    {
+    for serializer in Codec::ALL {
+        let expected = match serializer {
+            #[cfg(feature = "json")]
+            Codec::Json => b"[17,1,2]".to_vec(),
+            #[cfg(feature = "msgpack")]
+            Codec::MsgPack => vec![0x93, 17, 1, 2],
+            #[cfg(feature = "cbor")]
+            Codec::Cbor => vec![0x83, 17, 1, 2],
+        };
+        let message = serializer.deserialize(expected.clone()).unwrap();
         assert_eq!(serializer.serialize(message.as_ref()).unwrap(), expected);
     }
 }
 
+#[cfg(feature = "cbor")]
 /// Bytes serde_cbor produced, which peers already decode: floats use the
 /// shortest lossless width, as they do in Go and Python CBOR encoders.
 #[test]
@@ -201,6 +201,7 @@ fn cbor_wire_bytes_are_unchanged() {
     );
 }
 
+#[cfg(feature = "cbor")]
 fn cbor(values: &[Value]) -> Vec<u8> {
     let mut out = Vec::new();
     ciborium::into_writer(values, &mut out).unwrap();
@@ -254,7 +255,7 @@ fn borrowed_wire_fields_encode_like_the_schema_layout() {
         };
         assert_eq!(wire, Value::List(layout.clone()));
 
-        for codec in [Codec::MsgPack, Codec::Cbor] {
+        for codec in Codec::ALL.into_iter().filter(|c| c.is_binary()) {
             assert_eq!(
                 codec.serialize(message.as_ref()).unwrap(),
                 codec.encode(&layout).unwrap()
@@ -271,12 +272,19 @@ fn codec_ids_names_and_subprotocols_round_trip() {
         assert_eq!(Codec::from_subprotocol(codec.subprotocol()), Some(codec));
         assert_eq!(codec.subprotocol(), format!("wamp.2.{}", codec.name()));
     }
-    assert_eq!(
-        Codec::ALL.map(Codec::id),
-        [1, 3, 2],
-        "IDs are fixed by the RawSocket handshake"
-    );
-    assert!(!Codec::Json.is_binary() && Codec::Cbor.is_binary() && Codec::MsgPack.is_binary());
+    for (id, name, enabled) in [
+        (1, "json", cfg!(feature = "json")),
+        (2, "msgpack", cfg!(feature = "msgpack")),
+        (3, "cbor", cfg!(feature = "cbor")),
+    ] {
+        let codec = Codec::from_id(id);
+        assert_eq!(codec.is_some(), enabled);
+        assert_eq!(codec, Codec::from_name(name));
+        assert_eq!(codec, Codec::from_subprotocol(&format!("wamp.2.{name}")));
+        if let Some(codec) = codec {
+            assert_eq!(codec.is_binary(), id != 1);
+        }
+    }
     assert_eq!(Codec::from_id(0), None);
     assert_eq!(Codec::from_name("bitcode"), None);
     assert_eq!(Codec::from_subprotocol("wamp.2.ubjson"), None);

@@ -1,13 +1,20 @@
+#![cfg(feature = "router")]
+
 use std::collections::HashMap;
+#[cfg(feature = "cryptosign")]
+use wampproto::authenticators::cryptosign::{CryptoSignAuthenticator, sign_cryptosign_challenge};
+#[cfg(feature = "wampcra")]
+use wampproto::authenticators::{
+    server::{CRAKey, Salt},
+    wampcra::WAMPCRAAuthenticator,
+};
 use wampproto::{
     acceptor::{Acceptor, AcceptorState},
     authenticators::{
         anonymous::AnonymousAuthenticator,
         authenticator::ClientAuthenticator,
-        cryptosign::{CryptoSignAuthenticator, sign_cryptosign_challenge},
-        server::{AuthRequest, AuthResponse, CRAKey, Salt, ServerAuthenticator},
+        server::{AuthRequest, AuthResponse, ServerAuthenticator},
         ticket::TicketAuthenticator,
-        wampcra::WAMPCRAAuthenticator,
     },
     joiner::Joiner,
     messages::{
@@ -16,9 +23,11 @@ use wampproto::{
     },
     serializers::{codec::Codec, serializer::Serializer},
 };
+#[cfg(feature = "cryptosign")]
 const SEED: &str = "022b089bed5ab78808365e82dd12c796c835aeb98b4a5a9e099d3e72cb719516";
 const PUBLIC: &str = "2b7ec216daa877c7f4c9439db8a722ea2340eacad506988db2564e258284f895";
 struct Policy {
+    #[cfg(feature = "wampcra")]
     salted: bool,
 }
 impl ServerAuthenticator for Policy {
@@ -39,6 +48,7 @@ impl ServerAuthenticator for Policy {
             return Err(Error::new("unknown key"));
         }
         let mut response = AuthResponse::new("alice", "user");
+        #[cfg(feature = "wampcra")]
         if r.method == "wampcra" {
             let salt = self.salted.then(|| Salt {
                 salt: "salt".into(),
@@ -56,28 +66,37 @@ fn client(method: &str, secret: &str) -> Box<dyn ClientAuthenticator> {
     match method {
         "anonymous" => Box::new(AnonymousAuthenticator::new("alice", HashMap::new())),
         "ticket" => Box::new(TicketAuthenticator::new("alice", secret, HashMap::new())),
+        #[cfg(feature = "wampcra")]
         "wampcra" => Box::new(WAMPCRAAuthenticator::new("alice", secret, HashMap::new())),
+        #[cfg(feature = "cryptosign")]
         "cryptosign" => Box::new(CryptoSignAuthenticator::try_new("alice", SEED, HashMap::new()).unwrap()),
         _ => unreachable!(),
     }
 }
 
-fn acceptor(s: Box<dyn Serializer>, salted: bool) -> Acceptor {
+fn acceptor(s: Box<dyn Serializer>, _salted: bool) -> Acceptor {
     Acceptor::with_clock(
         s,
-        Box::new(Policy { salted }),
+        Box::new(Policy {
+            #[cfg(feature = "wampcra")]
+            salted: _salted,
+        }),
         Box::new(|| "2026-10-20T00:00:00.000Z".into()),
     )
 }
 
 #[test]
 fn every_client_authenticator_joins_through_every_codec() {
-    for serializer in [
-        Box::new(Codec::Json) as Box<dyn Serializer>,
-        Box::new(Codec::MsgPack),
-        Box::new(Codec::Cbor),
-    ] {
-        for method in ["anonymous", "ticket", "wampcra", "cryptosign"] {
+    for codec in Codec::ALL {
+        let serializer: Box<dyn Serializer> = Box::new(codec);
+        for method in [
+            "anonymous",
+            "ticket",
+            #[cfg(feature = "wampcra")]
+            "wampcra",
+            #[cfg(feature = "cryptosign")]
+            "cryptosign",
+        ] {
             for salted in [false, true] {
                 let mut joiner = Joiner::new("realm", serializer.clone(), client(method, "secret"));
                 let mut acceptor = acceptor(serializer.clone(), salted);
@@ -114,9 +133,12 @@ fn every_client_authenticator_joins_through_every_codec() {
 
 #[test]
 fn wrong_secrets_abort_and_make_handshake_terminal() {
-    for method in ["ticket", "wampcra"] {
-        let mut j = Joiner::new("realm", Box::new(Codec::Json), client(method, "wrong"));
-        let mut a = acceptor(Box::new(Codec::Json), false);
+    for method in ["ticket", "wampcra"]
+        .into_iter()
+        .filter(|m| *m == "ticket" || cfg!(feature = "wampcra"))
+    {
+        let mut j = Joiner::new("realm", Box::new(Codec::ALL[0]), client(method, "wrong"));
+        let mut a = acceptor(Box::new(Codec::ALL[0]), false);
         let (challenge, _) = a.receive(j.send_hello().unwrap()).unwrap();
         let response = j.receive(challenge).unwrap().unwrap();
         let (abort, welcomed) = a.receive(response.clone()).unwrap();
@@ -128,10 +150,11 @@ fn wrong_secrets_abort_and_make_handshake_terminal() {
     }
 }
 
+#[cfg(feature = "cryptosign")]
 #[test]
 fn cryptosign_must_sign_this_acceptors_challenge() {
-    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("cryptosign", ""));
-    let mut a = acceptor(Box::new(Codec::Json), false);
+    let mut j = Joiner::new("realm", Box::new(Codec::ALL[0]), client("cryptosign", ""));
+    let mut a = acceptor(Box::new(Codec::ALL[0]), false);
     a.receive(j.send_hello().unwrap()).unwrap();
     let seed = hex::decode(SEED).unwrap();
     let signature = sign_cryptosign_challenge(&"00".repeat(32), &seed).unwrap();
@@ -165,7 +188,7 @@ fn unsolicited_authenticate_and_unnegotiated_anonymous_are_rejected() {
             panic!("policy must not run before negotiation")
         }
     }
-    let mut a = Acceptor::new(Box::new(Codec::Json), Box::new(TicketOnly));
+    let mut a = Acceptor::new(Box::new(Codec::ALL[0]), Box::new(TicketOnly));
     let hello = wampproto::messages::hello::Hello::new(
         "realm",
         "alice",
@@ -181,7 +204,7 @@ fn unsolicited_authenticate_and_unnegotiated_anonymous_are_rejected() {
 fn deferred_policy_keeps_state_in_rust_and_rejects_stale_completions() {
     use wampproto::acceptor::AcceptorAction;
     let mut a = Acceptor::default();
-    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("anonymous", ""));
+    let mut j = Joiner::new("realm", Box::new(Codec::ALL[0]), client("anonymous", ""));
     let hello = j.send_hello_message(None);
     let AcceptorAction::Authenticate(request) = a.begin_message(hello.as_ref()).unwrap() else {
         panic!("expected host policy request")
@@ -201,14 +224,15 @@ fn deferred_policy_keeps_state_in_rust_and_rejects_stale_completions() {
     assert_eq!(a.session_details().unwrap().authid, "alice");
 }
 
+#[cfg(feature = "cryptosign")]
 #[test]
 fn the_proven_cryptosign_key_is_kept_lowercase() {
     let mut extra = HashMap::new();
     extra.insert("pubkey".into(), Value::Str(PUBLIC.to_uppercase()));
-    let mut j = Joiner::new("realm", Box::new(Codec::Json), client("cryptosign", ""));
-    let mut a = acceptor(Box::new(Codec::Json), false);
+    let mut j = Joiner::new("realm", Box::new(Codec::ALL[0]), client("cryptosign", ""));
+    let mut a = acceptor(Box::new(Codec::ALL[0]), false);
     let hello = j.send_hello().unwrap();
-    let message = Codec::Json.deserialize(hello).unwrap();
+    let message = Codec::ALL[0].deserialize(hello).unwrap();
     let sent = message
         .as_any()
         .downcast_ref::<wampproto::messages::hello::Hello>()
@@ -222,9 +246,25 @@ fn the_proven_cryptosign_key_is_kept_lowercase() {
         auth_extra,
         roles: sent.roles.clone(),
     };
-    let (challenge, _) = a.receive(Codec::Json.serialize(&hello).unwrap()).unwrap();
+    let (challenge, _) = a.receive(Codec::ALL[0].serialize(&hello).unwrap()).unwrap();
     let (_, welcomed) = a.receive(j.receive(challenge).unwrap().unwrap()).unwrap();
     assert!(welcomed);
     let details = a.session_details().unwrap();
     assert_eq!(details.auth_extra.get("pubkey"), Some(&Value::Str(PUBLIC.into())));
+}
+
+#[test]
+fn negotiation_skips_unavailable_methods() {
+    use wampproto::authenticators::server::select_auth_method;
+    for (method, enabled) in [
+        ("wampcra", cfg!(feature = "wampcra")),
+        ("cryptosign", cfg!(feature = "cryptosign")),
+    ] {
+        let proposed = [method.to_string(), "ticket".into()];
+        assert_eq!(
+            select_auth_method(&proposed, &proposed).unwrap(),
+            if enabled { method } else { "ticket" }
+        );
+        assert_eq!(select_auth_method(&proposed, &proposed[..1]).is_ok(), enabled);
+    }
 }

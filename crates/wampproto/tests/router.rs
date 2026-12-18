@@ -1,3 +1,5 @@
+#![cfg(all(feature = "router", feature = "json"))]
+
 use serde_json::{Value as Json, json};
 use std::{collections::HashMap, time::Duration};
 use wampproto::{

@@ -1,14 +1,15 @@
 //! Read and forward messages without decoding or rewriting positional and keyword arguments.
 //! Each codec implements `Format` for its wire representation.
 use super::{codec::Codec, helpers::to_message};
+#[cfg(any(feature = "msgpack", feature = "cbor"))]
+use crate::messages::schema::WireValue;
 use crate::messages::{
     message::{Field, Message},
     payload::{Parts, Payload},
-    schema::WireValue,
     types::{Error, Value},
 };
 use serde::{
-    Deserialize, Serialize,
+    Serialize,
     de::{
         self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
     },
@@ -51,14 +52,17 @@ pub(crate) trait Format {
 macro_rules! dispatch {
     ($codec:expr, $format:ident => $body:expr) => {
         match $codec {
+            #[cfg(feature = "json")]
             $crate::serializers::codec::Codec::Json => {
                 type $format = $crate::serializers::json::Json;
                 $body
             }
+            #[cfg(feature = "msgpack")]
             $crate::serializers::codec::Codec::MsgPack => {
                 type $format = $crate::serializers::msgpack::MsgPack;
                 $body
             }
+            #[cfg(feature = "cbor")]
             $crate::serializers::codec::Codec::Cbor => {
                 type $format = $crate::serializers::cbor::Cbor;
                 $body
@@ -110,6 +114,7 @@ fn read_as<F: Format>(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, 
 }
 
 /// The fields of a binary format's message array of `len` elements, read with `value` from `pos`.
+#[cfg(any(feature = "cbor", feature = "msgpack"))]
 pub(super) fn binary_header(
     frame: &[u8],
     len: usize,
@@ -176,6 +181,7 @@ pub(crate) fn decode(codec: Codec, bytes: &[u8], count: usize) -> Result<Parts, 
     Ok((args, kwargs))
 }
 
+#[cfg(any(feature = "cbor", feature = "msgpack"))]
 pub(super) fn binary_elements(
     bytes: &[u8],
     count: usize,
@@ -206,6 +212,7 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    #[cfg(any(feature = "cbor", feature = "msgpack"))]
     pub(super) fn payload(count: usize) -> Result<&'static [Kind], Error> {
         match count {
             1 => Ok(&[Kind::List]),
@@ -329,22 +336,6 @@ impl<'de> Visitor<'de> for Key {
         std::str::from_utf8(value)
             .map(|_| ())
             .map_err(|_| E::invalid_value(de::Unexpected::Bytes(value), &self))
-    }
-}
-
-/// One checked value, for decoders that only take a `Deserialize` type.
-pub(super) struct Checked(Kind);
-
-impl Checked {
-    pub(super) fn expect(self, kind: Kind) -> Result<(), Error> {
-        kind.mismatch::<serde::de::value::Error>(self.0)
-            .map_err(|e| Error::new(e.to_string()))
-    }
-}
-
-impl<'de> Deserialize<'de> for Checked {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Check(Kind::Any).deserialize(deserializer).map(Checked)
     }
 }
 

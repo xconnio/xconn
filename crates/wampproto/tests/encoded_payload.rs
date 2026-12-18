@@ -1,3 +1,5 @@
+#![cfg(all(feature = "router", feature = "json", feature = "cbor", feature = "msgpack"))]
+
 use std::collections::HashMap;
 use wampproto::{
     dealer::Dealer,

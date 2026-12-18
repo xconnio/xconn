@@ -93,6 +93,13 @@ jobs:
         run: cargo test --locked -p xconn-core -p xconn-webrtc --all-features --test multiplex --test connection
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn-webrtc --no-default-features
+      - name: Test the protocol engine without workspace feature unification
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked -p wampproto
+          cargo test --locked -p wampproto --no-default-features --features cbor
+          cargo test --locked -p wampproto --no-default-features --features msgpack,cryptosign
+          cargo test --locked -p wampproto --no-default-features --features router,json
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features
       - if: runner.os == 'Linux'

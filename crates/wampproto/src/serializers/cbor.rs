@@ -1,6 +1,10 @@
-use super::frame::{self, Checked, Format, Header, Kind};
+use super::frame::{self, Check, Format, Header, Kind};
 use crate::messages::types::{Error, Value};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Serialize,
+    de::DeserializeOwned,
+    de::{DeserializeSeed, Deserializer},
+};
 use std::fmt;
 
 /// serde_cbor's nesting limit for a whole message; ciborium's default is twice as deep. A payload
@@ -98,5 +102,21 @@ fn array_len(out: &mut Vec<u8>, len: usize) {
             out.push(0x9b);
             out.extend_from_slice(&(len as u64).to_be_bytes());
         }
+    }
+}
+
+/// One checked value, for decoders that only take a `Deserialize` type.
+struct Checked(Kind);
+
+impl Checked {
+    fn expect(self, kind: Kind) -> Result<(), Error> {
+        kind.mismatch::<serde::de::value::Error>(self.0)
+            .map_err(|e| Error::new(e.to_string()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Checked {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Check(Kind::Any).deserialize(deserializer).map(Checked)
     }
 }

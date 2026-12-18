@@ -131,6 +131,7 @@ impl Payload {
     }
 
     /// Retain only the payload bytes, without pinning the original frame or its decode cache.
+    #[cfg(feature = "router")]
     pub(crate) fn history_copy(&self) -> Self {
         let Repr::Encoded(encoded) = &self.repr else {
             return self.clone();
@@ -143,6 +144,7 @@ impl Payload {
     }
 
     /// Heap storage retained by a history copy. Its decoded parts are never cached.
+    #[cfg(feature = "router")]
     pub(crate) fn history_size(&self) -> usize {
         match &self.repr {
             Repr::Encoded(encoded) => size_of::<Encoded>() + encoded.bytes().len(),
@@ -299,7 +301,7 @@ impl PartialEq for Payload {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "router", feature = "json"))]
 mod tests {
     use super::*;
 

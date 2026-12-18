@@ -26,6 +26,7 @@ pub struct CRAKey {
     pub salt: Option<Salt>,
 }
 
+#[cfg(feature = "wampcra")]
 impl CRAKey {
     pub fn from_secret(secret: &str, salt: Option<Salt>) -> Result<Self, Error> {
         let key = match &salt {
@@ -91,6 +92,8 @@ pub fn select_auth_method(allowed: &[String], proposed: &[String]) -> Result<Str
     let proposed = if proposed.is_empty() { &fallback } else { proposed };
     proposed
         .iter()
+        .filter(|method| cfg!(feature = "wampcra") || *method != "wampcra")
+        .filter(|method| cfg!(feature = "cryptosign") || *method != "cryptosign")
         .find(|p| allowed.contains(p))
         .cloned()
         .ok_or_else(|| Error::new("no matching authentication method"))

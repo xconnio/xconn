@@ -51,6 +51,7 @@ pub(crate) fn client_roles() -> HashMap<String, Value> {
     ])
 }
 
+#[cfg(feature = "router")]
 pub(crate) fn router_roles(session_meta_api: bool, event_history: bool) -> HashMap<String, Value> {
     let mut dealer = vec![
         "progressive_call_invocations",

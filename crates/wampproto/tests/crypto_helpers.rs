@@ -1,5 +1,9 @@
-use wampproto::authenticators::{cryptosign, wampcra};
+#[cfg(feature = "cryptosign")]
+use wampproto::authenticators::cryptosign;
+#[cfg(feature = "wampcra")]
+use wampproto::authenticators::wampcra;
 
+#[cfg(feature = "cryptosign")]
 #[test]
 fn cryptosign_matches_existing_signature_vector_and_rejects_tampering() {
     let seed = hex::decode("c7e8c1f8f16ec37f53ed153f8afb7f18469b051f1d24dbea2097a2a104b2e9db").unwrap();
@@ -30,6 +34,7 @@ fn cryptosign_matches_existing_signature_vector_and_rejects_tampering() {
     assert!(cryptosign::sign_cryptosign_challenge(challenge, &[0; 31]).is_err());
 }
 
+#[cfg(feature = "cryptosign")]
 #[test]
 fn generated_keys_sign_and_verify_generated_challenges() {
     let (public_key, private_key) = cryptosign::generate_cryptosign_keypair().unwrap();
@@ -37,10 +42,6 @@ fn generated_keys_sign_and_verify_generated_challenges() {
     assert_eq!(hex::decode(&public_key).unwrap().len(), 32);
     assert_eq!(hex::decode(&private_key).unwrap().len(), 32);
     assert_eq!(hex::decode(&challenge).unwrap().len(), 32);
-    assert_eq!(
-        hex::decode(wampcra::generate_wampcra_nonce().unwrap()).unwrap().len(),
-        16
-    );
     let signed = cryptosign::sign_cryptosign_challenge(&challenge, &hex::decode(private_key).unwrap()).unwrap();
     assert!(cryptosign::verify_cryptosign_signature(
         &signed,
@@ -48,6 +49,7 @@ fn generated_keys_sign_and_verify_generated_challenges() {
     ));
 }
 
+#[cfg(feature = "wampcra")]
 #[test]
 fn wampcra_helpers_match_independent_hmac_and_pbkdf2_vectors() {
     // RFC 4231 HMAC-SHA256 test case 1, encoded as base64 for WAMP-CRA.
@@ -69,8 +71,13 @@ fn wampcra_helpers_match_independent_hmac_and_pbkdf2_vectors() {
     assert!(wampcra::derive_wamp_cra_key("password", "salt", 1, 0).is_err());
 }
 
+#[cfg(feature = "wampcra")]
 #[test]
 fn wampcra_challenges_have_fresh_nonces_and_millisecond_utc_timestamps() {
+    assert_eq!(
+        hex::decode(wampcra::generate_wampcra_nonce().unwrap()).unwrap().len(),
+        16
+    );
     let first = wampcra::generate_wampcra_challenge(123, "alice", "user", "provider").unwrap();
     let second = wampcra::generate_wampcra_challenge(123, "alice", "user", "provider").unwrap();
     let first: serde_json::Value = serde_json::from_str(&first).unwrap();
@@ -90,6 +97,7 @@ fn wampcra_challenges_have_fresh_nonces_and_millisecond_utc_timestamps() {
     assert!((now - parsed).whole_seconds().abs() < 2);
 }
 
+#[cfg(feature = "wampcra")]
 #[test]
 fn salted_wampcra_rejects_missing_parameters_instead_of_signing_unsalted() {
     use std::collections::HashMap;
