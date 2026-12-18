@@ -117,7 +117,7 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
         let backend = join(&local, "local").await;
         let opening = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let target = join(&local, "local").await.with_stream_opener({
+        let target = join(&local, "local").await.with_streams(xconn::peer::Streams::new({
             let opening = opening.clone();
             let release = release.clone();
             Arc::new(move || {
@@ -135,7 +135,7 @@ async fn final_input_waits_for_an_earlier_chunks_stream_setup() {
                     Ok(Box::new(stream) as xconn::rawsocket::BoxStream)
                 })
             })
-        });
+        }));
         let (observed, mut chunks) = mpsc::channel(3);
         backend
             .register_context("app.ordered", HashMap::new(), move |invocation| {

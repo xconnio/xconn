@@ -2,7 +2,7 @@
 use crate::{
     ByteArray, Result, Value,
     callbacks::{authenticator, codec, server_router},
-    quic::{HostVerification, stream_output},
+    quic::HostVerification,
     resources::{ForeignSession, Output, Resource as BridgeResource, get_resource},
     tls::{self, Trust},
     values::{handle_field, session_fields, string_field},
@@ -115,24 +115,8 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
                 fields,
             ))
         }
-        "webtransport_open" | "webtransport_accept_remote" => {
-            let connection = connection(handle_field(&fields, "handle")?)?;
-            let stream = if method == "webtransport_open" {
-                connection.open_raw().await
-            } else {
-                connection.accept_raw().await
-            }
-            .map_err(|e| e.to_string())?;
-            Ok(stream_output(Box::new(stream), HashMap::new()))
-        }
-        "webtransport_accept" => {
-            let resource = get_resource(handle_field(&fields, "handle")?)?;
-            let BridgeResource::WebTransport(Resource::Listener(listener)) = resource.as_ref() else {
-                return Err("expected WebTransport listener".into());
-            };
-            let stream = listener.accept_raw().await.ok_or("WebTransport listener closed")?;
-            let fields = session_fields(&xconn::SessionDetails::from_protocol(&stream.session));
-            Ok(stream_output(stream.stream, fields))
+        "webtransport_open" | "webtransport_accept_remote" | "webtransport_accept" => {
+            Err("raw streams are reserved".into())
         }
         "webtransport_wait" => {
             connection(handle_field(&fields, "handle")?)?.connection.closed().await;

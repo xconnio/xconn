@@ -33,11 +33,7 @@ pub mod router;
 #[cfg(feature = "async")]
 pub mod server;
 
-#[cfg(any(
-    feature = "quic",
-    feature = "webtransport",
-    all(feature = "yamux", feature = "rpc-streams")
-))]
+#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
 mod multiplex;
 
 #[cfg(feature = "quic")]
@@ -70,6 +66,8 @@ pub mod yamux;
 
 #[cfg(feature = "rpc-streams")]
 mod rpc_streams;
+#[cfg(feature = "rpc-streams")]
+mod stream_ids;
 
 #[cfg(feature = "stun")]
 pub mod stun;

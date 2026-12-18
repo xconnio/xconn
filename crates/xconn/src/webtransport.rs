@@ -1,6 +1,6 @@
 //! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
 pub use super::multiplex::AuthenticatedStream;
-use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
+use super::{joiner::join, multiplex::client_handshake, router::Router, session::Session};
 use crate::{Error, Serializer};
 use backend::{
     VarInt,
@@ -22,10 +22,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    sync::{Mutex, mpsc, watch},
-};
+use tokio::io::{AsyncRead, AsyncWrite};
 use wampproto::serializers::codec::Codec;
 pub use wtransport as backend;
 pub type ClientConfig = backend::ClientConfig;
@@ -43,7 +40,7 @@ const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
 pub(crate) enum Source {
     Endpoint,
     #[cfg(feature = "quic")]
-    Routed(mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
+    Routed(tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
 }
 
 pub struct Stream {
@@ -85,7 +82,7 @@ impl AsyncWrite for Stream {
 #[derive(Clone)]
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
-    rpc_session: Arc<Mutex<bool>>,
+    streams: Arc<super::stream_ids::Streams>,
     pub connection: backend::Connection,
     _endpoint: Option<Arc<backend::Endpoint<endpoint_side::Client>>>,
 }
@@ -109,13 +106,36 @@ impl DnsResolver for ResolvedAddress {
     }
 }
 
+#[cfg(feature = "rpc-streams")]
+fn opener(connection: backend::Connection, incoming: bool) -> super::peer::StreamOpener {
+    Arc::new(move || {
+        let connection = connection.clone();
+        Box::pin(async move {
+            let (send, recv) = if incoming {
+                connection.accept_bi().await.map_err(|e| Error::new(e.to_string()))?
+            } else {
+                connection
+                    .open_bi()
+                    .await
+                    .map_err(|e| Error::new(e.to_string()))?
+                    .await
+                    .map_err(|e| Error::new(e.to_string()))?
+            };
+            Ok(Box::new(Stream { send, recv }) as super::rawsocket::BoxStream)
+        })
+    })
+}
+
 impl Connection {
     fn new(connection: backend::Connection, endpoint: Option<backend::Endpoint<endpoint_side::Client>>) -> Self {
         Self {
+            #[cfg(feature = "rpc-streams")]
+            streams: super::stream_ids::Streams::client(
+                opener(connection.clone(), false),
+                opener(connection.clone(), true),
+            ),
             connection,
             _endpoint: endpoint.map(Arc::new),
-            #[cfg(feature = "rpc-streams")]
-            rpc_session: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -197,6 +217,7 @@ impl Connection {
         Err(last_error)
     }
 
+    /// Open a transport stream. Write a valid multiplexed prefix before sending data.
     pub async fn open_raw(&self) -> Result<Stream, Error> {
         let (send, recv) = self
             .connection
@@ -208,13 +229,9 @@ impl Connection {
         Ok(Stream { send, recv })
     }
 
+    /// Return an error. Unassociated raw streams are reserved.
     pub async fn accept_raw(&self) -> Result<Stream, Error> {
-        let (send, recv) = self
-            .connection
-            .accept_bi()
-            .await
-            .map_err(|e| Error::new(e.to_string()))?;
-        Ok(Stream { send, recv })
+        Err(Error::new("raw streams are reserved"))
     }
 
     pub async fn open_session(
@@ -223,23 +240,12 @@ impl Connection {
         serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        #[cfg(feature = "rpc-streams")]
-        let primary = super::multiplex::reserve_primary(&self.rpc_session).await;
         let stream = self.open_raw().await?;
         let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
         let session = Session::new(details, peer, serializer);
         #[cfg(feature = "rpc-streams")]
-        let session = if let Some(mut primary) = primary {
-            *primary = true;
-            let connection = self.clone();
-            session.with_stream_opener(Arc::new(move || {
-                let connection = connection.clone();
-                Box::pin(async move { Ok(Box::new(connection.open_raw().await?) as super::rawsocket::BoxStream) })
-            }))
-        } else {
-            session
-        };
+        let session = session.with_streams(self.streams.clone());
         Ok(session)
     }
 
@@ -341,7 +347,6 @@ impl Drop for PendingHandshake {
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
-    raw: Option<Mutex<mpsc::Receiver<AuthenticatedStream>>>,
     connections: Arc<StdMutex<Vec<backend::Connection>>>,
     endpoint: quinn::Endpoint,
     task: tokio::task::JoinHandle<()>,
@@ -414,7 +419,6 @@ impl Listener {
         serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
-        let (tx, raw) = mpsc::channel(64);
         let connections = Arc::new(StdMutex::new(Vec::<backend::Connection>::new()));
         let peers = connections.clone();
         let serializers: Arc<[Codec]> = serializers.into();
@@ -428,7 +432,6 @@ impl Listener {
                     session = next_session(&mut source, &incoming, &pending) => {
                         let Some((session, handshake)) = session else { break };
                         let router = router.clone();
-                        let raw = tx.clone();
                         let serializers = serializers.clone();
                         let peers = peers.clone();
                         let path = path.clone();
@@ -436,7 +439,7 @@ impl Listener {
                             let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, session).await;
                             drop(handshake);
                             let Ok(Ok(request)) = request else { return };
-                            serve_request(request, path, router, raw, serializers, peers).await;
+                            serve_request(request, path, router, serializers, peers).await;
                         });
                     }
                     Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
@@ -446,20 +449,17 @@ impl Listener {
         Ok(Self {
             local_addr,
             certificate,
-            raw: Some(Mutex::new(raw)),
             connections,
             endpoint,
             task,
         })
     }
 
-    /// Reject unassociated raw streams while continuing to accept WAMP and RPC streams.
-    pub fn disable_raw_streams(&mut self) {
-        self.raw = None;
-    }
+    /// Raw streams are reserved and always disabled.
+    pub fn disable_raw_streams(&mut self) {}
 
     pub async fn accept_raw(&self) -> Option<AuthenticatedStream> {
-        self.raw.as_ref()?.lock().await.recv().await
+        None
     }
 
     pub fn close(&self) {
@@ -521,7 +521,6 @@ async fn serve_request(
     request: backend::endpoint::SessionRequest,
     path: Option<String>,
     router: Router,
-    raw: mpsc::Sender<AuthenticatedStream>,
     serializers: Arc<[Codec]>,
     peers: Arc<StdMutex<Vec<backend::Connection>>>,
 ) {
@@ -539,7 +538,11 @@ async fn serve_request(
         peers.push(connection.clone());
     }
 
-    let (authenticated, _) = watch::channel(None);
+    let transport = super::router::SessionTransport {
+        authenticated: None,
+        #[cfg(feature = "rpc-streams")]
+        streams: Some(super::stream_ids::Streams::new(opener(connection.clone(), false))),
+    };
     let mut streams = tokio::task::JoinSet::new();
 
     loop {
@@ -547,18 +550,10 @@ async fn serve_request(
             incoming = connection.accept_bi() => {
                 let Ok((send, recv)) = incoming else { break };
                 let router = router.clone();
-                let raw = raw.clone();
                 let serializers = serializers.clone();
-                let auth = authenticated.clone();
+                let transport = transport.clone();
                 streams.spawn(async move {
-                    let _ = super::multiplex::serve_stream(
-                        router,
-                        Box::new(Stream { send, recv }),
-                        auth,
-                        Some(raw),
-                        &serializers,
-                    )
-                    .await;
+                    let _ = super::multiplex::serve_stream(router, Box::new(Stream { send, recv }), transport, &serializers).await;
                 });
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}

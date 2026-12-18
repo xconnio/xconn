@@ -28,6 +28,7 @@ nav = [
     "transports/quic.md",
     "transports/webtransport.md",
     "transports/webrtc.md",
+    { "Multiplexed wire protocol" = "multiplex.md" },
     "transports/yamux.md",
   ] },
   { "Languages" = [

@@ -13,7 +13,7 @@ fn auth() -> Box<dyn wampproto::authenticators::authenticator::ClientAuthenticat
 
 #[cfg(feature = "quic")]
 #[tokio::test]
-async fn quic_sessions_and_authenticated_raw_stream() {
+async fn quic_sessions_reject_reserved_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
         use xconn::quic::*;
         let router = Router::new();
@@ -47,12 +47,9 @@ async fn quic_sessions_and_authenticated_raw_stream() {
             vec![Value::Int(7)]
         );
         let mut raw = connection.open_raw().await.unwrap();
-        raw.write_all(b"raw").await.unwrap();
-        let mut received = server.accept_raw().await.unwrap();
-        assert_eq!(received.session.id, first.details().id());
-        let mut data = [0; 3];
-        received.stream.read_exact(&mut data).await.unwrap();
-        assert_eq!(&data, b"raw");
+        raw.write_all(&[2]).await.unwrap();
+        assert!(raw.read_u8().await.is_err());
+        assert!(second.connected());
         first.leave().await.unwrap();
         assert!(second.connected());
         second.leave().await.unwrap();
@@ -66,7 +63,7 @@ async fn quic_sessions_and_authenticated_raw_stream() {
 
 #[cfg(feature = "webtransport")]
 #[tokio::test]
-async fn webtransport_sessions_and_authenticated_raw_stream() {
+async fn webtransport_sessions_reject_reserved_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
         use xconn::webtransport::*;
         let router = Router::new();
@@ -103,12 +100,9 @@ async fn webtransport_sessions_and_authenticated_raw_stream() {
             vec![Value::Int(9)]
         );
         let mut raw = connection.open_raw().await.unwrap();
-        raw.write_all(b"raw").await.unwrap();
-        let mut received = server.accept_raw().await.unwrap();
-        assert_eq!(received.session.id, first.details().id());
-        let mut data = [0; 3];
-        received.stream.read_exact(&mut data).await.unwrap();
-        assert_eq!(&data, b"raw");
+        raw.write_all(&[2]).await.unwrap();
+        assert!(raw.read_u8().await.is_err());
+        assert!(second.connected());
         first.leave().await.unwrap();
         assert!(second.connected());
         second.leave().await.unwrap();
@@ -248,6 +242,104 @@ async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
         native.close();
         server.close();
         router.close();
+    })
+    .await
+    .unwrap();
+}
+
+/// Passes `caller` a stream in a result and sends bytes on it.
+#[cfg(feature = "rpc-streams")]
+async fn exchange_stream(callee: &Session, caller: &Session, uri: &str) {
+    let (reference, mut remote) = callee.offer_stream().await.unwrap();
+    callee
+        .register(uri, move |_| {
+            let reference = reference.clone();
+            async move { RpcResult::arg(reference) }
+        })
+        .send()
+        .await
+        .unwrap();
+    let args = caller.call(uri).send().await.unwrap().args.unwrap();
+    let mut local = caller.open_stream_argument(&args[0]).await.unwrap();
+    local.write_all(b"ping").await.unwrap();
+    let mut data = [0; 4];
+    remote.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"ping");
+}
+
+/// `first` and `second` share a connection but not a realm.
+#[cfg(feature = "rpc-streams")]
+async fn exercise_shared_connection(machine: Session, first: Session, second: Session, third: Session) {
+    exchange_stream(&machine, &second, "one").await;
+    exchange_stream(&machine, &second, "two").await;
+    exchange_stream(&second, &third, "three").await;
+    exchange_stream(&first, &first, "four").await;
+    first.leave().await.unwrap();
+    exchange_stream(&machine, &second, "five").await;
+}
+
+#[cfg(feature = "rpc-streams")]
+fn shared_router() -> Router {
+    let router = Router::new();
+    router.add_realm("account", RealmConfig::default()).unwrap();
+    router.add_realm("machine", RealmConfig::default()).unwrap();
+    router
+}
+
+#[cfg(all(feature = "quic", feature = "rpc-streams"))]
+#[tokio::test]
+async fn every_quic_session_carries_rpc_streams() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        use xconn::quic::*;
+        let server = Listener::bind(shared_router(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let connect = || Connection::connect(server.local_addr, "localhost", server.client_config().unwrap());
+        let (other, shared) = (connect().await.unwrap(), connect().await.unwrap());
+        let join = |connection: &Connection, realm: &'static str| {
+            let connection = connection.clone();
+            async move {
+                connection
+                    .open_session(realm, Box::new(Codec::Json), auth())
+                    .await
+                    .unwrap()
+            }
+        };
+        let machine = join(&other, "machine").await;
+        let first = join(&shared, "account").await;
+        let second = join(&shared, "machine").await;
+        let third = join(&shared, "machine").await;
+        exercise_shared_connection(machine, first, second, third).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(all(feature = "webtransport", feature = "rpc-streams"))]
+#[tokio::test]
+async fn every_webtransport_session_carries_rpc_streams() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        use xconn::webtransport::*;
+        let server = Listener::bind(shared_router(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let url = format!("https://127.0.0.1:{}", server.local_addr.port());
+        let connect = || Connection::connect(&url, server.client_config().unwrap());
+        let (other, shared) = (connect().await.unwrap(), connect().await.unwrap());
+        let join = |connection: &Connection, realm: &'static str| {
+            let connection = connection.clone();
+            async move {
+                connection
+                    .open_session(realm, Box::new(Codec::Json), auth())
+                    .await
+                    .unwrap()
+            }
+        };
+        let machine = join(&other, "machine").await;
+        let first = join(&shared, "account").await;
+        let second = join(&shared, "machine").await;
+        let third = join(&shared, "machine").await;
+        exercise_shared_connection(machine, first, second, third).await;
     })
     .await
     .unwrap();

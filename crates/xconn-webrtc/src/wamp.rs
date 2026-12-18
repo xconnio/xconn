@@ -92,12 +92,19 @@ impl Drop for ChannelGuard {
 
 #[derive(Debug)]
 struct WampPeer {
+    #[cfg(feature = "rpc-streams")]
+    streams: Option<Arc<xconn::peer::Streams>>,
     channel: Arc<DataChannel>,
     send_limit: usize,
 }
 
 #[async_trait]
 impl Peer for WampPeer {
+    #[cfg(feature = "rpc-streams")]
+    fn streams(&self) -> Option<Arc<xconn::peer::Streams>> {
+        self.streams.clone()
+    }
+
     async fn read(&self) -> std::result::Result<Vec<u8>, Error> {
         self.channel.read_message().await.map_err(|e| Error::new(e.to_string()))
     }
@@ -155,11 +162,7 @@ impl WebRTCSession {
     ) -> std::result::Result<Self, Error> {
         let mut cleanup = ChannelGuard(Some(channel.clone()));
         let timeouts = timeouts.validate()?;
-        #[cfg(feature = "rpc-streams")]
-        let primary = connection.rpc_session.clone();
         let operation = async {
-            #[cfg(feature = "rpc-streams")]
-            let mut primary = primary.lock().await;
             channel
                 .wait_open(timeouts.open_session)
                 .await
@@ -181,6 +184,14 @@ impl WebRTCSession {
                 Box::new(WampPeer {
                     channel: channel.clone(),
                     send_limit: response.max_message_size(),
+                    #[cfg(feature = "rpc-streams")]
+                    streams: Some(
+                        connection
+                            .rpc
+                            .get_or_init(|| crate::rpc_streams::Channels::new(&connection, timeouts.handshake))
+                            .streams
+                            .clone(),
+                    ),
                 }),
                 realm,
                 serializer.clone(),
@@ -188,17 +199,6 @@ impl WebRTCSession {
             )
             .await?;
             let session = Session::new(details, peer, serializer.clone());
-            #[cfg(feature = "rpc-streams")]
-            let session = if !*primary {
-                *primary = true;
-                session.with_stream_opener(crate::rpc_streams::opener(
-                    connection.clone(),
-                    channel.clone(),
-                    timeouts.handshake,
-                ))
-            } else {
-                session
-            };
             Ok(Self {
                 session,
                 connection,
@@ -291,7 +291,15 @@ pub async fn accept_channel_with_timeout(
         .await
         .map_err(|_| Error::new("WebRTC handshake timeout"))?
         .map_err(|e| Error::new(e.to_string()))?;
-    accept_handshaken(router, channel, request, None).await
+    accept_handshaken(
+        router,
+        channel,
+        request,
+        None,
+        #[cfg(feature = "rpc-streams")]
+        None,
+    )
+    .await
 }
 
 async fn accept_handshaken(
@@ -299,6 +307,7 @@ async fn accept_handshaken(
     channel: Arc<DataChannel>,
     request: Bytes,
     authenticated: Option<tokio::sync::watch::Sender<Option<xconn::wampproto::types::SessionDetails>>>,
+    #[cfg(feature = "rpc-streams")] streams: Option<Arc<xconn::peer::Streams>>,
 ) -> std::result::Result<(), Error> {
     let hs = rs::receive_handshake(&request)?;
     channel
@@ -312,6 +321,8 @@ async fn accept_handshaken(
     let peer = Box::new(WampPeer {
         channel,
         send_limit: hs.max_message_size(),
+        #[cfg(feature = "rpc-streams")]
+        streams,
     });
     let serializer: Box<dyn Serializer> = Box::new(hs.codec());
     if let Some(authenticated) = authenticated {
@@ -371,7 +382,7 @@ async fn serve_connection_configured(
     let mut sessions = tokio::task::JoinSet::new();
     let mut first = true;
     #[cfg(feature = "rpc-streams")]
-    let stream_capacity = crate::rpc_streams::capacity();
+    let rpc = crate::rpc_streams::Channels::new(&connection, timeouts.handshake);
     let (authenticated, _) = tokio::sync::watch::channel(None);
     let (authentication_failed, _) = tokio::sync::watch::channel(false);
 
@@ -386,23 +397,14 @@ async fn serve_connection_configured(
                 let authentication_failed = authentication_failed.clone();
                 let is_first = first;
                 #[cfg(feature = "rpc-streams")]
-                let stream_capacity = stream_capacity.clone();
+                let rpc = rpc.clone();
                 first = false;
                 sessions.spawn(async move {
                     let result = async {
                         #[cfg(feature = "rpc-streams")]
                         if channel.protocol() == crate::rpc_streams::PROTOCOL {
                             wait_raw_authentication(&authenticated, &authentication_failed, timeouts.handshake).await?;
-                            let identity = authenticated.borrow().clone()
-                                .ok_or_else(|| Error::new("RPC stream requires authentication"))?;
-                            let opener = router.rpc_stream_opener(&identity)?;
-                            let permit = stream_capacity.try_acquire_owned()
-                                .map_err(|_| Error::new("too many RPC streams"))?;
-                            let mut incoming = crate::rpc_streams::ChannelStream::new(channel.clone(), permit)
-                                .map_err(|error| Error::new(error.to_string()))?;
-                            let mut outgoing = opener().await?;
-                            return tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
-                                .map(|_| ()).map_err(|error| Error::new(error.to_string()));
+                            return rpc.receive(channel.clone()).await;
                         }
 
                         if channel.protocol() == crate::RAW_CHANNEL_PROTOCOL {
@@ -423,7 +425,11 @@ async fn serve_connection_configured(
                             .map_err(|e| Error::new(e.to_string()))?;
                         let packet = first.data;
                         if packet.first() == Some(&rs::MAGIC) && packet.len() == 4 {
-                            return accept_handshaken(router, channel.clone(), packet, Some(authenticated.clone())).await;
+                            return accept_handshaken(
+                                router, channel.clone(), packet, Some(authenticated.clone()),
+                                #[cfg(feature = "rpc-streams")]
+                                Some(rpc.streams.clone()),
+                            ).await;
                         }
 
                         if is_first && let Some(codec) = Codec::from_subprotocol(channel.protocol()) {
@@ -433,6 +439,8 @@ async fn serve_connection_configured(
                                     Box::new(WampPeer {
                                         channel: channel.clone(),
                                         send_limit: crate::DEFAULT_MAX_MESSAGE,
+                                        #[cfg(feature = "rpc-streams")]
+                                        streams: Some(rpc.streams.clone()),
                                     }),
                                     Box::new(codec),
                                     authenticated.clone(),

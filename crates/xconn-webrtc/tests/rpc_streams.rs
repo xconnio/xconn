@@ -13,7 +13,7 @@ use xconn_webrtc::{
 };
 
 #[tokio::test]
-async fn concurrent_joins_agree_with_the_router_on_the_rpc_stream_owner() {
+async fn concurrent_sessions_share_rpc_stream_ids() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let router = Router::new();
         router.add_realm("example", RealmConfig::default()).unwrap();
@@ -59,20 +59,20 @@ async fn concurrent_joins_agree_with_the_router_on_the_rpc_stream_owner() {
         let first = first.unwrap();
         let second = second.unwrap();
         let (first_offer, second_offer) = tokio::join!(first.offer_stream(), second.offer_stream());
-        let (owner, reference, mut stream) = match (first_offer, second_offer) {
-            (Ok((reference, stream)), Err(_)) => (&first, reference, stream),
-            (Err(_), Ok((reference, stream))) => (&second, reference, stream),
-            _ => panic!("exactly one authenticated session must own RPC streams"),
-        };
-        let writer = tokio::spawn(async move {
-            stream.write_all(&vec![42; 256 * 1024]).await.unwrap();
-            stream.shutdown().await.unwrap();
-            stream
-        });
-        let result = owner.call("app.upload").arg(reference).send().await.unwrap();
-        assert!(result.error.is_none());
-        assert_eq!(result.args.unwrap(), vec![true.into()]);
-        drop(writer.await.unwrap());
+        let first_offer = first_offer.unwrap();
+        let second_offer = second_offer.unwrap();
+        assert_ne!(first_offer.0, second_offer.0);
+        for (owner, (reference, mut stream)) in [(&first, first_offer), (&second, second_offer)] {
+            let writer = tokio::spawn(async move {
+                stream.write_all(&vec![42; 256 * 1024]).await.unwrap();
+                stream.shutdown().await.unwrap();
+                stream
+            });
+            let result = owner.call("app.upload").arg(reference).send().await.unwrap();
+            assert!(result.error.is_none());
+            assert_eq!(result.args.unwrap(), vec![true.into()]);
+            drop(writer.await.unwrap());
+        }
         first.close().await.unwrap();
         second.close().await.unwrap();
         client.close().await.unwrap();

@@ -90,8 +90,6 @@ fn connection(handle: u64) -> Result<Connection> {
     }
 }
 
-pub(super) use crate::streams::output as stream_output;
-
 pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
     let plain = |value| Ok(Output::plain(value));
     match method {
@@ -236,33 +234,11 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 fields,
             ))
         }
-        "quic_accept_remote" => {
-            let stream = connection(handle_field(&f, "handle")?)?
-                .accept_raw()
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(stream_output(Box::new(stream), HashMap::new()))
-        }
         "quic_wait" => {
             connection(handle_field(&f, "handle")?)?.connection.closed().await;
             plain(Value::Null)
         }
-        "quic_open" => {
-            let stream = connection(handle_field(&f, "handle")?)?
-                .open_raw()
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(stream_output(Box::new(stream), HashMap::new()))
-        }
-        "quic_accept" => {
-            let resource = get_resource(handle_field(&f, "handle")?)?;
-            let BridgeResource::Quic(Resource::Listener(listener)) = resource.as_ref() else {
-                return Err("expected QUIC listener".into());
-            };
-            let stream = listener.accept_raw().await.ok_or("QUIC listener closed")?;
-            let fields = session_fields(&xconn::SessionDetails::from_protocol(&stream.session));
-            Ok(stream_output(stream.stream, fields))
-        }
+        "quic_open" | "quic_accept_remote" | "quic_accept" => Err("raw streams are reserved".into()),
         _ => Err(format!("unknown QUIC operation {method}")),
     }
 }

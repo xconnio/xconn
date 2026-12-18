@@ -1,3 +1,5 @@
+#[cfg(feature = "rpc-streams")]
+pub use super::stream_ids::Streams;
 use crate::Error;
 use async_trait::async_trait;
 use std::fmt::Debug;
@@ -19,7 +21,7 @@ pub trait Peer: Debug + Send + Sync {
 
     /// Optional RPC stream carrier bound to this peer's authenticated session.
     #[cfg(feature = "rpc-streams")]
-    fn stream_opener(&self) -> Option<StreamOpener> {
+    fn streams(&self) -> Option<Arc<Streams>> {
         None
     }
 
@@ -78,27 +80,57 @@ pub struct MemoryPeer {
     outgoing: mpsc::Sender<Vec<u8>>,
     closed: watch::Sender<bool>,
     remote_closed: watch::Receiver<bool>,
+    #[cfg(feature = "rpc-streams")]
+    streams: Option<Arc<Streams>>,
 }
 
 impl MemoryPeer {
     pub fn pair(capacity: usize) -> (Box<dyn Peer>, Box<dyn Peer>) {
+        let (a, b) = Self::channels(capacity);
+        (Box::new(a), Box::new(b))
+    }
+
+    pub(crate) fn routed_pair(capacity: usize) -> (Box<dyn Peer>, Box<dyn Peer>) {
+        let (a, b) = Self::channels(capacity);
+        #[cfg(feature = "rpc-streams")]
+        let (a, b) = {
+            let (client, server) = Streams::memory_pair();
+            (
+                Self {
+                    streams: Some(client),
+                    ..a
+                },
+                Self {
+                    streams: Some(server),
+                    ..b
+                },
+            )
+        };
+        (Box::new(a), Box::new(b))
+    }
+
+    fn channels(capacity: usize) -> (Self, Self) {
         let (at, ar) = mpsc::channel(capacity.max(1));
         let (bt, br) = mpsc::channel(capacity.max(1));
         let (ac, aw) = watch::channel(false);
         let (bc, bw) = watch::channel(false);
         (
-            Box::new(Self {
+            Self {
+                #[cfg(feature = "rpc-streams")]
+                streams: None,
                 incoming: Mutex::new(ar),
                 outgoing: bt,
                 closed: ac,
                 remote_closed: bw,
-            }),
-            Box::new(Self {
+            },
+            Self {
+                #[cfg(feature = "rpc-streams")]
+                streams: None,
                 incoming: Mutex::new(br),
                 outgoing: at,
                 closed: bc,
                 remote_closed: aw,
-            }),
+            },
         )
     }
 
@@ -118,6 +150,11 @@ impl MemoryPeer {
 
 #[async_trait]
 impl Peer for MemoryPeer {
+    #[cfg(feature = "rpc-streams")]
+    fn streams(&self) -> Option<Arc<Streams>> {
+        self.streams.clone()
+    }
+
     fn in_process(&self) -> bool {
         true
     }
@@ -157,81 +194,5 @@ impl Peer for MemoryPeer {
     async fn close(&self) -> Result<(), Error> {
         self.closed.send_replace(true);
         Ok(())
-    }
-}
-
-// Preserve an authenticated in-process peer's byte-stream capability when a
-// binding transfers that peer into a Session (including BaseSession adapters).
-#[cfg(feature = "rpc-streams")]
-pub(crate) fn with_streams(peer: Box<dyn Peer>, opener: StreamOpener) -> Box<dyn Peer> {
-    Box::new(StreamPeer { peer, opener })
-}
-
-#[cfg(feature = "rpc-streams")]
-struct StreamPeer {
-    peer: Box<dyn Peer>,
-    opener: StreamOpener,
-}
-
-#[cfg(feature = "rpc-streams")]
-impl std::fmt::Debug for StreamPeer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.peer.fmt(f)
-    }
-}
-
-#[cfg(feature = "rpc-streams")]
-#[async_trait]
-impl Peer for StreamPeer {
-    fn send_limit(&self) -> usize {
-        self.peer.send_limit()
-    }
-
-    fn stream_opener(&self) -> Option<StreamOpener> {
-        Some(self.opener.clone())
-    }
-
-    async fn read(&self) -> Result<Vec<u8>, Error> {
-        self.peer.read().await
-    }
-
-    async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
-        self.peer.write(data).await
-    }
-
-    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
-        self.peer.write_batch(messages).await
-    }
-
-    fn try_write(&self, data: Vec<u8>) -> Result<bool, Error> {
-        self.peer.try_write(data)
-    }
-
-    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
-        self.peer.try_read()
-    }
-
-    fn hold_writes(&self) {
-        self.peer.hold_writes()
-    }
-
-    async fn flush(&self) -> Result<(), Error> {
-        self.peer.flush().await
-    }
-
-    fn can_ping(&self) -> bool {
-        self.peer.can_ping()
-    }
-
-    fn in_process(&self) -> bool {
-        self.peer.in_process()
-    }
-
-    async fn ping(&self, timeout: Option<std::time::Duration>) -> Result<std::time::Duration, Error> {
-        self.peer.ping(timeout).await
-    }
-
-    async fn close(&self) -> Result<(), Error> {
-        self.peer.close().await
     }
 }

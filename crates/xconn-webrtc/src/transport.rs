@@ -90,7 +90,7 @@ impl fmt::Debug for DataChannel {
 impl DataChannel {
     /// Tasks go to `runtime`, the application's: this also runs in the connection driver, which
     /// lives on webrtc's reactor pool.
-    async fn attach(
+    pub(crate) async fn attach(
         channel: Arc<dyn NativeChannel>,
         connection: Option<Arc<dyn PeerConnection>>,
         runtime: &tokio::runtime::Handle,
@@ -436,7 +436,7 @@ pub struct Description {
 #[derive(Clone)]
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
-    pub(crate) rpc_session: Arc<Mutex<bool>>,
+    pub(crate) rpc: Arc<std::sync::OnceLock<crate::rpc_streams::Channels>>,
     pub peer: Arc<dyn PeerConnection>,
     incoming: Arc<Mutex<mpsc::Receiver<Arc<DataChannel>>>>,
     candidates: Arc<Mutex<mpsc::UnboundedReceiver<RTCIceCandidateInit>>>,
@@ -453,6 +453,8 @@ struct RemoteCandidates {
 }
 
 struct ConnectionEvents {
+    #[cfg(feature = "rpc-streams")]
+    rpc: Arc<std::sync::OnceLock<crate::rpc_streams::Channels>>,
     peer: std::sync::OnceLock<std::sync::Weak<dyn PeerConnection>>,
     incoming: mpsc::Sender<Arc<DataChannel>>,
     candidates: mpsc::UnboundedSender<RTCIceCandidateInit>,
@@ -466,10 +468,20 @@ struct ConnectionEvents {
 impl PeerConnectionEventHandler for ConnectionEvents {
     async fn on_data_channel(&self, native: Arc<dyn NativeChannel>) {
         let connection = self.peer.get().and_then(std::sync::Weak::upgrade);
-        if let Ok(channel) = DataChannel::attach(native.clone(), connection, &self.runtime).await
-            && self.incoming.try_send(channel).is_ok()
-        {
-            return;
+        if let Ok(channel) = DataChannel::attach(native.clone(), connection, &self.runtime).await {
+            #[cfg(feature = "rpc-streams")]
+            if channel.protocol() == crate::rpc_streams::PROTOCOL
+                && let Some(rpc) = self.rpc.get()
+            {
+                let rpc = rpc.clone();
+                self.runtime.spawn(async move {
+                    let _ = rpc.receive(channel).await;
+                });
+                return;
+            }
+            if self.incoming.try_send(channel).is_ok() {
+                return;
+            }
         }
         // The event driver must be free to process the close request.
         self.runtime.spawn(async move {
@@ -523,6 +535,8 @@ impl Connection {
         let connected = watch::channel(false).0;
         let gathered = watch::channel(false).0;
         let events = Arc::new(ConnectionEvents {
+            #[cfg(feature = "rpc-streams")]
+            rpc: Default::default(),
             peer: std::sync::OnceLock::new(),
             incoming,
             candidates: candidate_tx,
@@ -555,7 +569,7 @@ impl Connection {
         let _ = events.peer.set(Arc::downgrade(&peer));
         Ok(Self {
             #[cfg(feature = "rpc-streams")]
-            rpc_session: Arc::new(Mutex::new(false)),
+            rpc: events.rpc.clone(),
             closed,
             peer,
             incoming: Arc::new(Mutex::new(rx)),
@@ -800,6 +814,8 @@ mod tests {
     async fn disconnected_ice_is_not_connected_until_it_recovers() {
         let connection = Connection::new(Vec::new()).await.unwrap();
         let events = ConnectionEvents {
+            #[cfg(feature = "rpc-streams")]
+            rpc: Default::default(),
             peer: std::sync::OnceLock::new(),
             incoming: mpsc::channel(1).0,
             candidates: mpsc::unbounded_channel().0,

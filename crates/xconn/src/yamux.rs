@@ -1,18 +1,10 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
-#[cfg(not(feature = "rpc-streams"))]
-use super::rawsocket::server_handshake_with_serializers;
 use super::{
-    joiner::join,
-    peer::Peer,
-    rawsocket::{BoxStream, client_handshake},
-    router::Router,
-    session::Session,
+    joiner::join, multiplex::client_handshake, peer::Peer, rawsocket::BoxStream, router::Router, session::Session,
 };
 use crate::{Error, Serializer};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "rpc-streams")]
-use tokio::sync::watch;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec};
@@ -86,6 +78,24 @@ impl Connection {
             incoming: Arc::new(AsyncMutex::new(incoming)),
             driver: Arc::new(Driver(driver)),
         }
+    }
+
+    #[cfg(feature = "rpc-streams")]
+    fn opener(&self, incoming: bool) -> super::peer::StreamOpener {
+        let connection = self.clone();
+        Arc::new(move || {
+            let connection = connection.clone();
+            Box::pin(async move {
+                if incoming {
+                    connection
+                        .accept()
+                        .await
+                        .ok_or_else(|| Error::new("yamux connection closed"))
+                } else {
+                    connection.open().await
+                }
+            })
+        })
     }
 
     async fn open(&self) -> Result<BoxStream, Error> {
@@ -187,10 +197,10 @@ pub async fn connect(
     });
     let session = Session::new(details, peer, serializer);
     #[cfg(feature = "rpc-streams")]
-    let session = session.with_stream_opener(Arc::new(move || {
-        let connection = connection.clone();
-        Box::pin(async move { connection.open().await })
-    }));
+    let session = session.with_streams(super::stream_ids::Streams::client(
+        connection.opener(false),
+        connection.opener(true),
+    ));
     Ok(session)
 }
 
@@ -204,8 +214,11 @@ pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
 pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
     let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, ::yamux::Mode::Server);
-    #[cfg(feature = "rpc-streams")]
-    let (authenticated, _) = watch::channel(None);
+    let transport = super::router::SessionTransport {
+        authenticated: None,
+        #[cfg(feature = "rpc-streams")]
+        streams: Some(super::stream_ids::Streams::new(connection.opener(false))),
+    };
     let mut streams = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -213,13 +226,9 @@ pub async fn serve_with_serializers(router: Router, stream: BoxStream, serialize
                 let Some(stream) = incoming else { break };
                 let router = router.clone();
                 let serializers = serializers.clone();
-                #[cfg(feature = "rpc-streams")]
-                let authenticated = authenticated.clone();
+                let transport = transport.clone();
                 streams.spawn(async move {
-                    #[cfg(feature = "rpc-streams")]
-                    let _ = super::multiplex::serve_stream(router, stream, authenticated, None, &serializers).await;
-                    #[cfg(not(feature = "rpc-streams"))]
-                    serve_wamp_stream(router, stream, &serializers).await;
+                    let _ = super::multiplex::serve_stream(router, stream, transport, &serializers).await;
                 });
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
@@ -229,19 +238,6 @@ pub async fn serve_with_serializers(router: Router, stream: BoxStream, serialize
     streams.abort_all();
     while streams.join_next().await.is_some() {}
     Ok(())
-}
-
-#[cfg(not(feature = "rpc-streams"))]
-async fn serve_wamp_stream(router: Router, stream: BoxStream, serializers: &[Codec]) {
-    let handshake = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        server_handshake_with_serializers(stream, serializers),
-    )
-    .await;
-
-    if let Ok(Ok((peer, id))) = handshake {
-        let _ = router.accept(peer, Box::new(id)).await;
-    }
 }
 
 pub(crate) async fn connect_uri(

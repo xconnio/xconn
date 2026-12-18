@@ -125,9 +125,7 @@ async fn go_rust_quic_and_webtransport() {
             Box::new(Codec::Cbor),
             Box::new(Codec::MsgPack),
         ] {
-            let session = connection.open_session("realm", serializer, auth()).await.unwrap();
-            assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
-            session.leave().await.unwrap();
+            assert!(connection.open_session("realm", serializer, auth()).await.is_err());
         }
         connection.close();
         let hash: [u8; 32] = decode(&info["wt_hash"]).try_into().unwrap();
@@ -140,9 +138,7 @@ async fn go_rust_quic_and_webtransport() {
             Box::new(Codec::Cbor),
             Box::new(Codec::MsgPack),
         ] {
-            let session = connection.open_session("realm", serializer, auth()).await.unwrap();
-            assert!(session.call("echo").arg(42).send().await.unwrap().error.is_none());
-            session.leave().await.unwrap();
+            assert!(connection.open_session("realm", serializer, auth()).await.is_err());
         }
         connection.close();
         go.kill().await.unwrap();
@@ -168,7 +164,7 @@ async fn go_rust_quic_and_webtransport() {
                 .status()
                 .await
                 .unwrap();
-            assert!(status.success());
+            assert!(!status.success());
         }
         local.leave().await.unwrap();
         quic.close();

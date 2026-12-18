@@ -1191,7 +1191,11 @@ impl Realm {
                 return Ok(Dispatch::Deliver(out));
             }
             #[cfg(feature = "rpc-streams")]
-            self.rpc_streams.route(id, out.recipient, out.message.as_ref())?;
+            let out = {
+                let mut out = out;
+                self.rpc_streams.route(id, out.recipient, out.message.as_mut())?;
+                out
+            };
             self.call_ended(out.recipient, out.message.as_ref());
             return Ok(Dispatch::Deliver(out));
         }
@@ -1524,6 +1528,13 @@ pub struct Router {
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct SessionTransport {
+    pub(crate) authenticated: Option<tokio::sync::watch::Sender<Option<SessionDetails>>>,
+    #[cfg(feature = "rpc-streams")]
+    pub(crate) streams: Option<Arc<super::stream_ids::Streams>>,
+}
+
 impl Router {
     pub fn with_authentication(mut self, authentication: AuthenticationFactory) -> Self {
         self.authentication_override = Some(authentication);
@@ -1560,58 +1571,6 @@ impl Router {
             write_deadline,
         };
         Ok(self)
-    }
-
-    #[cfg(all(
-        feature = "rpc-streams",
-        any(feature = "quic", feature = "webtransport", feature = "yamux")
-    ))]
-    pub(crate) async fn relay_rpc_stream(
-        &self,
-        identity: &SessionDetails,
-        stream: super::rawsocket::BoxStream,
-    ) -> Result<(), Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(&identity.realm)
-            .cloned()
-            .ok_or_else(|| Error::new("stream realm no longer exists"))?;
-        let registry = realm.read().unwrap().rpc_streams.clone();
-        registry.relay(identity.id, stream).await
-    }
-
-    #[cfg(feature = "rpc-streams")]
-    fn memory_stream_peer(&self, peer: Box<dyn Peer>, details: &crate::SessionDetails) -> Result<Box<dyn Peer>, Error> {
-        let realm = self.realm(&details.realm())?;
-        let opener = realm.read().unwrap().rpc_streams.memory_opener(details.id())?;
-        Ok(super::peer::with_streams(peer, opener))
-    }
-
-    /// Bind an external stream carrier to an authenticated session.
-    /// Host adapters must use details from `accept_notified`, not wire headers.
-    #[cfg(feature = "rpc-streams")]
-    pub fn rpc_stream_opener(&self, identity: &SessionDetails) -> Result<super::peer::StreamOpener, Error> {
-        let realm = self
-            .realms
-            .lock()
-            .unwrap()
-            .get(&identity.realm)
-            .cloned()
-            .ok_or_else(|| Error::new("stream realm no longer exists"))?;
-        let realm = realm.read().unwrap();
-        let client = realm
-            .clients
-            .get(&identity.id)
-            .ok_or_else(|| Error::new("stream session is no longer attached"))?;
-        if client.details.authid != identity.authid
-            || client.details.auth_role != identity.auth_role
-            || client.details.created_at != identity.created_at
-        {
-            return Err(Error::new("stream session identity mismatch"));
-        }
-        realm.rpc_streams.memory_opener(identity.id)
     }
 
     pub fn new() -> Self {
@@ -1721,7 +1680,7 @@ impl Router {
         serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        let (client, server) = MemoryPeer::pair(256);
+        let (client, server) = MemoryPeer::routed_pair(256);
         let router = self.clone();
         let accepting = serializer.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
@@ -1736,16 +1695,12 @@ impl Router {
             .wait_for(|value| value.is_some())
             .await
             .map_err(|_| Error::new("internal attachment failed"))?;
-        #[cfg(feature = "rpc-streams")]
-        let peer = self.memory_stream_peer(peer, &details)?;
         Ok(Session::new(details, peer, serializer))
     }
 
     pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
-        let peer: Arc<dyn Peer> = Arc::from(peer);
-        let result = self.serve(peer.clone(), serializer, None).await;
-        let _ = peer.close().await;
-        result
+        self.accept_transport(peer, serializer, SessionTransport::default())
+            .await
     }
 
     pub async fn accept_notified(
@@ -1754,8 +1709,26 @@ impl Router {
         serializer: Box<dyn Serializer>,
         authenticated: tokio::sync::watch::Sender<Option<SessionDetails>>,
     ) -> Result<(), Error> {
-        let peer: Arc<dyn Peer> = Arc::from(peer);
-        let result = self.serve(peer.clone(), serializer, Some(authenticated)).await;
+        self.accept_transport(
+            peer,
+            serializer,
+            SessionTransport {
+                authenticated: Some(authenticated),
+                #[cfg(feature = "rpc-streams")]
+                streams: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn accept_transport(
+        &self,
+        peer: Box<dyn Peer>,
+        serializer: Box<dyn Serializer>,
+        transport: SessionTransport,
+    ) -> Result<(), Error> {
+        let peer: Arc<dyn Peer> = peer.into();
+        let result = self.serve(peer.clone(), serializer, transport).await;
         let _ = peer.close().await;
         result
     }
@@ -1764,7 +1737,7 @@ impl Router {
         &self,
         peer: Arc<dyn Peer>,
         serializer: Box<dyn Serializer>,
-        authenticated: Option<tokio::sync::watch::Sender<Option<SessionDetails>>>,
+        transport: SessionTransport,
     ) -> Result<(), Error> {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
             .await
@@ -1875,7 +1848,7 @@ impl Router {
         };
         // This future lives as long as the session, so free what only the handshake needed.
         drop((message, acceptor, policy, factory));
-        self.run_established(realm, peer, serializer, details, authenticated, Some(welcome))
+        self.run_established(realm, peer, serializer, details, transport, Some(welcome))
             .await
     }
 
@@ -1902,7 +1875,7 @@ impl Router {
         peer: Arc<dyn Peer>,
         serializer: Box<dyn Serializer>,
         details: SessionDetails,
-        authenticated: Option<tokio::sync::watch::Sender<Option<SessionDetails>>>,
+        transport: SessionTransport,
         welcome: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         let id = details.id;
@@ -1958,7 +1931,9 @@ impl Router {
                 }
 
                 #[cfg(feature = "rpc-streams")]
-                realm.rpc_streams.attach(id);
+                if let Some(streams) = transport.streams.or_else(|| peer.streams()) {
+                    realm.rpc_streams.bind(id, streams);
+                }
                 let count = realm.codecs.entry(serializer.codec()).or_default();
                 *count += 1;
                 if *count == 1 {
@@ -1997,7 +1972,7 @@ impl Router {
             peer: peer.clone(),
         };
 
-        if let Some(authenticated) = authenticated {
+        if let Some(authenticated) = transport.authenticated {
             authenticated.send_if_modified(|current| {
                 if current.is_none() {
                     *current = Some(session.clone());
@@ -2713,14 +2688,25 @@ impl Router {
         }
 
         let realm = self.realm(&details.realm)?;
-        let (client, server) = MemoryPeer::pair(capacity);
+        let (client, server) = MemoryPeer::routed_pair(capacity);
         let router = self.clone();
         let metadata = details.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
         tokio::spawn(async move {
             let peer: Arc<dyn Peer> = Arc::from(server);
             let _ = router
-                .run_established(realm, peer, serializer, metadata, Some(ready), None)
+                .run_established(
+                    realm,
+                    peer,
+                    serializer,
+                    metadata,
+                    SessionTransport {
+                        authenticated: Some(ready),
+                        #[cfg(feature = "rpc-streams")]
+                        streams: None,
+                    },
+                    None,
+                )
                 .await;
         });
         waiting
@@ -2728,8 +2714,6 @@ impl Router {
             .await
             .map_err(|_| Error::new("internal attachment failed"))?;
         let details = crate::SessionDetails::from_protocol(&details);
-        #[cfg(feature = "rpc-streams")]
-        let client = self.memory_stream_peer(client, &details)?;
         Ok((client, details))
     }
 

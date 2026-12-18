@@ -1,7 +1,7 @@
-//! WAMP and authenticated raw streams over QUIC (ALPN wamp.2.quic).
+//! WAMP and RPC streams over QUIC (ALPN wamp.2.quic).
 pub use super::multiplex::AuthenticatedStream;
 pub use super::udp::transport_config;
-use super::{joiner::join, rawsocket::client_handshake, router::Router, session::Session};
+use super::{joiner::join, multiplex::client_handshake, router::Router, session::Session};
 use crate::{Error, Serializer};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
@@ -75,9 +75,24 @@ impl AsyncWrite for Stream {
 #[derive(Clone)]
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
-    rpc_session: Arc<Mutex<bool>>,
+    streams: Arc<super::stream_ids::Streams>,
     pub connection: quinn::Connection,
     _endpoint: quinn::Endpoint,
+}
+
+#[cfg(feature = "rpc-streams")]
+fn opener(connection: quinn::Connection, incoming: bool) -> super::peer::StreamOpener {
+    Arc::new(move || {
+        let connection = connection.clone();
+        Box::pin(async move {
+            let (send, recv) = if incoming {
+                connection.accept_bi().await.map_err(|e| Error::new(e.to_string()))?
+            } else {
+                connection.open_bi().await.map_err(|e| Error::new(e.to_string()))?
+            };
+            Ok(Box::new(Stream { send, recv }) as super::rawsocket::BoxStream)
+        })
+    })
 }
 
 impl Connection {
@@ -91,10 +106,13 @@ impl Connection {
             .await
             .map_err(|e| Error::new(e.to_string()))?;
         Ok(Self {
+            #[cfg(feature = "rpc-streams")]
+            streams: super::stream_ids::Streams::client(
+                opener(connection.clone(), false),
+                opener(connection.clone(), true),
+            ),
             connection,
             _endpoint: endpoint,
-            #[cfg(feature = "rpc-streams")]
-            rpc_session: Arc::new(Mutex::new(false)),
         })
     }
 
@@ -102,18 +120,15 @@ impl Connection {
         self._endpoint.local_addr().map_err(|e| Error::new(e.to_string()))
     }
 
+    /// Open a transport stream. Write a valid multiplexed prefix before sending data.
     pub async fn open_raw(&self) -> Result<Stream, Error> {
         let (send, recv) = self.connection.open_bi().await.map_err(|e| Error::new(e.to_string()))?;
         Ok(Stream { send, recv })
     }
 
+    /// Return an error. Unassociated raw streams are reserved.
     pub async fn accept_raw(&self) -> Result<Stream, Error> {
-        let (send, recv) = self
-            .connection
-            .accept_bi()
-            .await
-            .map_err(|e| Error::new(e.to_string()))?;
-        Ok(Stream { send, recv })
+        Err(Error::new("raw streams are reserved"))
     }
 
     pub async fn open_session(
@@ -122,23 +137,12 @@ impl Connection {
         serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        #[cfg(feature = "rpc-streams")]
-        let primary = super::multiplex::reserve_primary(&self.rpc_session).await;
         let stream = self.open_raw().await?;
         let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
         let session = Session::new(details, peer, serializer);
         #[cfg(feature = "rpc-streams")]
-        let session = if let Some(mut primary) = primary {
-            *primary = true;
-            let connection = self.clone();
-            session.with_stream_opener(Arc::new(move || {
-                let connection = connection.clone();
-                Box::pin(async move { Ok(Box::new(connection.open_raw().await?) as super::rawsocket::BoxStream) })
-            }))
-        } else {
-            session
-        };
+        let session = session.with_streams(self.streams.clone());
         Ok(session)
     }
 
@@ -155,7 +159,6 @@ pub struct AuthenticatedConnection {
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
-    raw: Option<Mutex<mpsc::Receiver<AuthenticatedStream>>>,
     authenticated: Mutex<mpsc::Receiver<AuthenticatedConnection>>,
     notifications_enabled: Arc<std::sync::atomic::AtomicBool>,
     endpoint: quinn::Endpoint,
@@ -261,7 +264,6 @@ impl Listener {
     ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let incoming = endpoint.clone();
-        let (tx, raw) = mpsc::channel(64);
         let (notifications, authenticated_connections) = mpsc::channel(64);
         let notifications_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = notifications_enabled.clone();
@@ -274,7 +276,6 @@ impl Listener {
                     connection = source.next(&incoming) => {
                         let Some(connection) = connection else { break };
                         let router = router.clone();
-                        let raw = tx.clone();
                         let serializers = serializers.clone();
                         let notifications = notifications.clone();
                         let enabled = enabled.clone();
@@ -285,10 +286,15 @@ impl Listener {
                             };
                             let (authenticated, mut identity) = watch::channel(None);
                             let accepted = Connection {
+                                #[cfg(feature = "rpc-streams")]
+                                streams: super::stream_ids::Streams::new(opener(connection.clone(),false)),
                                 connection: connection.clone(),
                                 _endpoint: endpoint,
+                            };
+                            let transport = super::router::SessionTransport {
+                                authenticated: Some(authenticated),
                                 #[cfg(feature = "rpc-streams")]
-                                rpc_session: Arc::new(Mutex::new(false)),
+                                streams: Some(accepted.streams.clone()),
                             };
                             let mut identified = false;
                             let mut pending_notification = None;
@@ -317,18 +323,10 @@ impl Listener {
                                     incoming = connection.accept_bi() => {
                                         let Ok((send, recv)) = incoming else { break };
                                         let router = router.clone();
-                                        let raw = raw.clone();
                                         let serializers = serializers.clone();
-                                        let auth = authenticated.clone();
+                                        let transport = transport.clone();
                                         streams.spawn(async move {
-                                            let _ = super::multiplex::serve_stream(
-                                                router,
-                                                Box::new(Stream { send, recv }),
-                                                auth,
-                                                Some(raw),
-                                                &serializers,
-                                            )
-                                                .await;
+                                            let _ = super::multiplex::serve_stream(router, Box::new(Stream { send, recv }), transport, &serializers).await;
                                         });
                                     }
                                     Some(_) = streams.join_next(), if !streams.is_empty() => {}
@@ -343,7 +341,6 @@ impl Listener {
         Ok(Self {
             local_addr,
             certificate,
-            raw: Some(Mutex::new(raw)),
             authenticated: Mutex::new(authenticated_connections),
             notifications_enabled,
             endpoint,
@@ -361,13 +358,11 @@ impl Listener {
         self.authenticated.lock().await.recv().await
     }
 
-    /// Reject unassociated raw streams while continuing to accept WAMP and RPC streams.
-    pub fn disable_raw_streams(&mut self) {
-        self.raw = None;
-    }
+    /// Raw streams are reserved and always disabled.
+    pub fn disable_raw_streams(&mut self) {}
 
     pub async fn accept_raw(&self) -> Option<AuthenticatedStream> {
-        self.raw.as_ref()?.lock().await.recv().await
+        None
     }
 
     pub fn close(&self) {

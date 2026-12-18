@@ -284,8 +284,8 @@ pub(super) struct SharedPeer(pub(super) Arc<dyn xconn::peer::Peer>);
 #[async_trait::async_trait]
 impl xconn::peer::Peer for SharedPeer {
     #[cfg(feature = "rpc-streams")]
-    fn stream_opener(&self) -> Option<xconn::peer::StreamOpener> {
-        self.0.stream_opener()
+    fn streams(&self) -> Option<Arc<xconn::peer::Streams>> {
+        self.0.streams()
     }
 
     fn try_write(&self, data: Vec<u8>) -> std::result::Result<bool, xconn::Error> {
