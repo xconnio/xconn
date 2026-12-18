@@ -1,30 +1,35 @@
 //! Bind RPC streams to the caller and callee selected by the dealer.
-use super::{
-    rawsocket::BoxStream,
-    stream_ids::{self, Streams},
-};
+use super::rawsocket::BoxStream;
 use crate::Error;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
+#[cfg(feature = "router")]
+use {
+    super::stream_ids::{self, Streams},
+    std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    },
+    tokio::task::AbortHandle,
 };
-use tokio::task::AbortHandle;
 
+#[cfg(feature = "router")]
 const CAPACITY: usize = 8192;
 
+#[cfg(feature = "router")]
 struct Transfer {
     target: i64,
     invocation: Option<i64>,
     task: AbortHandle,
 }
 
+#[cfg(feature = "router")]
 #[derive(Default)]
 pub(crate) struct Registry {
     connections: Mutex<HashMap<i64, Arc<Streams>>>,
     active: Mutex<HashMap<(i64, u64), Transfer>>,
 }
 
+#[cfg(feature = "router")]
 impl Registry {
     pub(crate) fn bind(&self, session: i64, streams: Arc<Streams>) {
         self.connections.lock().unwrap().insert(session, streams);
@@ -271,7 +276,7 @@ async fn relay_chunks(
     Ok(total)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "router"))]
 mod tests {
     use super::*;
     use crate::Value;

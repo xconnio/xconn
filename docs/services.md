@@ -92,7 +92,7 @@ queries, not pushed availability subscriptions or persistent storage.
 Run the example host:
 
 ```sh
-cargo run -p xconn --features services --example discovery
+cargo run -p xconn --features router,services --example discovery
 ```
 
 It prints a WebSocket URI and serves realm `example` with prefix `example.peers`.

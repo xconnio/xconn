@@ -90,6 +90,7 @@ impl MemoryPeer {
         (Box::new(a), Box::new(b))
     }
 
+    #[cfg(feature = "router")]
     pub(crate) fn routed_pair(capacity: usize) -> (Box<dyn Peer>, Box<dyn Peer>) {
         let (a, b) = Self::channels(capacity);
         #[cfg(feature = "rpc-streams")]

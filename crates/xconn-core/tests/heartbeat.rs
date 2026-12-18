@@ -1,5 +1,3 @@
-#![cfg(feature = "async")]
-
 use futures_util::{StreamExt, poll};
 use std::time::Duration;
 use tokio::io::DuplexStream;

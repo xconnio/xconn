@@ -1,4 +1,4 @@
-#![cfg(feature = "async")]
+#![cfg(feature = "router")]
 //! Guards that decide who may subscribe to a topic.
 use std::{
     collections::HashMap,

@@ -1,57 +1,45 @@
 //! WAMP client and router runtime built on the sans-I/O `wampproto` engine.
 //!
-//! The async API (enabled by default) lives at the crate root. Enable the `sync`
-//! feature for blocking APIs in the `sync` module. Optional features enable the
-//! QUIC, WebTransport and yamux transports, RPC byte streams, and connectivity
-//! services.
-#[cfg(feature = "async")]
+//! The async client API lives at the crate root. Enable the `router` feature for
+//! the embedded router and its listeners, and the `sync` feature for blocking
+//! APIs in the `sync` module. Optional features enable the QUIC, WebTransport and
+//! yamux transports, RPC byte streams, and connectivity services.
 pub mod client;
-#[cfg(feature = "async")]
 pub mod joiner;
-#[cfg(feature = "async")]
 pub mod peer;
-#[cfg(feature = "async")]
 pub mod session;
-#[cfg(feature = "async")]
 mod transport;
-#[cfg(feature = "async")]
 pub mod types;
-#[cfg(feature = "async")]
 pub use transport::*;
 
-#[cfg(feature = "async")]
 pub use types::{EventFn, RegisterFn};
 
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 mod guard;
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 mod probe;
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 pub mod router;
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 pub mod server;
 
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 pub mod management;
 
-#[cfg(feature = "async")]
 pub mod call;
-#[cfg(feature = "async")]
 pub mod requests;
 
 #[cfg(feature = "services")]
 pub mod services;
 
-#[cfg(feature = "rpc-streams")]
+#[cfg(all(feature = "rpc-streams", any(feature = "router", feature = "services")))]
 mod rpc_streams;
 #[cfg(feature = "rpc-streams")]
 mod stream_ids;
 
-#[cfg(feature = "async")]
 pub use client::Client;
-#[cfg(feature = "async")]
+#[cfg(feature = "router")]
 pub use router::Router;
-#[cfg(feature = "async")]
 pub use session::Session;
 
 #[cfg(feature = "sync")]
@@ -67,3 +55,10 @@ pub use wampproto;
 
 #[cfg(feature = "crypto")]
 pub use xconn_crypto as crypto;
+
+// A Cargo feature cannot require two others, so these dependencies come with one feature
+// and are only used together with another.
+#[cfg(all(feature = "router", not(any(feature = "quic", feature = "webtransport"))))]
+use rcgen as _;
+#[cfg(all(feature = "services", not(any(feature = "router", feature = "rpc-streams"))))]
+use tracing as _;

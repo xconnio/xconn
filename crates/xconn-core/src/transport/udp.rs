@@ -42,8 +42,10 @@ fn bind(addr: SocketAddr, dual_stack: bool) -> io::Result<std::net::UdpSocket> {
     Ok(socket.into())
 }
 
+#[cfg(any(feature = "quic", feature = "router"))]
 pub(crate) fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) -> io::Result<quinn::Endpoint> {
     let socket = bind(addr, server.is_none())?;
+    #[cfg(feature = "router")]
     if server.is_some() {
         for (name, size, limit) in capped(&socket) {
             tracing::warn!(
@@ -55,6 +57,7 @@ pub(crate) fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) ->
     quinn::Endpoint::new(quinn::EndpointConfig::default(), server, socket, runtime)
 }
 
+#[cfg(feature = "router")]
 fn capped(socket: &std::net::UdpSocket) -> Vec<(&'static str, usize, &'static str)> {
     let socket = socket2::SockRef::from(socket);
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -86,6 +89,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "router")]
     fn small_buffers_are_reported() {
         let socket = super::bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
         let reference = socket2::SockRef::from(&socket);

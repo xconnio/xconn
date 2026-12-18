@@ -1144,13 +1144,16 @@ impl SubscriptionGuard {
     }
 }
 
+/// Registering this prefix followed by a topic pattern declares a guard. Only the router calls it.
+pub(crate) const GUARD_PROCEDURE: &str = "io.xconn.guard.subscription.";
+
 /// A registration whose `handler` answers the router's requests to a guard of `topic`.
 pub(crate) fn guard_request<F, Fut>(topic: &str, handler: F) -> RegisterRequest
 where
     F: Fn(crate::SubscriptionGuardRequest) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
 {
-    RegisterRequest::new(format!("{}{topic}", super::guard::PROCEDURE), move |invocation| {
+    RegisterRequest::new(format!("{GUARD_PROCEDURE}{topic}"), move |invocation| {
         let decision = crate::SubscriptionGuardRequest::from_kwargs(invocation.kwargs).map(&handler);
         async move {
             match decision {

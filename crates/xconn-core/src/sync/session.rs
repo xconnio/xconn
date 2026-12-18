@@ -26,6 +26,7 @@ pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
 /// Runs servers and listeners, and the sessions they accept, on a runtime of their own that is
 /// built on first use. A session opened to a router in this process is a client, so
 /// `Router::connect` stays on [`runtime`].
+#[cfg(feature = "router")]
 pub(crate) fn server_block_on<F: std::future::Future>(future: F) -> F::Output {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME

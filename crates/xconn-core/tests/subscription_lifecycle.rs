@@ -1,4 +1,3 @@
-#![cfg(feature = "async")]
 use std::time::Duration;
 use tokio::sync::mpsc;
 use xconn_core::{

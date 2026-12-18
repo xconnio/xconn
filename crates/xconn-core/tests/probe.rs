@@ -1,4 +1,4 @@
-#![cfg(feature = "async")]
+#![cfg(feature = "router")]
 //! Probing procedures for callees and topics for subscribers.
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;

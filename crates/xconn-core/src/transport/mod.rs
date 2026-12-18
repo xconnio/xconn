@@ -9,7 +9,7 @@ mod udp;
 
 #[cfg(feature = "quic")]
 pub mod quic;
-#[cfg(all(feature = "quic", feature = "webtransport"))]
+#[cfg(all(feature = "router", feature = "quic", feature = "webtransport"))]
 pub mod quic_webtransport;
 #[cfg(feature = "stun")]
 pub mod stun;

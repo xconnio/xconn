@@ -1,32 +1,44 @@
 //! WAMP and RPC streams over QUIC (ALPN wamp.2.quic).
+#[cfg(feature = "router")]
 pub use super::multiplex::AuthenticatedStream;
 use super::multiplex::client_handshake;
 pub use super::udp::transport_config;
-use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
-use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
+#[cfg(feature = "router")]
+use crate::router::Router;
+use crate::{Error, Serializer, joiner::join, session::Session};
+use std::net::SocketAddr;
+#[cfg(any(feature = "router", feature = "rpc-streams"))]
+use std::sync::Arc;
 use std::{
     pin::Pin,
     task::{Context, Poll},
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    sync::{Mutex, mpsc, watch},
-    task::JoinHandle,
+use tokio::io::{AsyncRead, AsyncWrite};
+#[cfg(feature = "router")]
+use {
+    std::future::IntoFuture,
+    tokio::{
+        sync::{Mutex, mpsc, watch},
+        task::JoinHandle,
+    },
+    wampproto::serializers::codec::Codec,
 };
-use wampproto::serializers::codec::Codec;
 
 pub const ALPN: &[u8] = b"wamp.2.quic";
 
+#[cfg(feature = "router")]
 type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connection, quinn::ConnectionError>> + Send>>;
 
 /// Where a listener gets connections: its own endpoint, or one shared with WebTransport,
 /// which completes the handshake before routing a connection here.
+#[cfg(feature = "router")]
 pub(crate) enum Source {
     Endpoint,
     #[cfg(feature = "webtransport")]
     Routed(mpsc::Receiver<quinn::Connection>),
 }
 
+#[cfg(feature = "router")]
 impl Source {
     async fn next(&mut self, endpoint: &quinn::Endpoint) -> Option<Accepting> {
         match self {
@@ -151,11 +163,13 @@ impl Connection {
     }
 }
 
+#[cfg(feature = "router")]
 pub struct AuthenticatedConnection {
     pub connection: Connection,
     pub session: wampproto::types::SessionDetails,
 }
 
+#[cfg(feature = "router")]
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
@@ -165,6 +179,7 @@ pub struct Listener {
     task: JoinHandle<()>,
 }
 
+#[cfg(feature = "router")]
 impl Drop for Listener {
     fn drop(&mut self) {
         self.endpoint.close(0u32.into(), b"");
@@ -172,6 +187,7 @@ impl Drop for Listener {
     }
 }
 
+#[cfg(feature = "router")]
 impl Listener {
     pub async fn bind(router: Router, addr: SocketAddr) -> Result<Self, Error> {
         let generated =

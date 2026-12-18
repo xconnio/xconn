@@ -1,7 +1,7 @@
 # XConn for Rust
 
-XConn provides asynchronous and blocking WAMP clients and routers. It handles
-network I/O and scheduling. The `wampproto` crate manages protocol state and serialization.
+XConn provides asynchronous and blocking WAMP clients and an optional embedded
+router. It handles network I/O and scheduling. The `wampproto` crate manages protocol state and serialization.
 
 ## Client
 
@@ -30,7 +30,16 @@ async fn main() -> Result<(), xconn::Error> {
 
 ## Router
 
+Enable the `router` feature for the embedded router, its listeners and the
+management service.
+
+```toml
+xconn = { version = "0.10", features = ["router"] }
+```
+
 ```rust,no_run
+# #[cfg(feature = "router")]
+# mod example {
 use xconn::{Codec, Result as RpcResult};
 use xconn::router::{RealmConfig, Router};
 
@@ -53,6 +62,7 @@ session.leave().await?;
 router.close();
 # Ok(())
 # }
+# }
 ```
 
 The `sync` module exposes blocking APIs backed by the same runtime. Events,
@@ -65,6 +75,8 @@ select URIs. Each rule starts empty. Use `allow` to grant actions or
 `Permission::all()` to grant every action on every URI.
 
 ```rust
+# #[cfg(feature = "router")]
+# fn example() {
 use std::sync::Arc;
 use xconn::router::{Action, MatchPolicy, Permission, RealmConfig};
 
@@ -79,6 +91,7 @@ config.authorizer = Some(Arc::new(|session, request| {
         && request.matching == MatchPolicy::Exact
         && request.uri == format!("inbox.{}", session.authid)
 }));
+# }
 ```
 
 The router checks the role's permissions first. If no rule grants access,
@@ -90,13 +103,13 @@ the authorizer decides. Without an authorizer, the router denies the request.
 | --- | --- |
 | `services` | Generic RPC bridges, endpoint discovery, and attachment supervision |
 | `crypto` | Re-export portable packet encryption as `xconn::crypto` |
-| `async` | Async client, router, WebSocket and RawSocket transports (enabled by default) |
-| `cli` | Client commands and router executable with in-memory, SQLite and PostgreSQL account storage |
+| `router` | Embedded router, listeners and management service |
+| `cli` | Client commands and router executable (enables `router`) with in-memory, SQLite and PostgreSQL account storage |
 | `iam` | Account service and in-memory storage through `xconn::iam` |
 | `webrtc` | WebRTC data channels and WAMP sessions through `xconn::webrtc` |
 | `rpc-streams` | RPC byte streams, including WebRTC streams when `webrtc` is enabled |
 | `yamux` | Multiplexed connections over TCP or Unix sockets |
-| `sync` | Blocking client and router adapters (opt-in, enables `async`) |
+| `sync` | Blocking client adapters, and router adapters with `router` |
 | `quic` | QUIC connections and multiplexed byte streams |
 | `webtransport` | WebTransport connections and multiplexed byte streams |
 | `stun` | STUN client that detects the NAT type (`xconn::stun`) |

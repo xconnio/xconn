@@ -1,4 +1,4 @@
-#![cfg(all(feature = "rpc-streams", feature = "quic"))]
+#![cfg(all(feature = "router", feature = "rpc-streams", feature = "quic"))]
 
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

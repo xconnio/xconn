@@ -2,11 +2,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, Weak};
-#[cfg(feature = "async")]
 use wampproto::messages::call::Call;
-#[cfg(feature = "async")]
 use wampproto::messages::payload::Payload;
-#[cfg(feature = "async")]
 use wampproto::messages::publish::Publish;
 pub use wampproto::messages::types::Value;
 pub use wampproto::serializers::{codec::Codec, serializer::Serializer};
@@ -97,7 +94,6 @@ impl SessionDetails {
     }
 }
 
-#[cfg(feature = "async")]
 #[derive(Debug, Clone)]
 pub(crate) struct OutgoingRequest {
     uri: String,
@@ -106,7 +102,6 @@ pub(crate) struct OutgoingRequest {
     pub(crate) kwargs: Option<HashMap<String, Value>>,
 }
 
-#[cfg(feature = "async")]
 impl OutgoingRequest {
     pub fn new<S: Into<String>>(uri: S) -> Self {
         Self {
@@ -221,7 +216,6 @@ pub struct HistoricalEvent {
     pub publisher_authrole: Option<String>,
 }
 
-#[cfg(feature = "async")]
 impl HistoricalEvent {
     /// Read the events of an event history result.
     pub(crate) fn from_result(result: Result) -> std::result::Result<Vec<Self>, Error> {
@@ -371,7 +365,6 @@ pub struct SubscriptionGuardRequest {
     pub authrole: String,
 }
 
-#[cfg(feature = "async")]
 impl SubscriptionGuardRequest {
     pub(crate) fn from_kwargs(mut kwargs: HashMap<String, Value>) -> Option<Self> {
         let session_id = match kwargs.remove("session")? {

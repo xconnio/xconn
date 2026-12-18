@@ -1,6 +1,8 @@
+#[cfg(feature = "router")]
+use super::stream::AuthenticatedStream;
 use super::{
     session::{Session, block_on},
-    stream::{AuthenticatedStream, Stream},
+    stream::Stream,
 };
 use crate::{Error, Serializer};
 
@@ -35,10 +37,12 @@ impl Connection {
     }
 }
 
+#[cfg(feature = "router")]
 pub struct Listener {
     inner: crate::webtransport::Listener,
 }
 
+#[cfg(feature = "router")]
 impl Listener {
     pub fn bind(router: &super::router::Router, addr: std::net::SocketAddr) -> Result<Self, Error> {
         super::session::server_block_on(crate::webtransport::Listener::bind(router.as_async().clone(), addr))

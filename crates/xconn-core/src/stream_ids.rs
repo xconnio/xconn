@@ -129,6 +129,7 @@ impl Streams {
             .await
     }
 
+    #[cfg(feature = "router")]
     pub(crate) fn memory_pair() -> (Arc<Self>, Arc<Self>) {
         use tokio::sync::mpsc;
         fn endpoint(tx: mpsc::Sender<BoxStream>, rx: mpsc::Receiver<BoxStream>) -> Arc<Streams> {
@@ -159,6 +160,7 @@ impl Streams {
         (endpoint(a, br), endpoint(b, ar))
     }
 
+    #[cfg(any(feature = "router", feature = "quic", feature = "webtransport", feature = "yamux"))]
     pub(crate) fn client(open: StreamOpener, accept: StreamOpener) -> Arc<Self> {
         let streams = Self::new(open);
         let weak = Arc::downgrade(&streams);

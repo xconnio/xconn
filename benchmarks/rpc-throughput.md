@@ -5,7 +5,7 @@ router. It starts 64 callers and distributes calls among echo handlers in each
 realm in round-robin order.
 
 ```sh
-cargo build --release --locked -p xconn --example rpc_throughput
+cargo build --release --locked -p xconn --features router --example rpc_throughput
 bench=target/release/examples/rpc_throughput
 
 # transport workers realms callees payload calls-per-caller [codec] [in-flight]

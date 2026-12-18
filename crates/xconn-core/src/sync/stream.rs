@@ -26,6 +26,7 @@ impl Stream {
     }
 }
 
+#[cfg(feature = "router")]
 pub struct AuthenticatedStream {
     pub stream: Stream,
     pub session: wampproto::types::SessionDetails,

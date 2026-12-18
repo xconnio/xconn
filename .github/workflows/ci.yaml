@@ -101,6 +101,12 @@ jobs:
           cargo test --locked -p wampproto --no-default-features --features msgpack,cryptosign
           cargo test --locked -p wampproto --no-default-features --features router,msgpack,wampcra
           cargo test --locked -p wampproto --no-default-features --features router,json
+      - name: Test the runtime with and without the router
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked -p xconn-core --no-default-features
+          cargo test --locked -p xconn-core --no-default-features --features sync,quic,webtransport,yamux,rpc-streams,services,stun,crypto
+          cargo test --locked -p xconn-core --no-default-features --features router,sync
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features
       - if: runner.os == 'Linux'
@@ -114,12 +120,12 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features --features crypto
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
-        run: cargo check --locked -p xconn --no-default-features --features async
+        run: cargo check --locked -p xconn --no-default-features --features router
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn --no-default-features --features sync
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: |
-          cargo check --locked -p xconn --no-default-features --features mio,tokio,tokio-tungstenite,futures-util,async-trait
+          cargo check --locked -p xconn --no-default-features --features sync,router
           cargo check --locked -p xconn --no-default-features --features iam
           cargo check --locked -p xconn --no-default-features --features webrtc
           cargo check --locked -p xconn --features cli --bin xconn
@@ -277,7 +283,7 @@ jobs:
         with:
           shared-key: linux-test-helpers
       - run: cargo build --locked -p xconn --features cli
-      - run: cargo build --locked -p xconn -p xconn-core --features xconn/services --example discovery --example streaming_peer
+      - run: cargo build --locked -p xconn -p xconn-core --features xconn/router,xconn/services --example discovery --example streaming_peer
       - run: cargo build --locked -p xconn-binding-runtime --all-features --example transport_peer
       - run: >-
           tar -cf "$RUNNER_TEMP/test-helpers.tar"

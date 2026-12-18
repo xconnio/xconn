@@ -1,4 +1,4 @@
-#![cfg(all(feature = "services", feature = "rpc-streams"))]
+#![cfg(all(feature = "router", feature = "services", feature = "rpc-streams"))]
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

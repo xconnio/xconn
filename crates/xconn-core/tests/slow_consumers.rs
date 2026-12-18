@@ -1,4 +1,4 @@
-#![cfg(feature = "async")]
+#![cfg(feature = "router")]
 //! Verifies that a client that stops reading neither slows down nor disconnects other clients.
 
 use std::{

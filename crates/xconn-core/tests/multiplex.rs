@@ -1,4 +1,4 @@
-#![cfg(any(feature = "quic", feature = "webtransport"))]
+#![cfg(all(feature = "router", any(feature = "quic", feature = "webtransport")))]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xconn_core::Result as RpcResult;

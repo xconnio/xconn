@@ -1,11 +1,15 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
 use super::{multiplex::client_handshake, rawsocket::BoxStream};
-use crate::{Error, Serializer, joiner::join, peer::Peer, router::Router, session::Session};
+#[cfg(feature = "router")]
+use crate::router::Router;
+use crate::{Error, Serializer, joiner::join, peer::Peer, session::Session};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
-use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec};
+use wampproto::authenticators::authenticator::ClientAuthenticator;
+#[cfg(feature = "router")]
+use wampproto::serializers::codec::Codec;
 
 // Yamux requires the connection driver to keep polling, independently of any
 // application stream's reads and writes. No mutex guard is held across an await.
@@ -109,6 +113,8 @@ impl Connection {
         Ok(Box::new(stream.compat()))
     }
 
+    // Routers accept sessions, and clients accept RPC streams the router opens.
+    #[cfg_attr(not(any(feature = "router", feature = "rpc-streams")), allow(dead_code))]
     async fn accept(&self) -> Option<BoxStream> {
         self.incoming.lock().await.recv().await
     }
@@ -204,11 +210,13 @@ pub async fn connect(
 
 /// Serve a single yamux connection. The listener owns this future and all
 /// logical-stream tasks, including their cancellation on listener shutdown.
+#[cfg(feature = "router")]
 pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
     serve_with_serializers(router, stream, &[]).await
 }
 
 /// Serve a yamux connection with an optional serializer allowlist.
+#[cfg(feature = "router")]
 pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
     let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, ::yamux::Mode::Server);

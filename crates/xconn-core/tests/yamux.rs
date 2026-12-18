@@ -1,4 +1,4 @@
-#![cfg(feature = "yamux")]
+#![cfg(all(feature = "router", feature = "yamux"))]
 
 use std::{sync::Arc, time::Duration};
 use xconn_core::{

@@ -1,4 +1,4 @@
-#![cfg(feature = "async")]
+#![cfg(feature = "router")]
 use std::{
     collections::HashMap,
     sync::{

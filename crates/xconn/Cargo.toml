@@ -15,25 +15,20 @@ doc = false
 required-features = ["cli"]
 
 [features]
-default = ["async"]
-services = ["xconn-core/services", "xconn-webrtc?/services", "async"]
-rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams", "async"]
-stun = ["xconn-core/stun", "async"]
-yamux = ["xconn-core/yamux", "async"]
+default = []
+router = ["xconn-core/router"]
+services = ["xconn-core/services", "xconn-webrtc?/services"]
+rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams"]
+stun = ["xconn-core/stun"]
+yamux = ["xconn-core/yamux"]
 crypto = ["xconn-core/crypto"]
-sync = ["xconn-core/sync", "async"]
-async = ["xconn-core/async"]
-quic = ["xconn-core/quic", "async"]
-webtransport = ["xconn-core/webtransport", "async"]
-mio = ["xconn-core/mio"]
-tokio = ["xconn-core/tokio"]
-tokio-tungstenite = ["xconn-core/tokio-tungstenite"]
-futures-util = ["xconn-core/futures-util"]
-async-trait = ["xconn-core/async-trait"]
-iam = ["async", "dep:xconn-iam"]
-webrtc = ["async", "dep:xconn-webrtc"]
+sync = ["xconn-core/sync"]
+quic = ["xconn-core/quic"]
+webtransport = ["xconn-core/webtransport"]
+iam = ["dep:xconn-iam"]
+webrtc = ["dep:xconn-webrtc"]
 cli = [
-    "quic", "webtransport", "yamux", "rpc-streams", "stun",
+    "router", "quic", "webtransport", "yamux", "rpc-streams", "stun",
     "iam", "xconn-iam/sqlite", "xconn-iam/postgres",
     "dep:uuid",
     "dep:async-trait",
@@ -103,22 +98,21 @@ required-features = ["sync"]
 [[example]]
 name = "async_example"
 path = "examples/async/main.rs"
-required-features = ["async"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 
 [[example]]
 name = "discovery"
-required-features = ["services"]
+required-features = ["router", "services"]
 
 [[example]]
 name = "rpc_throughput"
-required-features = ["async"]
+required-features = ["router"]
 
 [[example]]
 name = "probe_watches"
-required-features = ["async"]
+required-features = ["router"]
 
 [[test]]
 name = "doctor"

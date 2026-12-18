@@ -218,7 +218,7 @@ impl<C: DirectConnection> Drop for Peer<C> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "router"))]
 mod tests {
     use super::*;
     use crate::{

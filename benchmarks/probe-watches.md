@@ -5,7 +5,7 @@ watches slow down changes to the routing tables, which block other traffic in
 the realm. It uses in-process CBOR sessions.
 
 ```sh
-cargo build --release --locked -p xconn --example probe_watches
+cargo build --release --locked -p xconn --features router --example probe_watches
 bench=target/release/examples/probe_watches
 
 # scenario watches routes iterations

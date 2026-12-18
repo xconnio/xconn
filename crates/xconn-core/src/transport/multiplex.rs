@@ -1,14 +1,15 @@
 use super::rawsocket::{BoxStream, RawSocketPeer};
-use crate::{
-    Error,
-    peer::Peer,
-    router::{Router, SessionTransport},
-};
+#[cfg(feature = "router")]
+use crate::router::{Router, SessionTransport};
+use crate::{Error, peer::Peer};
+#[cfg(feature = "router")]
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "router")]
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use wampproto::{serializers::codec::Codec, transports::rawsocket::MAX_MESSAGE_LENGTH};
 
-#[cfg(any(feature = "quic", feature = "webtransport"))]
+#[cfg(all(feature = "router", any(feature = "quic", feature = "webtransport")))]
 pub struct AuthenticatedStream {
     pub stream: BoxStream,
     pub session: wampproto::types::SessionDetails,
@@ -26,12 +27,14 @@ pub(crate) async fn client_handshake(mut stream: BoxStream, codec: Codec) -> Res
     Ok(framed(stream))
 }
 
+#[cfg(feature = "router")]
 pub(crate) enum Prefix {
     Session(Codec),
     #[cfg(feature = "rpc-streams")]
     Rpc(u64),
 }
 
+#[cfg(feature = "router")]
 pub(crate) async fn prefix(stream: &mut BoxStream) -> Result<Prefix, Error> {
     tokio::time::timeout(Duration::from_secs(10), async {
         match stream.read_u8().await.map_err(|e| Error::new(e.to_string()))? {
@@ -50,6 +53,7 @@ pub(crate) async fn prefix(stream: &mut BoxStream) -> Result<Prefix, Error> {
     .map_err(|_| Error::new("stream header timeout"))?
 }
 
+#[cfg(feature = "router")]
 pub(crate) async fn serve_stream(
     router: Router,
     mut stream: BoxStream,

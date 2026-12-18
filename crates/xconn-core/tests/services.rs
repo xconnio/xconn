@@ -1,4 +1,4 @@
-#![cfg(feature = "services")]
+#![cfg(all(feature = "router", feature = "services"))]
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use xconn_core::{Codec, Result as RpcResult, Serializer, Value};

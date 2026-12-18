@@ -1,4 +1,4 @@
-#![cfg(feature = "sync")]
+#![cfg(all(feature = "sync", feature = "router"))]
 use xconn_core::Result as RpcResult;
 use xconn_core::{
     sync::{

@@ -6,8 +6,7 @@ use wampproto::{
     routing::MatchPolicy,
 };
 
-/// Registering this prefix followed by a topic pattern declares a guard. Only the router calls it.
-pub(super) const PROCEDURE: &str = "io.xconn.guard.subscription.";
+pub(super) use crate::session::GUARD_PROCEDURE as PROCEDURE;
 /// Shorter than the time a client waits for SUBSCRIBED, so that it always gets an answer.
 pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum requests that wait for a decision in a realm.

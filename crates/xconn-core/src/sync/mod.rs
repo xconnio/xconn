@@ -7,6 +7,7 @@ pub mod websocket;
 
 pub use types::*;
 
+#[cfg(feature = "router")]
 pub mod router;
 
 pub mod call;

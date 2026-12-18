@@ -1,42 +1,54 @@
 //! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
+#[cfg(feature = "router")]
 pub use super::multiplex::AuthenticatedStream;
 use super::multiplex::client_handshake;
-use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
+#[cfg(feature = "router")]
+use crate::router::Router;
+use crate::{Error, Serializer, joiner::join, session::Session};
 use backend::{
     VarInt,
     config::{DnsLookupFuture, DnsResolver},
-    endpoint::{IncomingSessionFuture, endpoint_side},
-};
-use rustls::{
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+    endpoint::endpoint_side,
 };
 use std::{
     net::SocketAddr,
     pin::Pin,
-    sync::{
-        Arc, Mutex as StdMutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use wampproto::serializers::codec::Codec;
 pub use wtransport as backend;
+#[cfg(feature = "router")]
+use {
+    backend::endpoint::IncomingSessionFuture,
+    rustls::{
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+    },
+    std::sync::{
+        Mutex as StdMutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    wampproto::serializers::codec::Codec,
+};
 pub type ClientConfig = backend::ClientConfig;
 
 /// The HTTP/3 ALPN that WebTransport negotiates.
 pub const ALPN: &[u8] = b"h3";
 
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(feature = "router")]
 const MAX_CONNECTIONS: usize = 1024;
+#[cfg(feature = "router")]
 const MAX_PENDING_HANDSHAKES: usize = 256;
+#[cfg(feature = "router")]
 const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
 
 /// Where a listener gets connections: its own endpoint, or one shared with QUIC,
 /// which passes on the handshake it admitted along with the connection.
+#[cfg(feature = "router")]
 pub(crate) enum Source {
     Endpoint,
     #[cfg(feature = "quic")]
@@ -48,7 +60,7 @@ pub struct Stream {
     recv: backend::RecvStream,
 }
 
-#[cfg(feature = "rpc-streams")]
+#[cfg(all(feature = "rpc-streams", any(feature = "router", feature = "services")))]
 impl Stream {
     pub(crate) fn quinn_halves(&mut self) -> (&mut quinn::SendStream, &mut quinn::RecvStream) {
         (self.send.quic_stream_mut(), self.recv.quic_stream_mut())
@@ -285,6 +297,7 @@ pub fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u
 }
 
 /// The quinn server configuration for a WebTransport endpoint with the listener's limits.
+#[cfg(feature = "router")]
 pub fn server_config(
     certificates: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -302,6 +315,7 @@ pub fn server_config(
 }
 
 /// Bounds the handshakes an endpoint queues and the memory they buffer.
+#[cfg(feature = "router")]
 pub(crate) fn with_limits(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
     config
         .max_incoming(MAX_PENDING_HANDSHAKES)
@@ -311,8 +325,10 @@ pub(crate) fn with_limits(mut config: quinn::ServerConfig) -> quinn::ServerConfi
 }
 
 /// Counts a handshake until it completes, fails or is dropped.
+#[cfg(feature = "router")]
 pub(crate) struct PendingHandshake(Arc<AtomicUsize>);
 
+#[cfg(feature = "router")]
 impl PendingHandshake {
     fn start(pending: &Arc<AtomicUsize>) -> Option<Self> {
         // Dropping the guard undoes the increment when the limit is already reached.
@@ -322,6 +338,7 @@ impl PendingHandshake {
 }
 
 /// Applies the endpoint's connection and pending-handshake limits to a new connection.
+#[cfg(feature = "router")]
 pub(crate) fn admit(
     endpoint: &quinn::Endpoint,
     incoming: quinn::Incoming,
@@ -338,12 +355,14 @@ pub(crate) fn admit(
     Some((incoming, handshake))
 }
 
+#[cfg(feature = "router")]
 impl Drop for PendingHandshake {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
+#[cfg(feature = "router")]
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
@@ -352,12 +371,14 @@ pub struct Listener {
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(feature = "router")]
 impl Drop for Listener {
     fn drop(&mut self) {
         self.close();
     }
 }
 
+#[cfg(feature = "router")]
 impl Listener {
     pub async fn bind(router: Router, addr: SocketAddr) -> Result<Self, Error> {
         let generated =
@@ -498,6 +519,7 @@ impl Listener {
 
 /// The next session handshake, counted until the session is accepted or times out.
 /// A shared endpoint applies the limits before routing a connection here.
+#[cfg(feature = "router")]
 async fn next_session(
     source: &mut Source,
     endpoint: &quinn::Endpoint,
@@ -517,6 +539,7 @@ async fn next_session(
     }
 }
 
+#[cfg(feature = "router")]
 async fn serve_request(
     request: backend::endpoint::SessionRequest,
     path: Option<String>,
@@ -563,17 +586,20 @@ async fn serve_request(
 
 /// Trusts exactly one certificate, whatever its names or validity period.
 #[derive(Debug)]
+#[cfg(feature = "router")]
 struct PinnedCertificate {
     certificate: Vec<u8>,
     provider: Arc<CryptoProvider>,
 }
 
+#[cfg(feature = "router")]
 impl PinnedCertificate {
     fn algorithms(&self) -> &WebPkiSupportedAlgorithms {
         &self.provider.signature_verification_algorithms
     }
 }
 
+#[cfg(feature = "router")]
 impl ServerCertVerifier for PinnedCertificate {
     fn verify_server_cert(
         &self,

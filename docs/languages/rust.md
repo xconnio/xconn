@@ -18,6 +18,12 @@ feature instead:
 cargo add xconn --features sync
 ```
 
+To embed a router, enable the `router` feature:
+
+```sh
+cargo add xconn --features router
+```
+
 ## Use the blocking client
 
 [Start a service](../rpc.md#register-a-procedure) first. With the `sync` feature,
