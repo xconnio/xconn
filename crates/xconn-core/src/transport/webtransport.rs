@@ -1,7 +1,7 @@
 //! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
 pub use super::multiplex::AuthenticatedStream;
-use super::{joiner::join, multiplex::client_handshake, router::Router, session::Session};
-use crate::{Error, Serializer};
+use super::multiplex::client_handshake;
+use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
 use backend::{
     VarInt,
     config::{DnsLookupFuture, DnsResolver},
@@ -82,7 +82,7 @@ impl AsyncWrite for Stream {
 #[derive(Clone)]
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
-    streams: Arc<super::stream_ids::Streams>,
+    streams: Arc<crate::stream_ids::Streams>,
     pub connection: backend::Connection,
     _endpoint: Option<Arc<backend::Endpoint<endpoint_side::Client>>>,
 }
@@ -107,7 +107,7 @@ impl DnsResolver for ResolvedAddress {
 }
 
 #[cfg(feature = "rpc-streams")]
-fn opener(connection: backend::Connection, incoming: bool) -> super::peer::StreamOpener {
+fn opener(connection: backend::Connection, incoming: bool) -> crate::peer::StreamOpener {
     Arc::new(move || {
         let connection = connection.clone();
         Box::pin(async move {
@@ -130,7 +130,7 @@ impl Connection {
     fn new(connection: backend::Connection, endpoint: Option<backend::Endpoint<endpoint_side::Client>>) -> Self {
         Self {
             #[cfg(feature = "rpc-streams")]
-            streams: super::stream_ids::Streams::client(
+            streams: crate::stream_ids::Streams::client(
                 opener(connection.clone(), false),
                 opener(connection.clone(), true),
             ),
@@ -538,10 +538,10 @@ async fn serve_request(
         peers.push(connection.clone());
     }
 
-    let transport = super::router::SessionTransport {
+    let transport = crate::router::SessionTransport {
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
-        streams: Some(super::stream_ids::Streams::new(opener(connection.clone(), false))),
+        streams: Some(crate::stream_ids::Streams::new(opener(connection.clone(), false))),
     };
     let mut streams = tokio::task::JoinSet::new();
 

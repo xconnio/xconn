@@ -11,13 +11,13 @@ pub mod joiner;
 #[cfg(feature = "async")]
 pub mod peer;
 #[cfg(feature = "async")]
-pub mod rawsocket;
-#[cfg(feature = "async")]
 pub mod session;
+#[cfg(feature = "async")]
+mod transport;
 #[cfg(feature = "async")]
 pub mod types;
 #[cfg(feature = "async")]
-pub mod websocket;
+pub use transport::*;
 
 #[cfg(feature = "async")]
 pub use types::{EventFn, RegisterFn};
@@ -31,44 +31,21 @@ pub mod router;
 #[cfg(feature = "async")]
 pub mod server;
 
-#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
-mod multiplex;
-
-#[cfg(feature = "quic")]
-pub mod quic;
-
-#[cfg(feature = "webtransport")]
-pub mod webtransport;
-
-#[cfg(all(feature = "quic", feature = "webtransport"))]
-pub mod quic_webtransport;
-
-#[cfg(any(feature = "quic", feature = "webtransport"))]
-mod udp;
-
 #[cfg(feature = "async")]
 pub mod management;
 
 #[cfg(feature = "async")]
 pub mod call;
 #[cfg(feature = "async")]
-mod ping;
-#[cfg(feature = "async")]
 pub mod requests;
 
 #[cfg(feature = "services")]
 pub mod services;
 
-#[cfg(feature = "yamux")]
-pub mod yamux;
-
 #[cfg(feature = "rpc-streams")]
 mod rpc_streams;
 #[cfg(feature = "rpc-streams")]
 mod stream_ids;
-
-#[cfg(feature = "stun")]
-pub mod stun;
 
 #[cfg(feature = "async")]
 pub use client::Client;
