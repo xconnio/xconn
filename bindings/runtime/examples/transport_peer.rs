@@ -160,18 +160,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "webtransport_certificate": hex::encode(cert.der()),
         })
     );
-    let q = quic.clone();
-    tokio::spawn(async move {
-        while let Some(raw) = q.accept_raw().await {
-            tokio::spawn(echo_stream(raw.stream));
-        }
-    });
-    let w = wt.clone();
-    tokio::spawn(async move {
-        while let Some(raw) = w.accept_raw().await {
-            tokio::spawn(echo_stream(raw.stream));
-        }
-    });
     let p = provider.clone();
     tokio::spawn(async move {
         while let Some(raw) = p.accept_raw().await {

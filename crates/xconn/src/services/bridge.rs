@@ -195,7 +195,7 @@ impl Forwarder {
         let _ = (context, target, args, direction);
         #[cfg(feature = "rpc-streams")]
         for value in args.iter_mut().flatten() {
-            if crate::rpc_streams::token(value)?.is_none() {
+            if crate::stream_ids::id(value)?.is_none() {
                 continue;
             }
             let (reference, incoming, outgoing) = match direction {

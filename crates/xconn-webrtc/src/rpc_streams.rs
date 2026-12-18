@@ -17,9 +17,9 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
 };
-use xconn::{peer::StreamOpener, rawsocket::BoxStream};
+use xconn::{peer::Streams, rawsocket::BoxStream};
 
-pub(crate) const PROTOCOL: &str = "xconn.rpc.stream.v1";
+pub(crate) const PROTOCOL: &str = "xconn.rpc.stream.v2";
 const DATA: u8 = 0;
 const FIN: u8 = 1;
 const CHUNK: usize = 16 * 1024;
@@ -29,34 +29,63 @@ pub(crate) fn capacity() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(LIMIT))
 }
 
-pub(crate) fn opener(connection: Connection, session: Arc<DataChannel>, timeout: Duration) -> StreamOpener {
-    let capacity = capacity();
-    Arc::new(move || {
-        let (connection, session, capacity) = (connection.clone(), session.clone(), capacity.clone());
-        Box::pin(async move {
-            let permit = capacity
-                .try_acquire_owned()
-                .map_err(|_| xconn::Error::new("too many RPC streams"))?;
-            let options = crate::webrtc::data_channel::RTCDataChannelInit {
-                ordered: true,
-                protocol: PROTOCOL.into(),
-                ..Default::default()
-            };
-            let channel = tokio::select! {
-                biased;
-                _ = session.closed() => return Err(xconn::Error::new("WAMP session closed")),
-                result = connection.open_channel_with_options(PROTOCOL, options) => result.map_err(|e| xconn::Error::new(e.to_string()))?,
-            };
-            let mut guard = super::wamp::ChannelGuard(Some(channel.clone()));
-            channel
-                .wait_open(timeout)
-                .await
-                .map_err(|e| xconn::Error::new(e.to_string()))?;
-            let stream = ChannelStream::new(channel, permit).map_err(|e| xconn::Error::new(e.to_string()))?;
-            guard.0 = None;
-            Ok(Box::new(stream) as BoxStream)
-        })
-    })
+#[derive(Clone)]
+pub(crate) struct Channels {
+    pub streams: Arc<Streams>,
+    capacity: Arc<Semaphore>,
+}
+
+impl Channels {
+    pub fn new(connection: &Connection, timeout: Duration) -> Self {
+        let peer = Arc::downgrade(&connection.peer);
+        let capacity = capacity();
+        let outgoing = capacity.clone();
+        let streams = Streams::new(Arc::new(move || {
+            let peer = peer.clone();
+            let capacity = outgoing.clone();
+            Box::pin(async move {
+                let permit = capacity
+                    .try_acquire_owned()
+                    .map_err(|_| xconn::Error::new("too many RPC streams"))?;
+                let peer = peer
+                    .upgrade()
+                    .ok_or_else(|| xconn::Error::new("WebRTC connection closed"))?;
+                let options = crate::webrtc::data_channel::RTCDataChannelInit {
+                    ordered: true,
+                    protocol: PROTOCOL.into(),
+                    ..Default::default()
+                };
+                let native = peer
+                    .create_data_channel(PROTOCOL, Some(options))
+                    .await
+                    .map_err(|e| xconn::Error::new(e.to_string()))?;
+                let channel = DataChannel::attach(native, Some(peer), &tokio::runtime::Handle::current())
+                    .await
+                    .map_err(|e| xconn::Error::new(e.to_string()))?;
+                let mut guard = super::wamp::ChannelGuard(Some(channel.clone()));
+                channel
+                    .wait_open(timeout)
+                    .await
+                    .map_err(|e| xconn::Error::new(e.to_string()))?;
+                let stream = ChannelStream::new(channel, permit).map_err(|e| xconn::Error::new(e.to_string()))?;
+                guard.0 = None;
+                Ok(Box::new(stream) as BoxStream)
+            })
+        }));
+        Self { streams, capacity }
+    }
+
+    pub async fn receive(&self, channel: Arc<DataChannel>) -> Result<(), xconn::Error> {
+        let mut guard = super::wamp::ChannelGuard(Some(channel.clone()));
+        let permit = self
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| xconn::Error::new("too many RPC streams"))?;
+        let stream = ChannelStream::new(channel, permit).map_err(|e| xconn::Error::new(e.to_string()))?;
+        guard.0 = None;
+        self.streams.receive(Box::new(stream)).await
+    }
 }
 
 pub(crate) struct ChannelStream {

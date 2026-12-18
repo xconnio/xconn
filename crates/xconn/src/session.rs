@@ -95,7 +95,7 @@ struct Pending {
 #[derive(Default)]
 struct State {
     #[cfg(feature = "rpc-streams")]
-    stream_opener: Option<super::peer::StreamOpener>,
+    streams: Option<Arc<super::peer::Streams>>,
     pending: HashMap<(i64, i64), Pending>,
     registrations: HashMap<i64, Handler>,
     subscriptions: HashMap<i64, Vec<(i64, SubscriptionHandler)>>,
@@ -219,7 +219,7 @@ pub struct InvocationContext {
     serializer: Arc<Box<dyn Serializer>>,
     receive_progress: bool,
     #[cfg(feature = "rpc-streams")]
-    stream_opener: Option<super::peer::StreamOpener>,
+    streams: Option<Arc<super::peer::Streams>>,
     has_args: bool,
     has_kwargs: bool,
 }
@@ -239,19 +239,19 @@ impl InvocationContext {
     #[cfg(feature = "rpc-streams")]
     pub(crate) async fn open_stream_argument(&self, value: &Value) -> Result<super::rawsocket::BoxStream, Error> {
         let open = self
-            .stream_opener
+            .streams
             .as_ref()
             .ok_or_else(|| Error::new("transport does not support RPC streams"))?;
-        super::rpc_streams::accept(open, value).await
+        open.accept(value).await
     }
 
     #[cfg(all(feature = "services", feature = "rpc-streams"))]
     pub(crate) async fn offer_stream(&self) -> Result<(Value, super::rawsocket::BoxStream), Error> {
         let open = self
-            .stream_opener
+            .streams
             .as_ref()
             .ok_or_else(|| Error::new("transport does not support RPC streams"))?;
-        super::rpc_streams::offer(open).await
+        open.offer().await
     }
 
     /// The invocation's args, or `None` if the caller sent none.
@@ -521,7 +521,7 @@ impl Session {
         let serializer = Arc::new(serializer);
         let state = Arc::new(Mutex::new(State {
             #[cfg(feature = "rpc-streams")]
-            stream_opener: peer.stream_opener(),
+            streams: peer.streams(),
             ..Default::default()
         }));
         let (done, disconnected) = watch::channel(false);
@@ -624,7 +624,7 @@ impl Session {
                             },
                             request_id: v.request_id,
                             #[cfg(feature = "rpc-streams")]
-                            stream_opener: state.stream_opener.clone(),
+                            streams: state.streams.clone(),
                             cancelled,
                             peer: peer.clone(),
                             serializer: serializer.clone(),
@@ -860,39 +860,36 @@ impl Session {
         true
     }
 
-    /// Attach a stream factory supplied by a trusted transport adapter.
-    /// The adapter must bind streams to this session's authenticated connection.
+    /// Use the RPC streams shared by this session's transport connection.
     #[cfg(feature = "rpc-streams")]
-    pub fn with_stream_opener(self, open: super::peer::StreamOpener) -> Self {
-        self.state.lock().unwrap().stream_opener = Some(open);
+    pub fn with_streams(self, streams: Arc<super::peer::Streams>) -> Self {
+        self.state.lock().unwrap().streams = Some(streams);
         self
+    }
+
+    #[cfg(feature = "rpc-streams")]
+    fn streams(&self) -> Result<Arc<super::peer::Streams>, Error> {
+        let state = self.state.lock().unwrap();
+        if state.closing || *self.disconnected.borrow() {
+            return Err(Error::new("session not established"));
+        }
+        state
+            .streams
+            .clone()
+            .ok_or_else(|| Error::new("transport does not support RPC streams"))
     }
 
     /// Create an owned stream and its positional RPC argument reference.
     /// Byte traffic uses the transport; WAMP carries only the reference.
     #[cfg(feature = "rpc-streams")]
     pub async fn offer_stream(&self) -> Result<(Value, super::rawsocket::BoxStream), Error> {
-        let open = self
-            .state
-            .lock()
-            .unwrap()
-            .stream_opener
-            .clone()
-            .ok_or_else(|| Error::new("transport does not support RPC streams"))?;
-        super::rpc_streams::offer(&open).await
+        self.streams()?.offer().await
     }
 
     /// Open a stream reference received in invocation or result arguments.
     #[cfg(feature = "rpc-streams")]
     pub async fn open_stream_argument(&self, value: &Value) -> Result<super::rawsocket::BoxStream, Error> {
-        let open = self
-            .state
-            .lock()
-            .unwrap()
-            .stream_opener
-            .clone()
-            .ok_or_else(|| Error::new("transport does not support RPC streams"))?;
-        super::rpc_streams::accept(&open, value).await
+        self.streams()?.accept(value).await
     }
 
     pub fn connected(&self) -> bool {

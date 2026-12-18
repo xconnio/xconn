@@ -9,11 +9,11 @@ did not reliably prevent the error.
 The current wtransport/Quinn backend does not send `STOP_SENDING` after a
 complete read. Browser verification is still pending.
 
-To reproduce the original failure, connect a browser `WebTransportConnection`
-to a native raw echo server and run these operations in order.
+To check the same ordering with the native `transport_peer` example, open
+its echo procedure on a WebTransport session.
 
 ```js
-const stream = await connection.openStream();
+const stream = await (await session.call("rpc.stream").send()).argStream(1);
 
 try {
     await stream.write(new Uint8Array([0, 255, 42]));
@@ -26,7 +26,6 @@ try {
 }
 ```
 
-Core's shared `transport_peer` example provides a raw echo server for this test.
 A fix should cover both write-EOF-before-read and duplex response-before-write-EOF
 ordering, preserve real cancellation errors, and avoid retaining completed stream
 handles indefinitely. Carrying the entire upstream crate solely for a drop-path

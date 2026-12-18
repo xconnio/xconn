@@ -723,10 +723,14 @@ async fn assert_unassociated_stream_rejected(mut stream: xconn::rawsocket::BoxSt
 
 #[cfg(unix)]
 async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::rawsocket::BoxStream) {
+    use tokio::io::AsyncWriteExt;
     use wampproto::messages::goodbye::Goodbye;
-    use xconn::{joiner::join, rawsocket::client_handshake};
+    use wampproto::transports::rawsocket::MAX_MESSAGE_LENGTH;
+    use xconn::{joiner::join, rawsocket::RawSocketPeer};
 
-    let peer = client_handshake(stream, Codec::Cbor).await.unwrap();
+    let mut stream = stream;
+    stream.write_all(&[0, Codec::Cbor.id()]).await.unwrap();
+    let peer = RawSocketPeer::from_stream(stream, MAX_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH);
     let serializer = Box::new(Codec::Cbor);
     let (peer, _) = join(
         peer,

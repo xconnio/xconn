@@ -101,21 +101,22 @@ implementing `CloseWrite` retain half-close behavior.
   shell processes survive the final RPC reply. Consumer or transport closure
   ends those transfers and then cancels the handler context.
 - An unclaimed association expires after 30 seconds. Established transfers have
-  no fixed duration limit. Associations and pending streams are bounded per realm.
+  no fixed duration limit. The router bounds active associations per realm and
+  pending streams per connection.
 
 ## Authorization and transport
 
-The router binds references only after procedure authorization and dealer
-selection. Each reference is restricted to the selected caller/callee session
-pair in that realm. Knowing another call's reference does not authorize a third
-session to claim it. Input associations end on invocation completion/interruption;
-result associations can outlive the final result. Leaving either session revokes
-its associations. Forwarding preserves transport backpressure and half-close.
+The router authorizes each call and selects its callee before forwarding streams.
+QUIC, WebTransport and yamux use the [multiplexed wire protocol](multiplex.md).
+A positional argument such as `{"$s":5}` identifies a stream opened by the sender.
+The router opens a stream toward the recipient and replaces the ID in the
+invocation or result. It forwards bytes in both directions with backpressure
+and independent half-close.
 
-WAMP carries a reserved dictionary containing `io.xconn.stream.v1` and an opaque
-256-bit random reference. The transport control stream uses the otherwise invalid
-RawSocket handshake `7f 00 00 00`, followed by that reference. Ordinary raw streams
-and valid WAMP RawSocket handshakes retain their previous classification.
+All sessions on one connection share stream IDs. Use separate connections for
+mutually untrusted clients. This applies even when sessions join different realms.
+Ending a session revokes its associations. Unpaired input streams expire when
+the invocation finishes. Result streams can outlive the final result.
 
 ## RPC bridges
 
@@ -157,7 +158,8 @@ mode retains its existing caller-disclosure and session-meta requirements. See
 
 Native Rust and Go WebRTC sessions use the same RPC stream APIs above. Each byte
 stream opens a reliable, ordered SCTP data channel with protocol
-`xconn.rpc.stream.v1`; WebRTC supplies multiplexing without a Yamux layer.
+`xconn.rpc.stream.v2`. Its first data bytes carry the same `0x01` prefix and
+variable-length stream ID as the other transports.
 
 Binary packets contain a zero byte followed by up to 16 KiB of data. A single
 `1` byte signals write-side EOF, preserving the reverse direction. Closing a
@@ -166,17 +168,13 @@ reliable channels are rejected. Each connection allows up to 64 stream channels,
 with bounded packet queues and 64 KiB duplex buffers.
 
 SCTP has a shared receive window: a paused stream can also stall other data
-channels until its consumer resumes reading. Browser and Dart adapters do not yet
-implement this RPC stream carrier.
+channels until its consumer resumes reading.
 
 ## Current boundaries
 
 - The stream-capable endpoints and router must use this implementation. There is
   no negotiation or compatibility promise with an older router for this extension.
-- The first authenticated WAMP session on each QUIC/WebTransport/WebRTC connection owns
-  its stream capability. Once that session joins, subsequent QUIC and WebTransport
-  sessions can join concurrently. Secondary sessions retain ordinary WAMP support and reject
-  stream offers explicitly.
+- Every session on a stream-capable connection can carry RPC streams.
 - In Go, pass streams as top-level positional arguments or results with
   `Send` or `SendContext`. Nested streams, keyword streams and streams combined
   with progressive RPCs are unsupported.
@@ -215,7 +213,4 @@ upload: pass the returned `reference` as a positional argument and use its
 
 The browser supports WebTransport and reliable ordered WebRTC data channels.
 Dart delegates stream creation, authorization and I/O to the native runtime.
-Plain WebSocket and RawSocket sessions reject stream operations. On a
-QUIC/WebTransport connection, use its first authenticated WAMP session for RPC
-streams; additional machine realms need dedicated connections. WAMP protocol
-options, procedure authorization and stream-reference binding remain unchanged.
+Plain WebSocket and RawSocket sessions reject stream operations.
