@@ -31,8 +31,8 @@ impl WebSocketJoiner {
     pub async fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
         #[cfg(unix)]
         if uri.starts_with("unix+ws://") {
-            let url = url::Url::parse(uri).map_err(|error| Error::new(error.to_string()))?;
-            let stream = tokio::net::UnixStream::connect(url.path())
+            let uri = crate::common::uri::Uri::parse(uri)?;
+            let stream = tokio::net::UnixStream::connect(uri.path)
                 .await
                 .map_err(|error| Error::new(error.to_string()))?;
             let request = ClientRequestBuilder::new("ws://localhost/ws".parse().unwrap())

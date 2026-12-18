@@ -15,10 +15,10 @@ yamux = ["async", "dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls
 crypto = ["dep:xconn-crypto"]
 default = ["async"]
 sync = ["mio", "async", "tokio/rt-multi-thread"]
-async = ["dep:rustls", "dep:tungstenite", "dep:url", "tokio", "tokio-tungstenite", "futures-util", "async-trait", "dep:tracing"]
+async = ["dep:rustls", "dep:tungstenite", "tokio", "tokio-tungstenite", "futures-util", "async-trait", "dep:tracing"]
 
 quic = ["async", "dep:quinn", "dep:rcgen", "dep:socket2"]
-webtransport = ["async", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
+webtransport = ["async", "dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
 
 [dependencies]
 yamux = { version = "0.14", optional = true }
