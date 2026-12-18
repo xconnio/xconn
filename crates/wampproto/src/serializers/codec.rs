@@ -5,6 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::messages::message::Message;
 use crate::messages::types::Error;
 use crate::serializers::frame::{self, Format, dispatch};
+#[cfg(feature = "msgpack")]
 use crate::serializers::msgpack;
 use crate::serializers::serializer::Serializer;
 
@@ -12,13 +13,25 @@ use crate::serializers::serializer::Serializer;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Codec {
+    #[cfg(feature = "json")]
     Json = 1,
+    #[cfg(feature = "msgpack")]
     MsgPack = 2,
+    #[cfg(feature = "cbor")]
     Cbor = 3,
 }
 
 impl Codec {
-    pub const ALL: [Codec; 3] = [Codec::Json, Codec::Cbor, Codec::MsgPack];
+    const COUNT: usize =
+        cfg!(feature = "json") as usize + cfg!(feature = "cbor") as usize + cfg!(feature = "msgpack") as usize;
+    pub const ALL: [Codec; Self::COUNT] = [
+        #[cfg(feature = "json")]
+        Codec::Json,
+        #[cfg(feature = "cbor")]
+        Codec::Cbor,
+        #[cfg(feature = "msgpack")]
+        Codec::MsgPack,
+    ];
 
     pub fn id(self) -> u8 {
         self as u8
@@ -31,8 +44,11 @@ impl Codec {
     /// `json`, `msgpack` or `cbor`.
     pub fn name(self) -> &'static str {
         match self {
+            #[cfg(feature = "json")]
             Self::Json => "json",
+            #[cfg(feature = "msgpack")]
             Self::MsgPack => "msgpack",
+            #[cfg(feature = "cbor")]
             Self::Cbor => "cbor",
         }
     }
@@ -44,8 +60,11 @@ impl Codec {
     /// The WebSocket subprotocol, such as `wamp.2.json`.
     pub fn subprotocol(self) -> &'static str {
         match self {
+            #[cfg(feature = "json")]
             Self::Json => "wamp.2.json",
+            #[cfg(feature = "msgpack")]
             Self::MsgPack => "wamp.2.msgpack",
+            #[cfg(feature = "cbor")]
             Self::Cbor => "wamp.2.cbor",
         }
     }
@@ -55,7 +74,7 @@ impl Codec {
     }
 
     pub fn is_binary(self) -> bool {
-        self != Self::Json
+        self.id() != 1
     }
 }
 
@@ -91,9 +110,10 @@ impl Codec {
     /// Preserve host signed/unsigned integer types where MessagePack has distinct tags.
     /// Other formats retain their normal encoding. Default compact encoding is unchanged.
     pub fn encode_preserving_integers(self, value: &crate::messages::types::Value) -> Result<Vec<u8>, Error> {
-        match self {
-            Self::MsgPack => msgpack::encode_preserving_integers(value),
-            _ => self.encode(value),
+        #[cfg(feature = "msgpack")]
+        if self == Self::MsgPack {
+            return msgpack::encode_preserving_integers(value);
         }
+        self.encode(value)
     }
 }

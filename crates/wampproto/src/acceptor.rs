@@ -1,9 +1,12 @@
 //! Router handshake state and verification, independent of network I/O.
+#[cfg(feature = "cryptosign")]
+use crate::authenticators::cryptosign;
+#[cfg(feature = "wampcra")]
+use crate::authenticators::wampcra;
 use crate::{
     authenticators::{
-        cryptosign,
         server::{self, AuthRequest, AuthResponse, ServerAuthenticator},
-        wampcra,
+        utcnow,
     },
     idgen::generate_session_id,
     messages::{
@@ -13,7 +16,7 @@ use crate::{
         types::{Error, Value},
     },
     routing,
-    serializers::{codec::Codec, serializer::Serializer},
+    serializers::serializer::Serializer,
     types::SessionDetails,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -53,13 +56,16 @@ pub struct Acceptor {
 
 impl Default for Acceptor {
     fn default() -> Self {
-        Self::new(Box::new(Codec::Json), Box::new(server::AnonymousAuthenticator))
+        Self::new(
+            Box::new(crate::serializers::codec::Codec::ALL[0]),
+            Box::new(server::AnonymousAuthenticator),
+        )
     }
 }
 
 impl Acceptor {
     pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ServerAuthenticator>) -> Self {
-        Self::with_clock(serializer, authenticator, Box::new(wampcra::utcnow))
+        Self::with_clock(serializer, authenticator, Box::new(utcnow))
     }
 
     /// WASM hosts can supply a clock without adding an execution runtime to the engine.
@@ -203,31 +209,35 @@ impl Acceptor {
         }
 
         let mut extra = HashMap::new();
-        self.challenge = if method == "wampcra" {
-            let cra = response
-                .cra
-                .as_ref()
-                .ok_or_else(|| Error::new("WAMP-CRA response requires a signing key"))?;
-            if let Some(s) = &cra.salt {
-                wampcra::validate_cra_parameters(
-                    i64::from(s.iterations),
-                    i64::try_from(s.key_length).map_err(|_| Error::new("invalid key length"))?,
-                )?;
-                extra.insert("salt".into(), Value::Str(s.salt.clone()));
-                extra.insert("iterations".into(), Value::Int(i64::from(s.iterations)));
-                extra.insert("keylen".into(), Value::Int(s.key_length as i64));
-            }
+        self.challenge = match method.as_str() {
+            #[cfg(feature = "wampcra")]
+            "wampcra" => {
+                let cra = response
+                    .cra
+                    .as_ref()
+                    .ok_or_else(|| Error::new("WAMP-CRA response requires a signing key"))?;
+                if let Some(s) = &cra.salt {
+                    wampcra::validate_cra_parameters(
+                        i64::from(s.iterations),
+                        i64::try_from(s.key_length).map_err(|_| Error::new("invalid key length"))?,
+                    )?;
+                    extra.insert("salt".into(), Value::Str(s.salt.clone()));
+                    extra.insert("iterations".into(), Value::Int(i64::from(s.iterations)));
+                    extra.insert("keylen".into(), Value::Int(s.key_length as i64));
+                }
 
-            wampcra::generate_wampcra_challenge_with_timestamp(
-                generate_session_id()?,
-                &response.authid,
-                &response.auth_role,
-                "dynamic",
-                &(self.clock)(),
-            )?
-        } else {
-            cryptosign::generate_cryptosign_challenge()?
-        };
+                wampcra::generate_wampcra_challenge_with_timestamp(
+                    generate_session_id()?,
+                    &response.authid,
+                    &response.auth_role,
+                    "dynamic",
+                    &(self.clock)(),
+                )
+            }
+            #[cfg(feature = "cryptosign")]
+            "cryptosign" => cryptosign::generate_cryptosign_challenge(),
+            _ => Err(Error::new("unexpected authentication method")),
+        }?;
         extra.insert("challenge".into(), Value::Str(self.challenge.clone()));
         self.response = Some(response);
         self.state = AcceptorState::ChallengeSent;
@@ -294,26 +304,27 @@ impl Acceptor {
                     return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
                 }
 
-                let mut request = AuthRequest {
+                let public_key = match method.as_str() {
+                    #[cfg(feature = "cryptosign")]
+                    "cryptosign" => {
+                        let Some(Value::Str(key)) = hello.auth_extra.get("pubkey") else {
+                            return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
+                        };
+                        if !hex::decode(key).is_ok_and(|bytes| bytes.len() == 32) {
+                            return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
+                        }
+                        Some(key.to_ascii_lowercase())
+                    }
+                    _ => None,
+                };
+                let request = AuthRequest {
                     realm: hello.realm.clone(),
                     method: method.clone(),
                     authid: hello.authid.clone(),
                     extra: hello.auth_extra.clone(),
                     ticket: None,
-                    public_key: None,
+                    public_key,
                 };
-
-                if method == "cryptosign" {
-                    let Some(Value::Str(key)) = hello.auth_extra.get("pubkey") else {
-                        return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
-                    };
-
-                    if !hex::decode(key).is_ok_and(|bytes| bytes.len() == 32) {
-                        return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
-                    }
-
-                    request.public_key = Some(key.to_ascii_lowercase());
-                }
 
                 self.request = Some(request.clone());
 
@@ -344,14 +355,15 @@ impl Acceptor {
                     .downcast_ref::<Authenticate>()
                     .ok_or_else(|| Error::new("expected typed AUTHENTICATE"))?;
                 let request = self.request.as_ref().unwrap();
-                let response = match request.method.as_str() {
+                match request.method.as_str() {
                     "ticket" => {
                         let mut request = request.clone();
                         request.ticket = Some(authenticate.signature.clone());
                         self.pending_extra = authenticate.extra.clone();
                         self.state = AcceptorState::AuthenticationPending;
-                        return Ok(AcceptorAction::Authenticate(request));
+                        Ok(AcceptorAction::Authenticate(request))
                     }
+                    #[cfg(feature = "wampcra")]
                     "wampcra" => {
                         let r = self.response.as_ref().unwrap();
 
@@ -362,8 +374,10 @@ impl Acceptor {
                         ) {
                             return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
                         };
-                        r.clone()
+                        self.welcome(r.clone(), authenticate.extra.clone())
+                            .map(AcceptorAction::Send)
                     }
+                    #[cfg(feature = "cryptosign")]
                     "cryptosign" => {
                         let key = hex::decode(request.public_key.as_ref().unwrap())
                             .map_err(|_| Error::new("invalid public key"))?;
@@ -376,12 +390,11 @@ impl Acceptor {
                             return self.abort("wamp.error.authentication_failed").map(AcceptorAction::Send);
                         }
 
-                        self.response.as_ref().unwrap().clone()
+                        self.welcome(self.response.as_ref().unwrap().clone(), authenticate.extra.clone())
+                            .map(AcceptorAction::Send)
                     }
-                    _ => return Err(Error::new("unexpected authentication method")),
-                };
-                self.welcome(response, authenticate.extra.clone())
-                    .map(AcceptorAction::Send)
+                    _ => Err(Error::new("unexpected authentication method")),
+                }
             }
             _ => Err(Error::new("acceptor: unexpected message")),
         }

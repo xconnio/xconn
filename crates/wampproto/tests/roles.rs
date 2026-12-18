@@ -1,3 +1,5 @@
+#![cfg(feature = "router")]
+
 use serde_json::{Value as Json, json};
 use wampproto::{
     acceptor::Acceptor,
@@ -48,11 +50,8 @@ fn router_roles(meta_api: bool, event_history: bool) -> Json {
 
 #[test]
 fn serialized_hello_and_welcome_advertise_only_supported_features() {
-    for codec in [
-        Box::new(Codec::Json) as Box<dyn Serializer>,
-        Box::new(Codec::Cbor),
-        Box::new(Codec::MsgPack),
-    ] {
+    for codec in Codec::ALL {
+        let codec = Box::new(codec) as Box<dyn Serializer>;
         for (meta_api, event_history) in [(false, false), (true, false), (false, true)] {
             let mut client = Joiner::new("realm", codec.clone(), Box::new(AnonymousAuthenticator::default()));
             let mut router = Acceptor::new(codec.clone(), Box::new(server::AnonymousAuthenticator))

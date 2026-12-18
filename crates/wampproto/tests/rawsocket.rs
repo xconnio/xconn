@@ -4,7 +4,7 @@ use wampproto::transports::rawsocket::{self, Handshake, Message, MessageHeader};
 #[test]
 fn handshake_wire_layout_covers_every_size_and_serializer() {
     for exponent in 9..=24 {
-        for serializer in [Codec::Json, Codec::MsgPack, Codec::Cbor] {
+        for serializer in Codec::ALL {
             let expected = vec![0x7f, ((exponent - 9) << 4) | serializer as u8, 0, 0];
             let handshake = Handshake::new(serializer, 1 << exponent);
             assert_eq!(rawsocket::send_handshake(&handshake).unwrap(), expected);
@@ -18,7 +18,9 @@ fn handshake_wire_layout_covers_every_size_and_serializer() {
 #[test]
 fn invalid_handshakes_are_rejected() {
     for size in [0, 1, 256, 511, 513, (1 << 24) + 1] {
-        assert!(rawsocket::send_handshake(&Handshake::new(Codec::Json, size)).is_err());
+        for codec in Codec::ALL {
+            assert!(rawsocket::send_handshake(&Handshake::new(codec, size)).is_err());
+        }
     }
     for bytes in [
         vec![],
@@ -80,5 +82,16 @@ fn checked_header_encoder_rejects_lengths_that_would_be_truncated() {
     }
     for bytes in [&[][..], &[0, 0], &[0, 0, 0, 0]] {
         assert!(rawsocket::decode_message_length(bytes).is_err());
+    }
+}
+
+#[test]
+fn handshake_rejects_disabled_serializers() {
+    for (id, enabled) in [
+        (1, cfg!(feature = "json")),
+        (2, cfg!(feature = "msgpack")),
+        (3, cfg!(feature = "cbor")),
+    ] {
+        assert_eq!(rawsocket::receive_handshake(&[0x7f, id, 0, 0]).is_ok(), enabled);
     }
 }

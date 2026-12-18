@@ -4,6 +4,7 @@ use std::sync::Mutex;
 pub const ID_MIN: i64 = 1;
 pub const ID_MAX: i64 = 1 << 53;
 
+#[cfg(feature = "router")]
 pub fn generate_session_id() -> Result<i64, Error> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate session ID: {e}")))?;

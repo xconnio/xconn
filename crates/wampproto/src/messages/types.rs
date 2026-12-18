@@ -37,6 +37,7 @@ pub enum Value {
 
 impl Value {
     /// Size of a retained value and its contents, excluding spare container capacity.
+    #[cfg(feature = "router")]
     pub(crate) fn retained_size(&self) -> usize {
         size_of::<Self>()
             + match self {
@@ -48,6 +49,7 @@ impl Value {
             }
     }
 
+    #[cfg(feature = "router")]
     pub(crate) fn dict_size(entries: &HashMap<String, Value>) -> usize {
         entries
             .iter()
@@ -72,12 +74,14 @@ impl Value {
     }
 }
 
+#[cfg(feature = "json")]
 thread_local! {
     static JSON_BINARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `decode` with strings that start with NUL read as binary, the WAMP convention for binary
 /// values in JSON: a NUL followed by the bytes in base64.
+#[cfg(feature = "json")]
 pub(crate) fn decoding_json<R>(decode: impl FnOnce() -> R) -> R {
     struct Reset(bool);
     impl Drop for Reset {
@@ -90,6 +94,7 @@ pub(crate) fn decoding_json<R>(decode: impl FnOnce() -> R) -> R {
 }
 
 /// Returns the bytes a JSON string carries, if it is binary by the WAMP convention.
+#[cfg(feature = "json")]
 fn json_binary(text: &str) -> Option<Vec<u8>> {
     use base64::{
         Engine as _,
@@ -184,17 +189,19 @@ fn deserialize_value<'de, D: serde::Deserializer<'de>>(
         }
 
         fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
-            Ok(match json_binary(value) {
-                Some(bytes) => Value::Bytes(ByteArray(bytes)),
-                None => Value::Str(value.into()),
-            })
+            #[cfg(feature = "json")]
+            if let Some(bytes) = json_binary(value) {
+                return Ok(Value::Bytes(ByteArray(bytes)));
+            }
+            Ok(Value::Str(value.into()))
         }
 
         fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Value, E> {
-            Ok(match json_binary(&value) {
-                Some(bytes) => Value::Bytes(ByteArray(bytes)),
-                None => Value::Str(value),
-            })
+            #[cfg(feature = "json")]
+            if let Some(bytes) = json_binary(&value) {
+                return Ok(Value::Bytes(ByteArray(bytes)));
+            }
+            Ok(Value::Str(value))
         }
 
         fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Value, E> {
