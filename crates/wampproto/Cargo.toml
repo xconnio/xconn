@@ -9,7 +9,7 @@ description = "Sans-I/O WAMP protocol engine for clients and routers"
 readme = "README.md"
 
 [features]
-default = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"]
+default = ["msgpack"]
 router = ["dep:getrandom", "dep:time"]
 json = ["dep:serde_json", "dep:base64"]
 msgpack = ["dep:rmp", "dep:rmp-serde"]

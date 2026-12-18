@@ -17,8 +17,11 @@ messages using your own transport.
 
 ## Cargo features
 
-The default build includes all six features. To build a client with one
-serializer in 0.10, disable the defaults and choose `json`, `msgpack` or `cbor`.
+Starting with 0.10, the default build is a MessagePack client. Add `json`
+or `cbor` for other serializers. To restore the previous feature set, add
+`router`, `json`, `cbor`, `cryptosign` and `wampcra` alongside the defaults.
+
+For a CBOR-only client, disable the defaults.
 
 ```toml
 [dependencies]
@@ -29,6 +32,9 @@ Anonymous and Ticket authentication, RawSocket framing and request IDs
 are always available. Add `cryptosign` or `wampcra` independently. WAMP-CRA
 uses JSON for its challenge even when the JSON wire codec is disabled.
 Add `router` for the acceptor, broker, dealer and session ID generation.
+The default acceptor uses MessagePack when enabled, even with all features.
+To keep accepting JSON, enable `json` and pass `Box::new(Codec::Json)` as
+the first argument to `Acceptor::new`.
 
 At least one serializer must be enabled. `Codec::ALL` lists only enabled
 serializers. Their wire IDs stay fixed.
@@ -41,7 +47,7 @@ Go reference transcripts exercise interoperable router behavior without adding
 a Go dependency to the Rust test suite.
 
 ```sh
-cargo test --locked -p wampproto
+cargo test --locked -p wampproto --all-features
 ```
 
 MIT. Copyright XConnIO Ltd.

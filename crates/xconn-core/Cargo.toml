@@ -27,7 +27,7 @@ rustls-native-certs = { version = "0.8", optional = true }
 socket2 = { version = "0.6", optional = true }
 xconn-crypto = { version = "0.9.4", path = "../xconn-crypto", optional = true }
 # base dependencies
-wampproto = { version = "0.9.4", path = "../wampproto" }
+wampproto = { version = "0.9.4", path = "../wampproto", default-features = false, features = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"] }
 tungstenite = { version = "0.30", optional = true, features = ["rustls-tls-native-roots"] }
 url = { version = "2.5.4", optional = true }
 
