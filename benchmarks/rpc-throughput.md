@@ -2,7 +2,7 @@
 
 `crates/xconn/examples/rpc_throughput.rs` measures calls per second through one
 router. It starts 64 callers and distributes calls among echo handlers in each
-realm in round-robin order.
+realm in round-robin order. Like the `xconn` CLI, it uses the mimalloc allocator.
 
 ```sh
 cargo build --release --locked -p xconn --example rpc_throughput

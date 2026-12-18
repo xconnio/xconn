@@ -99,6 +99,7 @@ name = "async_example"
 path = "examples/async/main.rs"
 
 [dev-dependencies]
+mimalloc = { version = "0.1", features = ["no_thp"] }
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 
 [[example]]
