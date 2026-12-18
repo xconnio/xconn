@@ -1,5 +1,3 @@
-#![cfg(feature = "async")]
-
 use wampproto::authenticators::{anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator};
 use xconn::{Codec, Result as RpcResult, Value};
 

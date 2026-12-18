@@ -1,4 +1,3 @@
-#![cfg(feature = "async")]
 //! Verifies that keepalive closes connections whose clients vanished, and spares in-process
 //! sessions.
 

@@ -114,12 +114,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features --features crypto
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
-        run: cargo check --locked -p xconn --no-default-features --features async
-      - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: cargo check --locked -p xconn --no-default-features --features sync
       - if: runner.os == 'Linux' || env.FULL_NATIVE == 'true'
         run: |
-          cargo check --locked -p xconn --no-default-features --features mio,tokio,tokio-tungstenite,futures-util,async-trait
           cargo check --locked -p xconn --no-default-features --features iam
           cargo check --locked -p xconn --no-default-features --features webrtc
           cargo check --locked -p xconn --features cli --bin xconn

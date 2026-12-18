@@ -1,4 +1,3 @@
-#![cfg(feature = "async")]
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use xconn_core::Result as RpcResult;

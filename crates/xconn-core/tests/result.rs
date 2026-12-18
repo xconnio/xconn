@@ -1,4 +1,3 @@
-#![cfg(feature = "async")]
 use std::time::Duration;
 use xconn_core::router::{RealmConfig, Router};
 use xconn_core::wampproto::authenticators::anonymous::AnonymousAuthenticator;

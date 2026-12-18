@@ -26,7 +26,7 @@ impl Client {
 impl Default for Client {
     fn default() -> Self {
         Self {
-            serializer: Box::new(Codec::Json),
+            serializer: Box::new(Codec::MsgPack),
             authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
         }
     }
