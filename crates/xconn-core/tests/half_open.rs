@@ -5,7 +5,7 @@
 use std::time::Duration;
 use tokio::{net::TcpStream, time::timeout};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
-use xconn::{
+use xconn_core::{
     Codec,
     client::Client,
     rawsocket::client_handshake,
@@ -100,10 +100,9 @@ async fn in_process_sessions_are_not_pinged() {
         .await
         .unwrap();
     session
-        .register(
-            "service.echo",
-            |inv| async move { xconn::Result::new(inv.args, inv.kwargs) },
-        )
+        .register("service.echo", |inv| async move {
+            xconn_core::Result::new(inv.args, inv.kwargs)
+        })
         .send()
         .await
         .unwrap();

@@ -1,6 +1,6 @@
 #![cfg(feature = "sync")]
-use xconn::Result as RpcResult;
-use xconn::{
+use xconn_core::Result as RpcResult;
+use xconn_core::{
     sync::{
         client::Client,
         router::{RealmConfig, Router},
@@ -38,7 +38,7 @@ fn blocking_api_uses_shared_runtime() {
 
 #[test]
 fn oversized_history_can_be_retried_on_the_same_connection() {
-    use xconn::sync::router::{EventHistory, HistoryRule};
+    use xconn_core::sync::router::{EventHistory, HistoryRule};
     let router = Router::new();
     router
         .add_realm(
@@ -72,7 +72,7 @@ fn oversized_history_can_be_retried_on_the_same_connection() {
 
 #[test]
 fn blocking_history_reads_compact_payloads_across_codecs() {
-    use xconn::sync::router::{EventHistory, HistoryRule};
+    use xconn_core::sync::router::{EventHistory, HistoryRule};
 
     let router = Router::new();
     let config = RealmConfig {
@@ -139,7 +139,7 @@ fn blocking_progressive_results() {
 #[cfg(feature = "quic")]
 #[test]
 fn blocking_quic_session() {
-    use xconn::sync::quic::{Connection, Listener};
+    use xconn_core::sync::quic::{Connection, Listener};
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let listener = Listener::bind(&router, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -162,7 +162,7 @@ fn blocking_quic_session() {
 #[cfg(feature = "webtransport")]
 #[test]
 fn blocking_webtransport_session() {
-    use xconn::sync::webtransport::{Connection, Listener};
+    use xconn_core::sync::webtransport::{Connection, Listener};
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let listener = Listener::bind(&router, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -224,7 +224,7 @@ fn legacy_websocket_close_wakes_readers_and_closes_the_socket() {
         sync::{Arc, mpsc},
         time::Duration,
     };
-    use xconn::sync::{peer::Peer, websocket::WebSocketPeer};
+    use xconn_core::sync::{peer::Peer, websocket::WebSocketPeer};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -249,7 +249,7 @@ fn legacy_session_close_forwards_to_its_transport() {
         net::{TcpListener, TcpStream},
         time::Duration,
     };
-    use xconn::sync::{session::Session, websocket::WebSocketPeer};
+    use xconn_core::sync::{session::Session, websocket::WebSocketPeer};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -272,7 +272,7 @@ fn legacy_websocket_workers_exchange_frames_and_observe_remote_close() {
         time::Duration,
     };
     use tungstenite::{Message, WebSocket, protocol::Role};
-    use xconn::sync::websocket::WebSocketPeer;
+    use xconn_core::sync::websocket::WebSocketPeer;
 
     for binary in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -304,7 +304,7 @@ fn legacy_websocket_workers_exchange_frames_and_observe_remote_close() {
 #[test]
 fn blocking_join_returns_the_first_read_error() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use xconn::sync::{joiner, peer::Peer};
+    use xconn_core::sync::{joiner, peer::Peer};
 
     #[derive(Debug, Default)]
     struct DisconnectedPeer {
@@ -372,7 +372,7 @@ fn probe_reads_waits_and_watches() {
 
 #[test]
 fn guards_decide_subscriptions() {
-    use xconn::router::{Action, Permission};
+    use xconn_core::router::{Action, Permission};
 
     let router = Router::new();
     let permissions = vec![Permission::all(), Permission::prefix("orders.").allow([Action::Guard])];

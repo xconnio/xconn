@@ -7,7 +7,7 @@ use std::{
     },
     time::Duration,
 };
-use xconn::{
+use xconn_core::{
     Codec, Payload, Result as RpcResult, Serializer, StreamOptions, Value,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
@@ -375,7 +375,7 @@ async fn progressive_inputs_and_results_are_independent() {
 
 #[tokio::test]
 async fn concurrent_call_ids_follow_wire_order() {
-    use xconn::{Error, SessionDetails, peer::Peer};
+    use xconn_core::{Error, SessionDetails, peer::Peer};
     #[derive(Debug)]
     struct DelayedPeer {
         entered: Arc<tokio::sync::Notify>,
@@ -440,7 +440,7 @@ async fn concurrent_call_ids_follow_wire_order() {
 
 #[tokio::test]
 async fn unrequested_progress_is_a_protocol_error_not_a_delivered_result() {
-    use xconn::{SessionDetails, peer::MemoryPeer};
+    use xconn_core::{SessionDetails, peer::MemoryPeer};
     tokio::time::timeout(Duration::from_secs(5), async {
         let (peer, remote) = MemoryPeer::pair(8);
         let session = Session::new(

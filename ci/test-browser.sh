@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${CHROMIUM_BIN:?path to Chromium is required for browser CI}"
 export XCONN_REFERENCE_GO_BIN="$(realpath "$1")"
 if [[ "${XCONN_PREBUILT_HELPERS:-0}" != 1 ]]; then
-  cargo build --locked -p xconn --features services --example discovery --example streaming_peer
+  cargo build --locked -p xconn -p xconn-core --features xconn/services --example discovery --example streaming_peer
   cargo build --locked -p xconn-binding-runtime --all-features --example transport_peer
 fi
 export XCONN_DISCOVERY_BIN="$PWD/target/debug/examples/discovery"

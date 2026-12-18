@@ -8,8 +8,8 @@ use wampproto::authenticators::{
     ticket::TicketAuthenticator,
     wampcra::WAMPCRAAuthenticator,
 };
-use xconn::Result as RpcResult;
-use xconn::{
+use xconn_core::Result as RpcResult;
+use xconn_core::{
     *,
     {
         client::Client,
@@ -433,7 +433,7 @@ async fn session_meta_api_leaves_out_the_routers_own_sessions() {
                 RealmConfig {
                     meta_api: true,
                     roles: ["service", "anonymous"]
-                        .map(|role| (role.into(), vec![xconn::router::Permission::all()]))
+                        .map(|role| (role.into(), vec![xconn_core::router::Permission::all()]))
                         .into(),
                     ..Default::default()
                 },
@@ -563,7 +563,7 @@ async fn shared_subscription_handles_and_cancelled_futures() {
 #[tokio::test]
 async fn portable_management_is_protected_and_controls_sessions() {
     bounded(async {
-        use xconn::management::*;
+        use xconn_core::management::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let management = Management::start(router.clone(), None).await.unwrap();
@@ -667,7 +667,7 @@ async fn authorizer_receives_the_action_uri_and_requested_match_policy() {
     .await;
 }
 
-fn get_events(session: &Session, subscription: i64) -> xconn::requests::CallBuilder<'_> {
+fn get_events(session: &Session, subscription: i64) -> xconn_core::requests::CallBuilder<'_> {
     session.call("wamp.subscription.get_events").arg(subscription)
 }
 
@@ -821,7 +821,7 @@ async fn event_history_is_read_through_get_events() {
             .await
             .unwrap();
         assert!(matches!(&newest.args.unwrap()[0], Value::List(events) if events.len() == 1));
-        let error = |result: xconn::Result| result.error.map(|e| e.uri);
+        let error = |result: xconn_core::Result| result.error.map(|e| e.uri);
         assert_eq!(
             error(get_events(&session, 999).send().await.unwrap()).as_deref(),
             Some("wamp.error.no_such_subscription")
@@ -1185,7 +1185,7 @@ async fn trusted_attachment_retains_identity_and_survives_id_reuse() {
 
 #[test]
 fn websocket_negotiation_honors_offered_order_and_supported_filter() {
-    use xconn::server::{select_websocket_protocol, websocket_protocols};
+    use xconn_core::server::{select_websocket_protocol, websocket_protocols};
     let supported = websocket_protocols();
     assert_eq!(
         select_websocket_protocol(" unknown, wamp.2.cbor, wamp.2.json ", &supported),
@@ -1243,10 +1243,10 @@ async fn welcome_meta_api_features_follow_the_selected_realm() {
 
 #[tokio::test]
 async fn unsolicited_intermediate_result_fails_the_call_and_closes_the_transport() {
-    use xconn::peer::MemoryPeer;
+    use xconn_core::peer::MemoryPeer;
     bounded(async {
         let (peer, remote) = MemoryPeer::pair(8);
-        let session = xconn::session::Session::new(
+        let session = xconn_core::session::Session::new(
             SessionDetails::new(1, "realm".into(), String::new(), String::new()),
             peer,
             Box::new(Codec::Json),
@@ -1341,8 +1341,8 @@ async fn send_when_available_retries_only_missing_procedures() {
 }
 
 /// A raw MessagePack peer joined to `realm` with `role`.
-async fn raw_peer(router: &Router, role: &str) -> Box<dyn xconn::peer::Peer> {
-    let (peer, remote) = xconn::peer::MemoryPeer::pair(8);
+async fn raw_peer(router: &Router, role: &str) -> Box<dyn xconn_core::peer::Peer> {
+    let (peer, remote) = xconn_core::peer::MemoryPeer::pair(8);
     let serving = router.clone();
     tokio::spawn(async move { serving.accept(peer, Box::new(Codec::MsgPack)).await });
     let hello = Value::List(vec![
@@ -1493,7 +1493,7 @@ async fn binary_events_reach_a_json_subscriber() {
 #[tokio::test]
 async fn memory_writes_wait_for_capacity_and_wake_on_close() {
     use futures_util::FutureExt;
-    use xconn::peer::MemoryPeer;
+    use xconn_core::peer::MemoryPeer;
 
     let (sender, receiver) = MemoryPeer::pair(1);
     sender.write(vec![1]).await.unwrap();
@@ -1612,7 +1612,7 @@ async fn shared_event_handlers_receive_the_same_payload() {
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_a_unix_listener_preserves_its_replacement() {
-    use xconn::server::UnixServer;
+    use xconn_core::server::UnixServer;
 
     let dir = std::env::temp_dir().join(format!("xconn-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();

@@ -1,9 +1,9 @@
 #![cfg(feature = "async")]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xconn::rawsocket::{RawSocketPeer, client_handshake};
-use xconn::wampproto::serializers::codec::Codec;
-use xconn::wampproto::transports::rawsocket as rs;
+use xconn_core::rawsocket::{RawSocketPeer, client_handshake};
+use xconn_core::wampproto::serializers::codec::Codec;
+use xconn_core::wampproto::transports::rawsocket as rs;
 
 #[tokio::test]
 async fn fragmented_handshake_frames_and_ping_pong() {

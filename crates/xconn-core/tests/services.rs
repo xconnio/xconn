@@ -1,8 +1,8 @@
 #![cfg(feature = "services")]
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use xconn::{Codec, Result as RpcResult, Serializer, Value};
-use xconn::{
+use xconn_core::{Codec, Result as RpcResult, Serializer, Value};
+use xconn_core::{
     router::{RealmConfig, Router},
     services::{
         bridge::{Bridge, BridgeRoute},
@@ -196,7 +196,7 @@ async fn malformed_discovery_responses_do_not_cross_the_native_boundary() {
 #[tokio::test]
 async fn bridge_forwards_progressive_inputs_and_independent_results() {
     use std::sync::Mutex;
-    use xconn::StreamOptions;
+    use xconn_core::StreamOptions;
 
     tokio::time::timeout(Duration::from_secs(5), async {
         let router = Router::new();
@@ -337,7 +337,7 @@ async fn cancelling_a_bridged_stream_cancels_the_backend_handler() {
 async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
-    use xconn::{
+    use xconn_core::{
         Error, StreamOptions,
         {peer::Peer, session::Session},
     };
@@ -439,7 +439,7 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
 
 #[tokio::test]
 async fn bridge_replaces_a_caller_session_that_ended() {
-    use xconn::services::bridge::SessionFactory;
+    use xconn_core::services::bridge::SessionFactory;
 
     tokio::time::timeout(Duration::from_secs(5), async {
         let router = Arc::new(Router::new());

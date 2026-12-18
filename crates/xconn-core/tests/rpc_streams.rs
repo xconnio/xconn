@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xconn::{
+use xconn_core::{
     Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {

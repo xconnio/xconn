@@ -7,5 +7,6 @@ cargo run -p xconn --example async_example
 cargo run -p xconn --features sync --example sync_example
 ```
 
-The `streaming_peer` example is an integration-test peer for cross-language
-progressive RPC validation.
+The [streaming test peer](../../xconn-core/tests/support/streaming_peer.rs)
+exercises progressive RPCs across languages. Build it with
+`cargo build -p xconn-core --example streaming_peer`.

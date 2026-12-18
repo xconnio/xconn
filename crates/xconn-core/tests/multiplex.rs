@@ -1,8 +1,8 @@
 #![cfg(any(feature = "quic", feature = "webtransport"))]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use xconn::Result as RpcResult;
-use xconn::{
+use xconn_core::Result as RpcResult;
+use xconn_core::{
     router::{RealmConfig, Router},
     *,
 };
@@ -15,7 +15,7 @@ fn auth() -> Box<dyn wampproto::authenticators::authenticator::ClientAuthenticat
 #[tokio::test]
 async fn quic_sessions_reject_reserved_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::quic::*;
+        use xconn_core::quic::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let server = Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
@@ -65,7 +65,7 @@ async fn quic_sessions_reject_reserved_streams() {
 #[tokio::test]
 async fn webtransport_sessions_reject_reserved_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::webtransport::*;
+        use xconn_core::webtransport::*;
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();
         let server = Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
@@ -118,7 +118,7 @@ async fn webtransport_sessions_reject_reserved_streams() {
 #[tokio::test]
 async fn quic_full_notification_queue_keeps_accepting_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::quic::*;
+        use xconn_core::quic::*;
         let router = Router::new();
         router.add_realm("first", RealmConfig::default()).unwrap();
         router.add_realm("second", RealmConfig::default()).unwrap();
@@ -160,7 +160,7 @@ async fn quic_full_notification_queue_keeps_accepting_streams() {
 #[tokio::test]
 async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::{
+        use xconn_core::{
             quic,
             quic_webtransport::{Identity, Listener},
             webtransport,
@@ -290,7 +290,7 @@ fn shared_router() -> Router {
 #[tokio::test]
 async fn every_quic_session_carries_rpc_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::quic::*;
+        use xconn_core::quic::*;
         let server = Listener::bind(shared_router(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
@@ -319,7 +319,7 @@ async fn every_quic_session_carries_rpc_streams() {
 #[tokio::test]
 async fn every_webtransport_session_carries_rpc_streams() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        use xconn::webtransport::*;
+        use xconn_core::webtransport::*;
         let server = Listener::bind(shared_router(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();

@@ -12,7 +12,7 @@ use wampproto::{
     messages::types::Error as AuthError,
     types::SessionDetails,
 };
-use xconn::{
+use xconn_core::{
     client::Client,
     router::{AsyncAuthenticator, Permission, RealmConfig, RealmResolver, Router},
     server::Server,

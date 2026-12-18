@@ -17,6 +17,12 @@
 - Slow consumers, queue limits, write deadlines, keepalive and call timeouts in
   `crates/xconn-core/src/router.rs` are described in `docs/slow-consumers.md`, including its TODO list.
 
+## Runtime tests
+- Put runtime behavior tests and fixtures in `crates/xconn-core/tests`. Run them with
+  `cargo test --locked -p xconn-core --all-features`.
+- Keep public API checks, CLI tests and application examples in `crates/xconn`.
+  Run them with `cargo test --locked -p xconn --all-features`.
+
 ## Validation
 Before finishing:
 1. Run relevant tests.

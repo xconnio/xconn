@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
-use xconn::{
+use xconn_core::{
     Codec, Error, Result as RpcResult, Value,
     client::Client,
     requests::CallBuilder,

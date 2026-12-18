@@ -3,7 +3,7 @@
 //! describes, and come back from them as binary.
 
 use std::time::Duration;
-use xconn::{
+use xconn_core::{
     Codec, Value,
     router::{RealmConfig, Router},
     session::Session,
@@ -22,10 +22,13 @@ async fn echo_bytes(caller: Codec, callee: Codec) {
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let echo = connect(&router, callee).await;
-    echo.register("echo", |inv| async move { xconn::Result::new(inv.args, inv.kwargs) })
-        .send()
-        .await
-        .unwrap();
+    echo.register(
+        "echo",
+        |inv| async move { xconn_core::Result::new(inv.args, inv.kwargs) },
+    )
+    .send()
+    .await
+    .unwrap();
     let session = connect(&router, caller).await;
 
     for bytes in [vec![0_u8, 1, 2, 255], vec![7; 4096]] {

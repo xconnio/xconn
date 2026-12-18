@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{net::TcpStream, time::timeout};
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
-use xconn::{
+use xconn_core::{
     Codec, Value,
     client::Client,
     peer::Peer,
@@ -189,7 +189,7 @@ async fn echo(server: &Server, procedure: &str) -> (Session, Arc<AtomicUsize>) {
     session
         .register(procedure, move |inv| {
             counter.fetch_add(1, Ordering::Relaxed);
-            async move { xconn::Result::new(inv.args, inv.kwargs) }
+            async move { xconn_core::Result::new(inv.args, inv.kwargs) }
         })
         .send()
         .await
@@ -300,7 +300,7 @@ async fn calls_end_when_their_timeout_expires() {
     callee
         .register("slow.echo", |inv| async move {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            xconn::Result::new(inv.args, inv.kwargs)
+            xconn_core::Result::new(inv.args, inv.kwargs)
         })
         .send()
         .await
