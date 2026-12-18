@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
+use std::sync::{Arc, Mutex, Weak};
 #[cfg(feature = "async")]
 use wampproto::messages::call::Call;
 #[cfg(feature = "async")]
@@ -48,8 +49,21 @@ pub struct SessionDetails {
     auth_role: String,
     auth_method: String,
     auth_extra: HashMap<String, Value>,
-    roles: HashMap<String, Value>,
+    roles: Arc<HashMap<String, Value>>,
     created_at: String,
+}
+
+/// Sessions with the same router get equal roles, so each shares the previous session's copy.
+fn shared_roles(roles: &HashMap<String, Value>) -> Arc<HashMap<String, Value>> {
+    static LAST: Mutex<Weak<HashMap<String, Value>>> = Mutex::new(Weak::new());
+    let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(shared) = last.upgrade().filter(|shared| **shared == *roles) {
+        return shared;
+    }
+
+    let roles = Arc::new(roles.clone());
+    *last = Arc::downgrade(&roles);
+    roles
 }
 
 impl SessionDetails {
@@ -61,7 +75,7 @@ impl SessionDetails {
             auth_role,
             auth_method: String::new(),
             auth_extra: HashMap::new(),
-            roles: HashMap::new(),
+            roles: Arc::default(),
             created_at: String::new(),
         }
     }
@@ -295,7 +309,7 @@ impl SessionDetails {
             auth_role: details.auth_role.clone(),
             auth_method: details.auth_method.clone(),
             auth_extra: details.auth_extra.clone(),
-            roles: details.roles.clone(),
+            roles: shared_roles(&details.roles),
             created_at: details.created_at.clone(),
         }
     }

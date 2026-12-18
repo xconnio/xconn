@@ -2,9 +2,13 @@ use super::ping::PingState;
 use crate::peer::Peer;
 use crate::{Error, Serializer};
 use async_trait::async_trait;
+use std::io;
+use std::mem::MaybeUninit;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Poll, ready};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::sync::{Mutex, watch};
 use wampproto::serializers::codec::Codec;
 use wampproto::transports::rawsocket as rs;
@@ -31,12 +35,84 @@ pub type BoxStream = Box<dyn Stream>;
 const COALESCE_MAX: usize = 16 * 1024;
 /// Coalesced bytes written at once.
 const COALESCE_BUFFER: usize = 64 * 1024;
-/// Bytes read ahead, so a busy connection reads several messages per system call. Every
-/// connection keeps this buffer, so it stays small.
+/// Bytes read ahead, so a busy connection reads several messages per system call. The buffer is
+/// on the stack, so it stays small.
 const READ_BUFFER: usize = 8 * 1024;
+/// The most memory a connection keeps for read-ahead bytes while it waits for a message.
+const IDLE_BUFFER: usize = 512;
+
+/// Reads ahead like a `BufReader`, but an idle connection holds no read buffer.
+struct Reader {
+    stream: ReadHalf<BoxStream>,
+    /// Bytes read ahead; those before `start` have been consumed.
+    ahead: Vec<u8>,
+    start: usize,
+}
+
+impl Reader {
+    fn buffered(&self) -> &[u8] {
+        &self.ahead[self.start..]
+    }
+
+    /// Waits for more bytes and adds them to the buffered ones.
+    async fn fill(&mut self) -> io::Result<()> {
+        self.ahead.drain(..self.start);
+        self.start = 0;
+        if self.ahead.capacity() > IDLE_BUFFER {
+            self.ahead.shrink_to_fit();
+        }
+
+        std::future::poll_fn(|cx| {
+            let mut bytes = [const { MaybeUninit::uninit() }; READ_BUFFER];
+            let mut bytes = ReadBuf::uninit(&mut bytes);
+            ready!(Pin::new(&mut self.stream).poll_read(cx, &mut bytes))?;
+            if bytes.filled().is_empty() {
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
+            self.ahead.extend_from_slice(bytes.filled());
+            Poll::Ready(Ok(()))
+        })
+        .await
+    }
+
+    async fn header(&mut self) -> io::Result<[u8; 4]> {
+        loop {
+            if let Some(header) = self.buffered().first_chunk() {
+                let header = *header;
+                self.start += header.len();
+                return Ok(header);
+            }
+            self.fill().await?;
+        }
+    }
+
+    async fn payload(&mut self, length: usize) -> io::Result<Vec<u8>> {
+        let mut payload = Vec::with_capacity(length);
+        loop {
+            let missing = length - payload.len();
+            let buffered = self.buffered();
+            let taken = &buffered[..buffered.len().min(missing)];
+            payload.extend_from_slice(taken);
+            self.start += taken.len();
+
+            let missing = length - payload.len();
+            if missing == 0 {
+                return Ok(payload);
+            }
+            // Read the bulk of a large message straight into place.
+            if missing >= READ_BUFFER {
+                let filled = payload.len();
+                payload.resize(length, 0);
+                self.stream.read_exact(&mut payload[filled..]).await?;
+                return Ok(payload);
+            }
+            self.fill().await?;
+        }
+    }
+}
 
 pub struct RawSocketPeer {
-    reader: Mutex<BufReader<ReadHalf<BoxStream>>>,
+    reader: Mutex<Reader>,
     writer: Mutex<WriteHalf<BoxStream>>,
     receive_limit: usize,
     send_limit: usize,
@@ -50,7 +126,11 @@ impl RawSocketPeer {
     pub fn from_stream(stream: BoxStream, receive_limit: usize, send_limit: usize) -> Box<dyn Peer> {
         let (reader, writer) = tokio::io::split(stream);
         Box::new(Self {
-            reader: Mutex::new(BufReader::with_capacity(READ_BUFFER, reader)),
+            reader: Mutex::new(Reader {
+                stream: reader,
+                ahead: Vec::new(),
+                start: 0,
+            }),
             writer: Mutex::new(writer),
             receive_limit,
             send_limit,
@@ -98,20 +178,15 @@ impl Peer for RawSocketPeer {
 
         loop {
             let read = async {
-                let mut raw = [0; 4];
-                reader
-                    .read_exact(&mut raw)
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+                let raw = reader.header().await.map_err(|e| Error::new(e.to_string()))?;
                 let header = rs::receive_message_header(&raw).map_err(Error::from)?;
 
                 if header.length() > self.receive_limit {
                     return Err(Error::new("rawsocket receive limit exceeded"));
                 }
 
-                let mut payload = vec![0; header.length()];
-                reader
-                    .read_exact(&mut payload)
+                let payload = reader
+                    .payload(header.length())
                     .await
                     .map_err(|e| Error::new(e.to_string()))?;
                 Ok::<_, Error>((header, payload))
@@ -155,16 +230,15 @@ impl Peer for RawSocketPeer {
     }
 
     fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
-        use tokio::io::AsyncBufRead;
         let mut reader = self.reader.try_lock().ok()?;
-        let buffered = reader.buffer();
+        let buffered = reader.buffered();
         let header = rs::receive_message_header(buffered.get(..4)?).ok()?;
         // Anything else, a ping or a message over the limit, is left to `read`.
         if !matches!(header.kind(), rs::Message::Wamp) || header.length() > self.receive_limit {
             return None;
         }
         let payload = buffered.get(4..4 + header.length())?.to_vec();
-        std::pin::Pin::new(&mut *reader).consume(4 + header.length());
+        reader.start += 4 + header.length();
         Some(Ok(payload))
     }
 
@@ -368,5 +442,39 @@ mod tests {
         // Writes after a flush are no longer held.
         sender.write(b"third".to_vec()).await.unwrap();
         assert_eq!(receiver.read().await.unwrap(), b"third");
+    }
+
+    #[tokio::test]
+    async fn messages_of_any_size_survive_read_ahead() {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let sender = RawSocketPeer::from_stream(Box::new(near), 1024, 1 << 20);
+        let receiver = RawSocketPeer::from_stream(Box::new(far), 1 << 20, 1024);
+
+        let lengths = [0, 1, READ_BUFFER - 4, READ_BUFFER, 3, 5 * READ_BUFFER + 7, 100_000, 2];
+        let messages: Vec<_> = lengths.iter().map(|&length| vec![length as u8; length]).collect();
+        let expected = messages.clone();
+        let sending = tokio::spawn(async move { sender.write_batch(messages).await });
+        for message in expected {
+            assert_eq!(receiver.read().await.unwrap(), message);
+        }
+        sending.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_idle_reader_keeps_no_large_buffer() {
+        let (mut near, far) = tokio::io::duplex(READ_BUFFER);
+        let mut reader = Reader {
+            stream: tokio::io::split(Box::new(far) as BoxStream).0,
+            ahead: Vec::new(),
+            start: 0,
+        };
+        near.write_all(&[7; 4097]).await.unwrap();
+        assert_eq!(reader.payload(4096).await.unwrap(), [7; 4096]);
+
+        let waiting = tokio::time::timeout(std::time::Duration::from_millis(20), reader.header()).await;
+        assert!(waiting.is_err());
+        assert!(reader.ahead.capacity() <= IDLE_BUFFER);
+        near.write_all(&[1, 2, 3]).await.unwrap();
+        assert_eq!(reader.header().await.unwrap(), [7, 1, 2, 3]);
     }
 }
