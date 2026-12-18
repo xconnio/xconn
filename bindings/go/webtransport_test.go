@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"io"
 	"math/big"
 	"net"
 	"testing"
@@ -100,25 +99,8 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 		"hello",
 		session.Call("echo").Arg("hello").SendContext(ctx).ArgStringOr(0, ""),
 	)
-	outgoing, err := connection.OpenStream(ctx)
-	require.NoError(t, err)
-	defer outgoing.Close()
-	_, err = outgoing.WriteContext(ctx, []byte("request"))
-	require.NoError(t, err)
-	require.NoError(t, outgoing.CloseWriteContext(ctx))
-	incoming, identity, err := listener.AcceptStream(ctx)
-	require.NoError(t, err)
-	defer incoming.Close()
-	require.Equal(t, session.ID(), identity.ID())
-	data, err := io.ReadAll(incoming)
-	require.NoError(t, err)
-	require.Equal(t, "request", string(data))
-	_, err = incoming.WriteContext(ctx, []byte("response"))
-	require.NoError(t, err)
-	require.NoError(t, incoming.CloseWriteContext(ctx))
-	data, err = io.ReadAll(outgoing)
-	require.NoError(t, err)
-	require.Equal(t, "response", string(data))
+	_, err = connection.OpenStream(ctx)
+	require.ErrorContains(t, err, "raw streams are reserved")
 	require.NoError(t, session.Close())
 	require.NoError(t, second.Call("echo").SendContext(ctx).Err)
 	wrongPath, stop := context.WithTimeout(ctx, time.Second)

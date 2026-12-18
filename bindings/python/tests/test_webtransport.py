@@ -12,11 +12,8 @@ def test_webtransport_verifies_certificates_and_transports_rpc_and_bytes(transpo
         session = peer.open_session("realm")
         try:
             assert session.call("echo").arg("HTTP/3").send().args == ["HTTP/3"]
-            with peer.open_stream() as stream:
-                stream.write_all(b"webtransport")
-                stream.write_eof()
-                assert stream.read() == b"webtransport"
-                assert stream.read() == b""
+            with pytest.raises(RuntimeError, match="raw streams are reserved"):
+                peer.open_stream()
         finally:
             session.close()
 
@@ -29,10 +26,7 @@ async def test_async_webtransport_session_and_stream(transport_peer):
         session = await peer.open_session("realm")
         try:
             assert (await session.call("echo").arg(42).send()).args == [42]
-            async with await peer.open_stream() as stream:
-                await stream.write_all(b"async")
-                await stream.write_eof()
-                assert await stream.read() == b"async"
-                assert await stream.read() == b""
+            with pytest.raises(RuntimeError, match="raw streams are reserved"):
+                await peer.open_stream()
         finally:
             await session.close()

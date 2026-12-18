@@ -45,14 +45,8 @@ func TestWebTransportOriginalGoInterop(t *testing.T) {
 		connection, err := xconn.DialWebTransport(ctx, addresses["wt"], trust)
 		require.NoError(t, err)
 		defer connection.Close()
-		for _, codec := range []string{"json", "cbor", "msgpack"} {
-			session, err := connection.OpenSession(ctx, "realm", &xconn.Client{Serializer: codec})
-			require.NoError(t, err)
-			response := session.Call("echo").Arg(codec).SendContext(ctx)
-			require.NoError(t, response.Err)
-			require.Equal(t, codec, response.ArgStringOr(0, ""))
-			require.NoError(t, session.Close())
-		}
+		_, err = connection.OpenSession(ctx, "realm", nil)
+		require.Error(t, err, "legacy RawSocket peer accepted a multiplexed session")
 	})
 	t.Run("Go client to Rust server", func(t *testing.T) {
 		t.Skip("webtransport-go clients require RESET_STREAM_AT, which the Rust server's quinn lacks")
@@ -82,6 +76,6 @@ func TestWebTransportOriginalGoInterop(t *testing.T) {
 			hex.EncodeToString(listener.Certificate),
 		)
 		output, err := command.CombinedOutput()
-		require.NoError(t, err, string(output))
+		require.Error(t, err, string(output))
 	})
 }

@@ -14,8 +14,6 @@ import "package:xconn/src/types.dart";
 
 part "requests.dart";
 
-const _streamKey = "io.xconn.stream.v1";
-
 Result resultFromNative(Object? value, {Session? session, int? path}) {
   final response = fields(value);
   final args = (response["args"] as List?)?.cast<Object?>();
@@ -158,7 +156,7 @@ class Session {
     }
     for (final value in values) {
       if (value is Map) {
-        if (value.containsKey(_streamKey)) {
+        if (value.length == 1 && value[r"$s"] is int) {
           _received[value] = path;
         } else {
           _receivedOn(value.values, path, depth + 1);

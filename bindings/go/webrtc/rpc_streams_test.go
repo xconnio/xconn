@@ -18,6 +18,9 @@ import (
 func TestRPCStreamsUploadAndDownload(t *testing.T) {
 	f := newFixture(t, nil)
 	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+	secondary, err := session.OpenSessionContext(f.ctx, "realm", nil)
+	require.NoError(t, err)
+	defer secondary.Close()
 	payload := bytes.Repeat([]byte{0, 255, 128, 3}, 384*1024)
 	require.NoError(t, f.callee.Register("transfer", func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 		stream, err := inv.ArgStream(1)
@@ -31,7 +34,7 @@ func TestRPCStreamsUploadAndDownload(t *testing.T) {
 		}
 		return xconn.NewResult(inv.ArgStringOr(0, ""), xconn.ReadStream(io.NopCloser(bytes.NewReader(body))))
 	}).SendContext(f.ctx).Err)
-	result := session.Call("transfer").Arg("binary.dat").
+	result := secondary.Call("transfer").Arg("binary.dat").
 		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(f.ctx)
 	require.NoError(t, result.Err)
 	require.Equal(t, "binary.dat", result.ArgStringOr(0, ""))
@@ -146,19 +149,6 @@ func TestRPCStreamCancellationClosesItsSource(t *testing.T) {
 	}
 }
 
-func TestSecondaryWAMPSessionRejectsRPCStreamOffers(t *testing.T) {
-	f := newFixture(t, nil)
-	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
-	secondary, err := session.OpenSessionContext(f.ctx, "realm", nil)
-	require.NoError(t, err)
-	defer secondary.Close()
-	require.NoError(t, secondary.Call("echo").Arg("ordinary RPC").SendContext(f.ctx).Err)
-	result := secondary.Call("echo").Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader([]byte("x"))))).
-		SendContext(f.ctx)
-	require.ErrorContains(t, result.Err, "does not support RPC streams")
-	require.NoError(t, session.Call("echo").SendContext(f.ctx).Err)
-}
-
 func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
 	f := newFixture(t, nil)
 	local, err := xconn.NewRouter(nil)
@@ -198,6 +188,9 @@ func TestRPCStreamsCrossWebRTCAndYamuxBridge(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bridge.Close() })
 	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+	secondary, err := session.OpenSessionContext(f.ctx, "realm", nil)
+	require.NoError(t, err)
+	defer secondary.Close()
 	payload := bytes.Repeat([]byte{0, 255, 128, 3}, 384*1024)
 	result := session.Call("stream.copy").Arg("report.bin").
 		Arg(xconn.ReadStream(io.NopCloser(bytes.NewReader(payload)))).SendContext(f.ctx)

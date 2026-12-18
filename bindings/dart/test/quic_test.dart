@@ -29,15 +29,11 @@ void main() {
     await exerciseRPCStreams(first);
     final second = await connection.openSession("realm");
     addTearDown(second.close);
+    await exerciseRPCStreams(second);
     expect((await first.call("echo").arg("hello").send()).args, ["hello"]);
     await first.close();
     expect((await second.call("echo").arg(42).send()).args, [42]);
-    final stream = await connection.openStream();
-    addTearDown(stream.close);
-    await stream.writeAll(Uint8List.fromList([1, 2, 3]));
-    await stream.writeEof();
-    expect(await stream.read(), [1, 2, 3]);
-    expect(await stream.read(), isEmpty);
+    await expectLater(connection.openStream(), throwsException);
   }, skip: TransportPeer.binary == null ? "Set XCONN_TRANSPORT_PEER" : false);
 
   test("QUIC accepts a peer certificate the caller verifies", () async {

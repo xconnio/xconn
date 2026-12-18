@@ -13,7 +13,7 @@ import (
 	"github.com/xconnio/xconn/bindings/go/auth"
 )
 
-// MultiplexedSession opens raw streams alongside an established WAMP session.
+// MultiplexedSession retains the legacy raw stream API.
 type MultiplexedSession interface {
 	OpenStream() (net.Conn, error)
 }

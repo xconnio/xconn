@@ -11,7 +11,7 @@ import (
 )
 
 // WebTransportConnection owns a reliable HTTP/3 connection and its WAMP sessions.
-// Close terminates every session and raw stream on the connection.
+// Close terminates every session and RPC stream on the connection.
 type WebTransportConnection struct {
 	localAddr  net.Addr
 	remoteAddr net.Addr
@@ -19,7 +19,7 @@ type WebTransportConnection struct {
 	once       sync.Once
 }
 
-// WebTransportListener accepts authenticated raw streams alongside router-owned WAMP sessions.
+// WebTransportListener serves WAMP sessions and RPC streams.
 type WebTransportListener struct {
 	handle      uint64
 	callbacks   *foreignCallbacks

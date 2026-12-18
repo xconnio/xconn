@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -37,23 +36,8 @@ func TestQUICOriginalGoInterop(t *testing.T) {
 		connection, err := xconn.DialQUIC(ctx, addresses["quic"], "localhost", certificate)
 		require.NoError(t, err)
 		defer connection.Close()
-		for _, codec := range []string{"json", "cbor", "msgpack"} {
-			session, err := connection.OpenSession(ctx, "realm", &xconn.Client{Serializer: codec})
-			require.NoError(t, err)
-			result := session.Call("echo").Arg(codec).SendContext(ctx)
-			require.NoError(t, result.Err)
-			require.Equal(t, codec, result.ArgStringOr(0, ""))
-			stream, err := connection.OpenStream(ctx)
-			require.NoError(t, err)
-			_, err = stream.WriteContext(ctx, []byte("PING"))
-			require.NoError(t, err)
-			reply := make([]byte, 4)
-			_, err = io.ReadFull(stream, reply)
-			require.NoError(t, err)
-			require.Equal(t, "PING", string(reply))
-			require.NoError(t, stream.Close())
-			require.NoError(t, session.Close())
-		}
+		_, err = connection.OpenSession(ctx, "realm", nil)
+		require.Error(t, err, "legacy RawSocket peer accepted a multiplexed session")
 	})
 	t.Run("Go client to Rust server", func(t *testing.T) {
 		router, err := xconn.NewRouter(nil)
@@ -75,6 +59,6 @@ func TestQUICOriginalGoInterop(t *testing.T) {
 			ctx, binary, "quic-client", listener.Address, hex.EncodeToString(listener.Certificate),
 		)
 		output, err := command.CombinedOutput()
-		require.NoError(t, err, string(output))
+		require.Error(t, err, string(output))
 	})
 }

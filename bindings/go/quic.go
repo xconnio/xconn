@@ -19,7 +19,7 @@ type QUICConnection struct {
 	once       sync.Once
 }
 
-// QUICListener accepts authenticated raw streams alongside router-owned WAMP sessions.
+// QUICListener serves WAMP sessions and RPC streams.
 // Listeners may use generated or application-supplied certificates.
 type QUICListener struct {
 	callbacks   *foreignCallbacks
@@ -128,7 +128,7 @@ func (c *QUICConnection) OpenStream(ctx context.Context) (*QUICStream, error) {
 	return &QUICStream{handle: nativeUint64(nativeFields(value)["handle"])}, nil
 }
 
-// AcceptStream returns the identity established by WAMP authentication on the connection.
+// AcceptStream returns an error because raw streams are reserved.
 func (l *QUICListener) AcceptStream(ctx context.Context) (*QUICStream, *SessionDetails, error) {
 	value, err := invoke(ctx, "quic_accept", map[string]any{"handle": l.handle})
 	if err != nil {
@@ -165,7 +165,7 @@ func (l *QUICListener) AcceptConnection(ctx context.Context) (*QUICConnection, *
 	return newQUICConnection(fields), details, nil
 }
 
-// AcceptStream accepts a raw stream opened by the remote endpoint.
+// AcceptStream returns an error because raw streams are reserved.
 // It consumes unclassified streams; use it on the dialing side, where no listener demultiplexes WAMP.
 func (c *QUICConnection) AcceptStream(ctx context.Context) (*QUICStream, error) {
 	value, err := invoke(ctx, "quic_accept_remote", map[string]any{"handle": c.handle})
