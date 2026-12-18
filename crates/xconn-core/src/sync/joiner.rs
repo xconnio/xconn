@@ -4,7 +4,6 @@ use crate::sync::websocket::WebSocketPeer;
 use std::net::{TcpStream, ToSocketAddrs};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{ClientHandshake, ClientRequestBuilder};
-use url::Url;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
 use wampproto::joiner;
@@ -22,25 +21,17 @@ impl Default for WebSocketJoiner {
 
 /// Complete the WebSocket handshake and return the TCP stream for concurrent I/O.
 fn connect_and_upgrade(addr: &str, subprotocol: &str) -> Result<TcpStream, Error> {
-    let uri = addr
-        .parse::<Url>()
-        .map_err(|e| Error::new(format!("Invalid URI: {e}")))?;
+    let uri = crate::common::uri::Uri::parse(addr)?;
+    let host = uri.host()?;
+    let port = match (uri.port, uri.scheme) {
+        (Some(port), _) => port,
+        (None, "ws") => 80,
+        (None, "wss") => 443,
+        (None, _) => return Err(Error::new("Missing or invalid port".to_string())),
+    };
 
-    let host = uri
-        .host_str()
-        .ok_or_else(|| Error::new("Missing host in URI".to_string()))?
-        .trim_matches(['[', ']']);
-
-    let port = uri
-        .port_or_known_default()
-        .ok_or_else(|| Error::new("Missing or invalid port".to_string()))?;
-
-    let request = ClientRequestBuilder::new(
-        uri.as_str()
-            .parse()
-            .map_err(|e| Error::new(format!("Invalid URI: {e}")))?,
-    )
-    .with_sub_protocol(subprotocol);
+    let request = ClientRequestBuilder::new(addr.parse().map_err(|e| Error::new(format!("Invalid URI: {e}")))?)
+        .with_sub_protocol(subprotocol);
 
     let socket_addr = (host, port)
         .to_socket_addrs()

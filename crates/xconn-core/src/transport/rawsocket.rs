@@ -375,23 +375,19 @@ pub(crate) async fn server_handshake_header(
 }
 
 pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Result<Box<dyn Peer>, Error> {
-    let url = url::Url::parse(uri).map_err(|e| Error::new(e.to_string()))?;
-    let stream: BoxStream = match url.scheme() {
+    let uri = crate::common::uri::Uri::parse(uri)?;
+    let stream: BoxStream = match uri.scheme {
         "rs" | "tcp" => {
-            let stream = tokio::net::TcpStream::connect((
-                url.host_str()
-                    .ok_or_else(|| Error::new("missing host"))?
-                    .trim_matches(['[', ']']),
-                url.port().ok_or_else(|| Error::new("missing port"))?,
-            ))
-            .await
-            .map_err(|e| Error::new(e.to_string()))?;
+            let stream =
+                tokio::net::TcpStream::connect((uri.host()?, uri.port.ok_or_else(|| Error::new("missing port"))?))
+                    .await
+                    .map_err(|e| Error::new(e.to_string()))?;
             stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
             Box::new(stream)
         }
         #[cfg(unix)]
         "unix" | "unix+rs" => Box::new(
-            tokio::net::UnixStream::connect(url.path())
+            tokio::net::UnixStream::connect(uri.path)
                 .await
                 .map_err(|e| Error::new(e.to_string()))?,
         ),
