@@ -1,9 +1,9 @@
-use super::{
+use super::rawsocket::{BoxStream, RawSocketPeer};
+use crate::{
+    Error,
     peer::Peer,
-    rawsocket::{BoxStream, RawSocketPeer},
     router::{Router, SessionTransport},
 };
-use crate::Error;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wampproto::{serializers::codec::Codec, transports::rawsocket::MAX_MESSAGE_LENGTH};
@@ -42,7 +42,7 @@ pub(crate) async fn prefix(stream: &mut BoxStream) -> Result<Prefix, Error> {
                     .ok_or_else(|| Error::new("unsupported serializer"))
             }
             #[cfg(feature = "rpc-streams")]
-            1 => super::stream_ids::read_id(stream).await.map(Prefix::Rpc),
+            1 => crate::stream_ids::read_id(stream).await.map(Prefix::Rpc),
             _ => Err(Error::new("unsupported stream type")),
         }
     })

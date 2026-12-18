@@ -1,10 +1,9 @@
 //! QUIC and WebTransport on one UDP port, told apart by the ALPN each client offers.
 use super::{
     quic,
-    router::Router,
     webtransport::{self, HANDSHAKE_TIMEOUT, PendingHandshake, admit},
 };
-use crate::Error;
+use crate::{Error, router::Router};
 use rustls::{
     crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer},

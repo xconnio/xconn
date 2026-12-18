@@ -1,8 +1,6 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
-use super::{
-    joiner::join, multiplex::client_handshake, peer::Peer, rawsocket::BoxStream, router::Router, session::Session,
-};
-use crate::{Error, Serializer};
+use super::{multiplex::client_handshake, rawsocket::BoxStream};
+use crate::{Error, Serializer, joiner::join, peer::Peer, router::Router, session::Session};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -81,7 +79,7 @@ impl Connection {
     }
 
     #[cfg(feature = "rpc-streams")]
-    fn opener(&self, incoming: bool) -> super::peer::StreamOpener {
+    fn opener(&self, incoming: bool) -> crate::peer::StreamOpener {
         let connection = self.clone();
         Arc::new(move || {
             let connection = connection.clone();
@@ -197,7 +195,7 @@ pub async fn connect(
     });
     let session = Session::new(details, peer, serializer);
     #[cfg(feature = "rpc-streams")]
-    let session = session.with_streams(super::stream_ids::Streams::client(
+    let session = session.with_streams(crate::stream_ids::Streams::client(
         connection.opener(false),
         connection.opener(true),
     ));
@@ -214,10 +212,10 @@ pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
 pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
     let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, ::yamux::Mode::Server);
-    let transport = super::router::SessionTransport {
+    let transport = crate::router::SessionTransport {
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
-        streams: Some(super::stream_ids::Streams::new(connection.opener(false))),
+        streams: Some(crate::stream_ids::Streams::new(connection.opener(false))),
     };
     let mut streams = tokio::task::JoinSet::new();
     loop {

@@ -1,8 +1,8 @@
 //! WAMP and RPC streams over QUIC (ALPN wamp.2.quic).
 pub use super::multiplex::AuthenticatedStream;
+use super::multiplex::client_handshake;
 pub use super::udp::transport_config;
-use super::{joiner::join, multiplex::client_handshake, router::Router, session::Session};
-use crate::{Error, Serializer};
+use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
     pin::Pin,
@@ -75,13 +75,13 @@ impl AsyncWrite for Stream {
 #[derive(Clone)]
 pub struct Connection {
     #[cfg(feature = "rpc-streams")]
-    streams: Arc<super::stream_ids::Streams>,
+    streams: Arc<crate::stream_ids::Streams>,
     pub connection: quinn::Connection,
     _endpoint: quinn::Endpoint,
 }
 
 #[cfg(feature = "rpc-streams")]
-fn opener(connection: quinn::Connection, incoming: bool) -> super::peer::StreamOpener {
+fn opener(connection: quinn::Connection, incoming: bool) -> crate::peer::StreamOpener {
     Arc::new(move || {
         let connection = connection.clone();
         Box::pin(async move {
@@ -107,7 +107,7 @@ impl Connection {
             .map_err(|e| Error::new(e.to_string()))?;
         Ok(Self {
             #[cfg(feature = "rpc-streams")]
-            streams: super::stream_ids::Streams::client(
+            streams: crate::stream_ids::Streams::client(
                 opener(connection.clone(), false),
                 opener(connection.clone(), true),
             ),
@@ -287,11 +287,11 @@ impl Listener {
                             let (authenticated, mut identity) = watch::channel(None);
                             let accepted = Connection {
                                 #[cfg(feature = "rpc-streams")]
-                                streams: super::stream_ids::Streams::new(opener(connection.clone(),false)),
+                                streams: crate::stream_ids::Streams::new(opener(connection.clone(),false)),
                                 connection: connection.clone(),
                                 _endpoint: endpoint,
                             };
-                            let transport = super::router::SessionTransport {
+                            let transport = crate::router::SessionTransport {
                                 authenticated: Some(authenticated),
                                 #[cfg(feature = "rpc-streams")]
                                 streams: Some(accepted.streams.clone()),
