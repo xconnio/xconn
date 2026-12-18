@@ -597,6 +597,29 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
 }
 
 #[test]
+fn calls_fall_back_to_a_pattern_once_the_exact_registration_ends() {
+    let mut d = dealer();
+    route(&mut d, 3, json!([64, 1, {"match": "prefix"}, "foo."]));
+    let callee = |d: &mut Dealer, request: i64| {
+        let invocation = route(d, 1, json!([48, request, {}, "foo.bar"]));
+        let reply = wire(invocation.message.as_ref())[1].clone();
+        route(d, invocation.recipient, json!([70, reply, {}]));
+        invocation.recipient
+    };
+
+    let registered = route(&mut d, 2, json!([64, 2, {}, "foo.bar"]));
+    let registration = wire(registered.message.as_ref())[2].clone();
+    assert_eq!(callee(&mut d, 1), 2);
+    route(&mut d, 2, json!([66, 3, registration]));
+    assert_eq!(callee(&mut d, 2), 3);
+
+    route(&mut d, 2, json!([64, 4, {}, "foo.bar"]));
+    assert_eq!(callee(&mut d, 3), 2);
+    d.remove_session(2).unwrap();
+    assert_eq!(callee(&mut d, 4), 3);
+}
+
+#[test]
 fn matching_handles_components_and_legacy_globs() {
     use wampproto::routing::wildcard_match;
     assert!(wildcard_match("foo..method", "foo.bar.method"));

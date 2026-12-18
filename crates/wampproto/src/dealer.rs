@@ -90,6 +90,8 @@ struct CallerRequests {
 struct Registry {
     sessions: HashMap<i64, SessionDetails>,
     registrations: BTreeMap<i64, Registration>,
+    /// Exact registrations by procedure, so most calls skip the scan in `matching`.
+    exact: HashMap<String, i64>,
     ids: SessionScopeIDGenerator,
     disclose: bool,
 }
@@ -311,12 +313,18 @@ impl Registry {
                 left.push((r.id, r.callees.len()));
             }
             r.next.store(0, Ordering::Relaxed);
+            if r.callees.is_empty() && r.match_policy == MatchPolicy::Exact {
+                self.exact.remove(&r.procedure);
+            }
             !r.callees.is_empty()
         });
         Ok(left)
     }
 
     fn matching(&self, procedure: &str) -> Option<i64> {
+        if let Some(id) = self.exact.get(procedure) {
+            return Some(*id);
+        }
         self.registrations
             .values()
             .filter(|r| r.match_policy.matches(&r.procedure, procedure))
@@ -368,6 +376,9 @@ impl Registry {
                 .store(r.next.load(Ordering::Relaxed) % r.callees.len(), Ordering::Relaxed);
             r.callees.push(session);
         } else {
+            if matching == MatchPolicy::Exact {
+                self.exact.insert(procedure.clone(), id);
+            }
             self.registrations.insert(
                 id,
                 Registration {
@@ -404,6 +415,9 @@ impl Registry {
         r.next.store(0, Ordering::Relaxed);
 
         if r.callees.is_empty() {
+            if r.match_policy == MatchPolicy::Exact {
+                self.exact.remove(&r.procedure);
+            }
             self.registrations.remove(&id);
         }
 
