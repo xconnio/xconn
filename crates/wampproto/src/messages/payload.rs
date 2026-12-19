@@ -16,6 +16,8 @@ pub(crate) type PartsRef<'a> = (Option<&'a [Value]>, Option<&'a HashMap<String, 
 
 /// The args and kwargs of a CALL, INVOCATION, YIELD, RESULT, ERROR, PUBLISH or EVENT.
 ///
+/// Clones of a payload built from values share the values and their size estimate.
+///
 /// A received payload stays in the bytes it arrived in. It is decoded only when read or sent
 /// in another encoding, and copied unchanged when sent in its own; clones share that work.
 ///
@@ -25,26 +27,20 @@ pub(crate) type PartsRef<'a> = (Option<&'a [Value]>, Option<&'a HashMap<String, 
 pub struct Payload {
     repr: Repr,
     serializer: Option<u8>,
-    /// The estimated size of a payload built from values, once asked for.
-    values_size: OnceLock<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 enum Repr {
-    Values {
-        args: Option<Vec<Value>>,
-        kwargs: Option<HashMap<String, Value>>,
-    },
+    #[default]
+    Empty,
+    Values(Arc<Values>),
     Encoded(Arc<Encoded>),
 }
 
-impl Default for Repr {
-    fn default() -> Self {
-        Self::Values {
-            args: None,
-            kwargs: None,
-        }
-    }
+#[derive(Debug)]
+struct Values {
+    parts: Parts,
+    size: OnceLock<usize>,
 }
 
 struct Encoded {
@@ -114,9 +110,15 @@ impl Encoded {
 impl Payload {
     pub fn new(args: Option<Vec<Value>>, kwargs: Option<HashMap<String, Value>>) -> Self {
         Self {
-            repr: Repr::Values { args, kwargs },
+            repr: if args.is_none() && kwargs.is_none() {
+                Repr::Empty
+            } else {
+                Repr::Values(Arc::new(Values {
+                    parts: (args, kwargs),
+                    size: OnceLock::new(),
+                }))
+            },
             serializer: None,
-            values_size: OnceLock::new(),
         }
     }
 
@@ -132,7 +134,6 @@ impl Payload {
                 checked: OnceLock::new(),
             })),
             serializer: None,
-            values_size: OnceLock::new(),
         }
     }
 
@@ -158,8 +159,11 @@ impl Payload {
     pub(crate) fn history_size(&self) -> usize {
         match &self.repr {
             Repr::Encoded(encoded) => size_of::<Encoded>() + encoded.range.len(),
-            Repr::Values { args, kwargs } => {
-                args.iter().flatten().map(Value::retained_size).sum::<usize>()
+            Repr::Empty => 0,
+            Repr::Values(values) => {
+                let (args, kwargs) = &values.parts;
+                size_of::<Values>()
+                    + args.iter().flatten().map(Value::retained_size).sum::<usize>()
                     + kwargs.as_ref().map_or(0, Value::dict_size)
             }
         }
@@ -190,18 +194,18 @@ impl Payload {
 
         match &self.repr {
             Repr::Encoded(encoded) => Some(encoded.bytes()),
-            Repr::Values { args: Some(args), .. } => match args.as_slice() {
+            Repr::Values(values) => match values.parts.0.as_deref()? {
                 [Value::Bytes(bytes)] => Some(&bytes.0),
                 _ => None,
             },
-            Repr::Values { .. } => None,
+            Repr::Empty => None,
         }
     }
 
     /// The encoding the payload arrived in, while it is kept encoded.
     pub fn codec(&self) -> Option<Codec> {
         match &self.repr {
-            Repr::Values { .. } => None,
+            Repr::Empty | Repr::Values(_) => None,
             Repr::Encoded(encoded) => Some(encoded.codec),
         }
     }
@@ -210,19 +214,18 @@ impl Payload {
     /// for it can skip decoding. Text spelled with escapes is not found.
     pub fn may_contain(&self, text: &str) -> bool {
         match &self.repr {
-            Repr::Values { .. } => true,
+            Repr::Empty | Repr::Values(_) => true,
             Repr::Encoded(encoded) => memchr::memmem::find(encoded.bytes(), text.as_bytes()).is_some(),
         }
     }
 
     pub(crate) fn parts_ref(&self) -> Result<PartsRef<'_>, Error> {
-        match &self.repr {
-            Repr::Values { args, kwargs } => Ok((args.as_deref(), kwargs.as_ref())),
-            Repr::Encoded(encoded) => {
-                let (args, kwargs) = encoded.parts()?;
-                Ok((args.as_deref(), kwargs.as_ref()))
-            }
-        }
+        let (args, kwargs) = match &self.repr {
+            Repr::Empty => return Ok((None, None)),
+            Repr::Values(values) => &values.parts,
+            Repr::Encoded(encoded) => encoded.parts()?,
+        };
+        Ok((args.as_deref(), kwargs.as_ref()))
     }
 
     pub fn args(&self) -> Result<Option<&[Value]>, Error> {
@@ -235,7 +238,11 @@ impl Payload {
 
     pub fn into_parts(self) -> Result<Parts, Error> {
         match self.repr {
-            Repr::Values { args, kwargs } => Ok((args, kwargs)),
+            Repr::Empty => Ok((None, None)),
+            Repr::Values(values) => match Arc::try_unwrap(values) {
+                Ok(values) => Ok(values.parts),
+                Err(shared) => Ok(shared.parts.clone()),
+            },
             Repr::Encoded(encoded) => match Arc::try_unwrap(encoded) {
                 Ok(mut encoded) => encoded.parts.take().unwrap_or_else(|| encoded.decode()),
                 Err(shared) => shared.parts.get().cloned().unwrap_or_else(|| shared.decode()),
@@ -246,7 +253,8 @@ impl Payload {
     /// Owned copies of args and kwargs, for readers that only borrow the message.
     pub fn to_parts(&self) -> Result<Parts, Error> {
         match &self.repr {
-            Repr::Values { args, kwargs } => Ok((args.clone(), kwargs.clone())),
+            Repr::Empty => Ok((None, None)),
+            Repr::Values(values) => Ok(values.parts.clone()),
             Repr::Encoded(encoded) => match encoded.parts.get() {
                 Some(parts) => parts.clone(),
                 None => encoded.decode(),
@@ -258,7 +266,7 @@ impl Payload {
     /// or decode it for another encoding. Either result is kept for later sends.
     pub fn prepare(&self, codec: Codec) -> Result<(), Error> {
         match &self.repr {
-            Repr::Values { .. } => Ok(()),
+            Repr::Empty | Repr::Values(_) => Ok(()),
             Repr::Encoded(encoded) if encoded.copies_to(codec) => encoded.check(),
             Repr::Encoded(encoded) => encoded.parts().map(|_| ()),
         }
@@ -269,7 +277,9 @@ impl Payload {
     pub fn size_hint(&self) -> usize {
         match &self.repr {
             Repr::Encoded(encoded) => encoded.bytes().len(),
-            Repr::Values { args, kwargs } => *self.values_size.get_or_init(|| {
+            Repr::Empty => 0,
+            Repr::Values(values) => *values.size.get_or_init(|| {
+                let (args, kwargs) = &values.parts;
                 let args: usize = args.iter().flatten().map(Value::size_hint).sum();
                 let kwargs: usize = kwargs.iter().flatten().map(|(k, v)| k.len() + v.size_hint()).sum();
                 args + kwargs
@@ -302,7 +312,8 @@ impl Payload {
 
     pub(crate) fn push_wire<'a>(&'a self, wire: &mut Wire<'a>) {
         match &self.repr {
-            Repr::Values { args, kwargs } => super::message::push_payload(wire, args, kwargs),
+            Repr::Empty => {}
+            Repr::Values(values) => super::message::push_payload(wire, &values.parts.0, &values.parts.1),
             Repr::Encoded(_) => wire.push(Field::Payload(self)),
         }
     }
@@ -314,10 +325,41 @@ impl PartialEq for Payload {
     }
 }
 
-#[cfg(all(test, feature = "router", feature = "json"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn clones_share_values_until_owned_extraction() {
+        let args = vec![Value::Int(42)];
+        let original = args.as_ptr();
+        let payload = Payload::new(Some(args), Some(HashMap::from([("key".into(), Value::Null)])));
+        let copy = payload.clone();
+        assert_eq!(copy.args().unwrap().unwrap().as_ptr(), original);
+        assert!(std::ptr::eq(
+            payload.kwargs().unwrap().unwrap(),
+            copy.kwargs().unwrap().unwrap()
+        ));
+        let parts = copy.into_parts().unwrap();
+        assert_eq!(parts, payload.to_parts().unwrap());
+        let copied = parts.0.unwrap();
+        let moved = payload.into_parts().unwrap().0.unwrap();
+        assert_ne!(copied.as_ptr(), original);
+        assert_eq!(moved.as_ptr(), original);
+    }
+
+    #[test]
+    fn absent_and_explicitly_empty_parts_stay_distinct() {
+        for args in [None, Some(Vec::new())] {
+            for kwargs in [None, Some(HashMap::new())] {
+                let payload = Payload::new(args.clone(), kwargs.clone());
+                assert_eq!(payload.size_hint(), 0);
+                assert_eq!(payload.into_parts().unwrap(), (args.clone(), kwargs));
+            }
+        }
+    }
+
+    #[cfg(all(feature = "router", feature = "json"))]
     #[test]
     fn history_copy_releases_frame_and_cached_values() {
         let mut frame = vec![0; 128 * 1024];
