@@ -59,6 +59,50 @@ fn broker_and_dealer_share_session_details_until_removal() {
 }
 
 #[test]
+fn broker_preserves_recipient_snapshots_across_membership_changes() {
+    let mut broker = Broker::new();
+    for id in 1..=4 {
+        broker.add_session(session(id)).unwrap();
+    }
+    let subscribe = msg(json!([32, 1, {}, "topic"]));
+    for id in [3, 1, 2] {
+        broker.receive_message(id, subscribe.as_ref()).unwrap();
+    }
+    let send = |broker: &mut Broker, id| {
+        let mut publication = broker
+            .receive_publish(id, publish(json!([16, 2, {}, "topic"])))
+            .unwrap();
+        publication.events.pop().unwrap().recipients
+    };
+    let snapshot = send(&mut broker, 2);
+    // A duplicate subscribe must preserve the existing snapshot.
+    broker.receive_message(2, subscribe.as_ref()).unwrap();
+    let all = send(&mut broker, 4);
+    assert!(std::ptr::eq(
+        all.iter().next().unwrap(),
+        snapshot.iter().next().unwrap()
+    ));
+    assert!(send(&mut broker, 3).iter().copied().eq([1, 2]));
+
+    let id = broker.subscriptions().next().unwrap().id;
+    broker.receive_message(4, subscribe.as_ref()).unwrap();
+    assert!(send(&mut broker, 2).iter().copied().eq([1, 3, 4]));
+    broker.remove_session(1).unwrap();
+    assert!(send(&mut broker, 2).iter().copied().eq([3, 4]));
+    broker.receive_message(3, msg(json!([34, 3, id])).as_ref()).unwrap();
+    assert!(send(&mut broker, 2).iter().copied().eq([4]));
+
+    let mut iter = (&snapshot).into_iter();
+    assert_eq!(iter.len(), 2);
+    assert_eq!(iter.next(), Some(&1));
+    assert_eq!(iter.len(), 1);
+    assert_eq!(iter.next(), Some(&3));
+    assert_eq!(iter.len(), 0);
+    assert_eq!(iter.next(), None);
+    assert!(all.iter().copied().eq([1, 2, 3]));
+}
+
+#[test]
 fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
     let mut b = Broker::new();
     for id in 1..=3 {
@@ -82,7 +126,7 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
     let publish = || publish(json!([16,5,{"acknowledge":true,"exclude_me":true},"foo.bar",["payload"],{"x":42}]));
     let result = b.receive_publish(1, publish()).unwrap();
     assert_eq!(result.events.len(), 2);
-    assert!(result.events.iter().all(|e| !e.recipients.contains(&1)));
+    assert!(result.events.iter().all(|e| e.recipients.iter().all(|id| *id != 1)));
     assert_eq!(wire(result.ack.as_ref().unwrap().message.as_ref())[1], 5);
     for e in &result.events {
         assert_eq!(wire(e.event.as_ref())[4], json!(["payload"]));
@@ -91,7 +135,7 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
     assert_eq!(b.remove_session(2).unwrap(), [(prefix_id, 1)]);
     let result = b.receive_publish(1, publish()).unwrap();
     assert_eq!(result.events.len(), 2);
-    assert!(result.events.iter().all(|e| e.recipients == vec![3]));
+    assert!(result.events.iter().all(|e| e.recipients.iter().copied().eq([3])));
     let denied = b.receive_message(1, msg(json!([34, 6, prefix_id])).as_ref()).unwrap();
     assert_eq!(wire(denied.message.as_ref())[0], 8);
     b.remove_session(3).unwrap();
@@ -189,7 +233,12 @@ fn broker_indexes_exact_topics_and_keeps_delivery_order() {
             .unwrap()
             .events
             .iter()
-            .map(|e| (wire(e.event.as_ref())[1].as_i64().unwrap(), e.recipients.clone()))
+            .map(|e| {
+                (
+                    wire(e.event.as_ref())[1].as_i64().unwrap(),
+                    e.recipients.iter().copied().collect::<Vec<_>>(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -777,7 +826,9 @@ fn outputs_match_independently_generated_go_router_transcripts() {
                 let events: Vec<_> = result
                     .events
                     .iter()
-                    .map(|e| json!({"recipients":e.recipients,"wire":wire(e.event.as_ref())}))
+                    .map(
+                        |e| json!({"recipients":e.recipients.iter().collect::<Vec<_>>(),"wire":wire(e.event.as_ref())}),
+                    )
                     .collect();
                 assert_eq!(json!(deliveries), step["deliveries"]);
                 assert_eq!(json!(events), step["events"]);
@@ -902,17 +953,27 @@ fn publisher_is_excluded_unless_explicitly_included() {
             .receive_message(id, msg(json!([32, id, {}, "topic"])).as_ref())
             .unwrap();
     }
-    for (options, expected) in [
-        (json!({}), vec![2]),
-        (json!({"exclude_me": true}), vec![2]),
-        (json!({"exclude_me": false}), vec![1, 2]),
-    ] {
-        let message = msg(json!([16, 10, options, "topic"]));
-        let publication = broker
-            .receive_publish(1, *message.into_any().downcast::<Publish>().unwrap())
+    let mut send = |options| {
+        let mut publication = broker
+            .receive_publish(1, publish(json!([16, 10, options, "topic"])))
             .unwrap();
-        assert_eq!(publication.events[0].recipients, expected);
+        publication.events.pop().unwrap().recipients
+    };
+    let excluded = send(json!({}));
+    assert!(excluded.iter().copied().eq([2]));
+    assert!(send(json!({"exclude_me": true})).iter().copied().eq([2]));
+
+    let included = send(json!({"exclude_me": false}));
+    let mut ids = Vec::new();
+    for &id in &included {
+        ids.push(id);
     }
+    assert_eq!(ids, [1, 2]);
+    // Session 2 must still refer to the same cached ID in both deliveries.
+    assert!(std::ptr::eq(
+        excluded.iter().next().unwrap(),
+        included.iter().nth(1).unwrap()
+    ));
 }
 
 #[test]
@@ -934,6 +995,10 @@ fn publisher_identity_filters_intersect_and_exclusions_win() {
     }
     for (filters, expected) in [
         (json!({"exclude_authid": ["alice"]}), vec![3]),
+        (json!({}), vec![2, 3]),
+        (json!({"exclude_authid": ["alice"]}), vec![3]),
+        (json!({"exclude": [3]}), vec![2]),
+        (json!({}), vec![2, 3]),
         (json!({"eligible_authid": ["alice"]}), vec![2]),
         (json!({"exclude_authrole": ["guest"]}), vec![2]),
         (json!({"eligible_authrole": ["guest"]}), vec![3]),

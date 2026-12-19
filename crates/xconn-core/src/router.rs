@@ -367,8 +367,11 @@ impl Realm {
     }
 
     fn deliver_event(&self, delivery: EventDelivery, own: bool) {
-        if let [recipient] = delivery.recipients.as_slice() {
-            let _ = self.queue(*recipient, Outgoing::Message(delivery.event.into()), own);
+        let mut recipients = delivery.recipients.iter().copied();
+        let count = recipients.len();
+        if count == 1 {
+            let recipient = recipients.next().unwrap();
+            let _ = self.queue(recipient, Outgoing::Message(delivery.event.into()), own);
             return;
         }
         let event = Arc::new(SharedEvent {
@@ -378,8 +381,8 @@ impl Realm {
             msgpack: OnceLock::new(),
             cbor: OnceLock::new(),
         });
-        let events = std::iter::repeat_n(event, delivery.recipients.len());
-        for (recipient, event) in delivery.recipients.into_iter().zip(events) {
+        let events = std::iter::repeat_n(event, count);
+        for (recipient, event) in recipients.zip(events) {
             let _ = self.queue(recipient, Outgoing::Event(event), own);
         }
     }

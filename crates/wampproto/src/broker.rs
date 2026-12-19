@@ -18,7 +18,8 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::Entry},
-    sync::Arc,
+    slice,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -38,10 +39,100 @@ pub struct Subscription {
     pub subscribers: BTreeSet<i64>,
 }
 
+struct SubscriptionEntry {
+    subscription: Subscription,
+    // Only unfiltered fan-out needs a snapshot. Invalidate it on membership changes.
+    snapshot: OnceLock<Arc<Vec<i64>>>,
+}
+
+impl SubscriptionEntry {
+    fn recipients(&self, exclude: Option<i64>) -> Recipients {
+        let subscribers = &self.subscription.subscribers;
+        if subscribers.len() == 1 {
+            let id = *subscribers.first().unwrap();
+            return Recipients(if Some(id) == exclude {
+                RecipientList::Owned(Vec::new())
+            } else {
+                RecipientList::Single(id)
+            });
+        }
+        let ids = self
+            .snapshot
+            .get_or_init(|| Arc::new(subscribers.iter().copied().collect()));
+        Recipients(match exclude.and_then(|id| ids.binary_search(&id).ok()) {
+            Some(index) => RecipientList::ExceptPublisher(ids.clone(), index),
+            None => RecipientList::Shared(ids.clone()),
+        })
+    }
+}
+
 pub struct EventDelivery {
     pub event: Box<dyn Message>,
-    pub recipients: Vec<i64>,
+    pub recipients: Recipients,
 }
+
+/// A snapshot of the sessions selected for one event, in session ID order.
+pub struct Recipients(RecipientList);
+
+enum RecipientList {
+    Single(i64),
+    Shared(Arc<Vec<i64>>),
+    ExceptPublisher(Arc<Vec<i64>>, usize),
+    Owned(Vec<i64>),
+}
+
+impl Recipients {
+    pub fn iter(&self) -> RecipientIter<'_> {
+        let (before, after): (&[i64], &[i64]) = match &self.0 {
+            RecipientList::Single(id) => (slice::from_ref(id), &[]),
+            RecipientList::Shared(ids) => (ids, &[]),
+            RecipientList::ExceptPublisher(ids, i) => (&ids[..*i], &ids[i + 1..]),
+            RecipientList::Owned(ids) => (ids, &[]),
+        };
+        RecipientIter {
+            before: before.iter(),
+            after: after.iter(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<'a> IntoIterator for &'a Recipients {
+    type Item = &'a i64;
+    type IntoIter = RecipientIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Iterates the two disjoint parts of a recipient list around an excluded publisher.
+pub struct RecipientIter<'a> {
+    before: slice::Iter<'a, i64>,
+    after: slice::Iter<'a, i64>,
+}
+
+impl<'a> Iterator for RecipientIter<'a> {
+    type Item = &'a i64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.before.next().or_else(|| self.after.next())
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.before.len() + self.after.len();
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for RecipientIter<'_> {}
 
 pub struct Publication {
     pub events: Vec<EventDelivery>,
@@ -285,7 +376,7 @@ impl History {
 pub struct Broker {
     sessions: IdMap<Arc<SessionDetails>>,
     by_session: IdMap<BTreeSet<i64>>,
-    subscriptions: BTreeMap<i64, Subscription>,
+    subscriptions: BTreeMap<i64, SubscriptionEntry>,
     index: routing::RouteIndex,
     ids: SessionScopeIDGenerator,
     disclose: bool,
@@ -344,8 +435,10 @@ impl Broker {
     }
 
     fn remove_subscriber(&mut self, session: i64, id: i64) -> usize {
-        let sub = self.subscriptions.get_mut(&id).unwrap();
+        let entry = self.subscriptions.get_mut(&id).unwrap();
+        let sub = &mut entry.subscription;
         sub.subscribers.remove(&session);
+        entry.snapshot.take();
         let remaining = sub.subscribers.len();
         if remaining == 0 {
             self.index.remove(sub.match_policy, &sub.topic);
@@ -358,7 +451,7 @@ impl Broker {
         self.index.contains(topic)
     }
 
-    fn matching(&self, topic: &str) -> impl Iterator<Item = &Subscription> {
+    fn matching(&self, topic: &str) -> impl Iterator<Item = &SubscriptionEntry> {
         self.index
             .all_matches(topic)
             .into_iter()
@@ -366,7 +459,7 @@ impl Broker {
     }
 
     fn matching_subscribers<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a BTreeSet<i64>> {
-        self.matching(topic).map(|s| &s.subscribers)
+        self.matching(topic).map(|entry| &entry.subscription.subscribers)
     }
 
     /// The sessions with a subscription, of any match policy, that covers `topic`.
@@ -384,11 +477,11 @@ impl Broker {
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = &Subscription> {
-        self.subscriptions.values()
+        self.subscriptions.values().map(|entry| &entry.subscription)
     }
 
     pub fn subscription(&self, id: i64) -> Option<&Subscription> {
-        self.subscriptions.get(&id)
+        self.subscriptions.get(&id).map(|entry| &entry.subscription)
     }
 
     /// Replace the history rules and discard all previously stored events.
@@ -415,8 +508,7 @@ impl Broker {
     ) -> Result<Vec<Value>, &'static str> {
         self.sessions.get(&session).ok_or("wamp.error.not_authorized")?;
         let sub = self
-            .subscriptions
-            .get(&subscription)
+            .subscription(subscription)
             .ok_or("wamp.error.no_such_subscription")?;
         self.read_history(session, &sub.topic, sub.match_policy, Some(subscription), filters)
     }
@@ -595,13 +687,18 @@ impl Broker {
                 self.index.insert(policy, &subscribe.topic, id);
                 id
             });
-            let s = self.subscriptions.entry(id).or_insert_with(|| Subscription {
-                id,
-                topic: subscribe.topic.clone(),
-                match_policy: policy,
-                subscribers: BTreeSet::new(),
+            let entry = self.subscriptions.entry(id).or_insert_with(|| SubscriptionEntry {
+                subscription: Subscription {
+                    id,
+                    topic: subscribe.topic.clone(),
+                    match_policy: policy,
+                    subscribers: BTreeSet::new(),
+                },
+                snapshot: OnceLock::new(),
             });
-            s.subscribers.insert(session);
+            if entry.subscription.subscribers.insert(session) {
+                entry.snapshot.take();
+            }
             self.by_session.entry(session).or_default().insert(id);
             Ok(RoutedMessage::new(
                 session,
@@ -688,7 +785,7 @@ impl Broker {
         let mut events = Vec::new();
         // Each matched subscription waits here until the next one is found, so every event but
         // the last gets a copy of the payload and the last takes it.
-        let mut pending: Option<(i64, HashMap<String, Value>, Vec<i64>)> = None;
+        let mut pending: Option<(i64, HashMap<String, Value>, Recipients)> = None;
         let mut deliver = |(subscription_id, details, recipients), payload| {
             events.push(EventDelivery {
                 event: Box::new(Event {
@@ -700,36 +797,40 @@ impl Broker {
                 recipients,
             })
         };
-        for s in self.matching(&publish.topic) {
-            let mut allowed = s.subscribers.iter().copied().filter(|id| {
-                if exclude_me && *id == session {
-                    return false;
+        for entry in self.matching(&publish.topic) {
+            let s = &entry.subscription;
+            let recipients = if narrowed {
+                let mut ids = Vec::new();
+                let select = |id: &i64| {
+                    if exclude_me && *id == session {
+                        return;
+                    }
+                    if exclude.as_ref().is_some_and(|ids| ids.contains(id)) {
+                        return;
+                    }
+                    if eligible.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                        return;
+                    }
+                    if !by_identity
+                        || self
+                            .sessions
+                            .get(id)
+                            .is_some_and(|subscriber| identity_allowed(&identities, subscriber))
+                    {
+                        ids.push(*id);
+                    }
+                };
+                match entry.snapshot.get() {
+                    Some(snapshot) => snapshot.iter().for_each(select),
+                    None => s.subscribers.iter().for_each(select),
                 }
-                if exclude.as_ref().is_some_and(|ids| ids.contains(id)) {
-                    return false;
-                }
-                if eligible.as_ref().is_some_and(|ids| !ids.contains(id)) {
-                    return false;
-                }
-                if !by_identity {
-                    return true;
-                }
-
-                self.sessions
-                    .get(id)
-                    .is_some_and(|subscriber| identity_allowed(&identities, subscriber))
-            });
-            let Some(first) = allowed.next() else {
-                continue;
-            };
-            // Without filters, at most the publisher is left out, so size the recipients once.
-            let mut recipients = if narrowed {
-                Vec::new()
+                Recipients(RecipientList::Owned(ids))
             } else {
-                Vec::with_capacity(s.subscribers.len())
+                entry.recipients(exclude_me.then_some(session))
             };
-            recipients.push(first);
-            recipients.extend(allowed);
+            if recipients.is_empty() {
+                continue;
+            }
 
             let with_topic = s.match_policy != MatchPolicy::Exact || self.disclose;
             let mut details = HashMap::with_capacity(usize::from(with_topic) + if disclosed { 3 } else { 0 });
