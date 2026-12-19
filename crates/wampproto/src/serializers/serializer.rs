@@ -7,6 +7,13 @@ pub trait Serializer: XClone + Debug + Send + Sync {
     /// The wire format, which sets the handshake ID, subprotocol and frame type.
     fn codec(&self) -> Codec;
 
+    /// Return the built-in codec whose EVENT encoding can be shared across sessions.
+    /// Opt in only if EVENT serialization is interchangeable with the built-in codec,
+    /// including errors. Any compatible writer may perform the encoding for all others.
+    fn shared_event_codec(&self) -> Option<Codec> {
+        None
+    }
+
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error>;
 
     fn deserialize(&self, payload: Vec<u8>) -> Result<Box<dyn Message>, Error>;

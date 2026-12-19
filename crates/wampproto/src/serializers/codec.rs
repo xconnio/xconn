@@ -83,6 +83,10 @@ impl Serializer for Codec {
         *self
     }
 
+    fn shared_event_codec(&self) -> Option<Codec> {
+        Some(*self)
+    }
+
     fn serialize(&self, message: &dyn Message) -> Result<Vec<u8>, Error> {
         let fields = message.wire();
         frame::write(*self, &fields)
