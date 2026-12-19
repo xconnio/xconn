@@ -292,7 +292,7 @@ fn codec_ids_names_and_subprotocols_round_trip() {
 }
 
 #[test]
-fn short_rpcs_match_the_shared_parser() {
+fn short_payload_messages_match_the_shared_parser() {
     use wampproto::{messages::schema::MAX_ID, serializers::helpers::to_message};
 
     fn compare(values: &[Value]) {
@@ -309,6 +309,9 @@ fn short_rpcs_match_the_shared_parser() {
     }
 
     for fixture in [
+        r#"[8,48,1,{},"wamp.error.test",[1],{"a":2}]"#,
+        r#"[16,1,{},"topic",[1],{"a":2}]"#,
+        r#"[36,1,2,{},[1],{"a":2}]"#,
         r#"[48,1,{},"proc",[1],{"a":2}]"#,
         r#"[68,1,2,{},[1],{"a":2}]"#,
         r#"[70,1,{},[1],{"a":2}]"#,
