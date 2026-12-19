@@ -8,7 +8,9 @@ use std::{
     collections::HashMap,
     future::ready,
     io::{self, Write},
+    ops::Range,
     sync::Arc,
+    time::Instant,
 };
 use tokio::{
     signal,
@@ -156,10 +158,88 @@ fn parse_payload(input: &str) -> std::result::Result<Payload, String> {
 }
 
 pub enum Operation {
-    Call(String, Arguments, u32, u32, bool),
+    Call {
+        procedure: String,
+        args: Arguments,
+        repeat: u32,
+        in_flight: u32,
+        quiet: bool,
+        time: bool,
+    },
     Register(String, bool),
-    Publish(String, Arguments, u32, bool),
+    Publish {
+        topic: String,
+        args: Arguments,
+        repeat: u32,
+        in_flight: u32,
+        time: bool,
+        no_ack: bool,
+    },
     Subscribe(String, bool),
+}
+
+struct Timing {
+    connect: Range<Instant>,
+    work: Range<Instant>,
+    disconnect: Range<Instant>,
+}
+
+impl Timing {
+    fn merge(&mut self, other: Self) {
+        // Sessions can finish in any order. Count overlapping time only once.
+        for (span, next) in [
+            (&mut self.connect, other.connect),
+            (&mut self.work, other.work),
+            (&mut self.disconnect, other.disconnect),
+        ] {
+            span.start = span.start.min(next.start);
+            span.end = span.end.max(next.end);
+        }
+    }
+
+    fn report(&self, sessions: u32, operation: &Operation) {
+        let (repeat, count_label, time_label, rate_label) = match *operation {
+            Operation::Call { repeat, .. } => (repeat, "Calls:", "Call time:", "RPC/s:"),
+            Operation::Publish { repeat, .. } => (repeat, "Publications:", "Publish time:", "Publications/s:"),
+            _ => return,
+        };
+        let total = u64::from(sessions) * u64::from(repeat);
+        let seconds = |span: &Range<Instant>| (span.end - span.start).as_secs_f64();
+        let work = seconds(&self.work);
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Sessions:        {sessions}\n\
+             {count_label:<17}{total}\n\
+             Connect time:    {:.6} s\n\
+             {time_label:<17}{work:.6} s\n\
+             Disconnect time: {:.6} s\n\
+             Total time:      {:.6} s\n\
+             {rate_label:<17}{:.0}",
+            seconds(&self.connect),
+            seconds(&self.disconnect),
+            (self.disconnect.end - self.connect.start).as_secs_f64(),
+            total as f64 / work
+        );
+    }
+}
+
+#[test]
+fn timing_spans_overlapping_sessions_in_completion_order() {
+    let start = Instant::now();
+    let at = |seconds| start + std::time::Duration::from_secs(seconds);
+    let mut timing = Timing {
+        connect: at(1)..at(3),
+        work: at(3)..at(5),
+        disconnect: at(5)..at(7),
+    };
+    timing.merge(Timing {
+        connect: at(0)..at(2),
+        work: at(2)..at(6),
+        disconnect: at(6)..at(8),
+    });
+    assert_eq!(timing.connect, at(0)..at(3));
+    assert_eq!(timing.work, at(2)..at(6));
+    assert_eq!(timing.disconnect, at(5)..at(8));
 }
 
 #[tokio::main]
@@ -187,6 +267,7 @@ pub async fn run(
     let interrupt = signal::ctrl_c();
     tokio::pin!(interrupt);
 
+    let mut timing: Option<Timing> = None;
     let mut result = Ok(());
     let mut stopping = false;
     loop {
@@ -198,7 +279,12 @@ pub async fn run(
             }
             completed = tasks.next() => {
                 let Some(completed) = completed else { break };
-                if let Err(error) = completed {
+                if let Ok(Some(next)) = completed {
+                    match &mut timing {
+                        Some(current) => current.merge(next),
+                        None => timing = Some(next),
+                    }
+                } else if let Err(error) = completed {
                     if result.is_ok() {
                         result = Err(error);
                     }
@@ -210,32 +296,62 @@ pub async fn run(
             }
         }
     }
+    if result.is_ok()
+        && let Some(timing) = timing
+    {
+        timing.report(sessions.sessions, &operation);
+    }
     result.map_err(|error| error as Box<dyn std::error::Error>)
 }
 
-async fn run_session(connection: &Connection, operation: &Operation, mut stop: watch::Receiver<bool>) -> Result<()> {
+async fn run_session(
+    connection: &Connection,
+    operation: &Operation,
+    mut stop: watch::Receiver<bool>,
+) -> Result<Option<Timing>> {
     if *stop.borrow() {
-        return Ok(());
+        return Ok(None);
     }
+    let (output_error, mut output_errors) = mpsc::channel(1);
+    let timed = matches!(
+        operation,
+        Operation::Call { time: true, .. } | Operation::Publish { time: true, .. }
+    );
+    let start = timed.then(Instant::now);
     let session = tokio::select! {
         result = connection.connect() => result?,
-        _ = stop.changed() => return Ok(()),
+        _ = stop.changed() => return Ok(None),
     };
-    let (output_error, mut output_errors) = mpsc::channel(1);
+    let connected = timed.then(Instant::now);
     let result = tokio::select! {
         Some(error) = output_errors.recv() => Err(error.into()),
         result = execute(&session, operation, &output_error) => result,
         _ = stop.changed() => Ok(()),
     };
+    let finished = timed.then(Instant::now);
     let leave = session.leave().await;
     result?;
     leave?;
-    Ok(())
+    Ok(match (start, connected, finished) {
+        (Some(start), Some(connected), Some(finished)) => Some(Timing {
+            connect: start..connected,
+            work: connected..finished,
+            disconnect: finished..Instant::now(),
+        }),
+        _ => None,
+    })
 }
 
 async fn execute(session: &Session, operation: &Operation, output_error: &mpsc::Sender<io::Error>) -> Result<()> {
     match *operation {
-        Operation::Call(ref procedure, ref args, repeat, in_flight, quiet) => {
+        Operation::Call {
+            ref procedure,
+            ref args,
+            repeat,
+            in_flight,
+            quiet,
+            ..
+        } => {
             let mut calls = stream::iter(args.payloads(repeat))
                 .map(|(payload, options)| {
                     session
@@ -256,18 +372,38 @@ async fn execute(session: &Session, operation: &Operation, output_error: &mpsc::
                 }
             }
         }
-        Operation::Publish(ref topic, ref args, repeat, no_ack) => {
-            for (payload, options) in args.payloads(repeat) {
-                let request = session
+        Operation::Publish {
+            ref topic,
+            ref args,
+            repeat,
+            in_flight,
+            no_ack,
+            ..
+        } => {
+            let publications = args.payloads(repeat).map(|(payload, options)| async move {
+                let response = session
                     .publish(topic)
                     .args(payload.args)
                     .kwargs(payload.kwargs)
                     .options(options)
-                    .option("acknowledge", !no_ack);
-                if let Some(response) = request.send().await?
+                    .option("acknowledge", !no_ack)
+                    .send()
+                    .await?;
+                if let Some(response) = response
                     && let Some(error) = response.error
                 {
                     return Err(error.uri.into());
+                }
+                Result::Ok(())
+            });
+            if in_flight == 1 {
+                for publication in publications {
+                    publication.await?;
+                }
+            } else {
+                let mut pending = stream::iter(publications).buffer_unordered(in_flight as usize);
+                while let Some(result) = pending.next().await {
+                    result?;
                 }
             }
         }

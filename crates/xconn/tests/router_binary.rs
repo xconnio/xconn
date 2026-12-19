@@ -506,6 +506,7 @@ async fn calls_in_flight_are_shared_by_every_register_of_a_procedure() {
                 "--max-concurrent-sessions",
                 "2",
                 "--quiet",
+                "--time",
                 "--realm",
                 "realm",
                 "--url",
@@ -515,6 +516,26 @@ async fn calls_in_flight_are_shared_by_every_register_of_a_procedure() {
             .await
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+        assert!(output.stdout.is_empty());
+        let summary = String::from_utf8(output.stderr).unwrap();
+        let mut lines = summary.lines();
+        let mut field = |label: &str| {
+            let (name, value) = lines.next().unwrap().split_once(':').unwrap();
+            assert_eq!(name, label);
+            value.trim()
+        };
+        assert_eq!(field("Sessions"), "2");
+        assert_eq!(field("Calls"), "60");
+        let seconds = |value: &str| value.strip_suffix(" s").unwrap().parse::<f64>().unwrap();
+        let connect = seconds(field("Connect time"));
+        let calls = seconds(field("Call time"));
+        let disconnect = seconds(field("Disconnect time"));
+        let total = seconds(field("Total time"));
+        let rate = field("RPC/s").parse::<f64>().unwrap();
+        assert!(calls > 0.0 && total >= calls && total >= connect && total >= disconnect);
+        // Durations round to microseconds and throughput rounds to whole RPC/s.
+        assert!((rate * calls - 60.0).abs() <= 0.5 * calls + 0.0000005 * rate + 0.000001);
 
         // In turn, the single-session command gets about one call in three.
         let mut invoked = Vec::new();
@@ -2141,7 +2162,7 @@ iam:
 }
 
 #[tokio::test]
-async fn quiet_calls_print_nothing() {
+async fn call_output_respects_quiet_and_omits_timing_on_failure() {
     let files = Files::new();
     let (mut child, address) = start(&files.config("websocket", "msgpack")).await;
     let url = format!("ws://{address}");
@@ -2166,8 +2187,78 @@ async fn quiet_calls_print_nothing() {
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         assert_eq!(!output.stdout.is_empty(), printed);
+        assert!(output.stderr.is_empty());
     }
+
+    let failed = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+        .args(["call", "missing", "--time", "--realm", "realm", "--url", &url])
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed.status.success());
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(error.contains("no_such_procedure"), "{error}");
+    assert!(!error.contains("RPC/s"), "{error}");
 
     callee.leave().await.unwrap();
     child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn publish_reports_throughput_with_and_without_acknowledgements() {
+    let files = Files::new();
+    let (mut router, address) = start(&files.config("websocket", "msgpack")).await;
+    let url = format!("ws://{address}");
+    let subscriber = Client::default().connect(&url, "realm").await.unwrap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    subscriber
+        .subscribe("events", move |event| {
+            tx.send(event.args).unwrap();
+            std::future::ready(())
+        })
+        .await
+        .unwrap();
+
+    let publish = || {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
+        command.args(["publish", "events", "7", "--realm", "realm", "--url", &url]);
+        command
+    };
+    for flags in [&["--in-flight", "4"][..], &["--no-ack"]] {
+        let output = publish()
+            .args([
+                "--time",
+                "--sessions",
+                "2",
+                "--max-concurrent-sessions",
+                "2",
+                "--repeat",
+                "11",
+            ])
+            .args(flags)
+            .output()
+            .await
+            .unwrap();
+        let summary = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{summary}");
+        assert!(output.stdout.is_empty());
+        assert!(summary.contains("Publications:    22\n"), "{summary}");
+        assert!(summary.contains("Publish time:"));
+        assert!(summary.contains("Publications/s:"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..22 {
+                assert_eq!(events.recv().await.unwrap(), [Value::Int(7)]);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let output = publish().output().await.unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    let invalid = publish().args(["--no-ack", "--in-flight", "2"]).output().await.unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    subscriber.leave().await.unwrap();
+    router.kill().await.unwrap();
 }
