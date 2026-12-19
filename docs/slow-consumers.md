@@ -18,7 +18,7 @@ let router = Router::new().with_slow_consumer_limits(16 * 1024 * 1024, Duration:
 | --- | --- |
 | Events for a subscriber | Disconnect the subscriber with `GOODBYE` and `xconn.close.slow_consumer`. |
 | Replies to a caller | Pause reads from the caller until the replies drain. |
-| Invocations for a callee | Reject new calls with `wamp.error.unavailable`. |
+| Invocations for a callee | Send new calls to another callee of a shared registration that has room, in the order of its invocation policy. If every callee is full, reject them with `wamp.error.unavailable`. |
 
 Subscribers can reconnect after a disconnect. Publishers and other subscribers
 continue normally. The router keeps reading from a busy callee so it can
@@ -88,9 +88,3 @@ second for it to be written, and closes the connection. A client that has
 stopped reading entirely sees only the close. The session leaves its realm as
 usual, and `wamp.session.on_leave` is published. `Router::close` and session
 kills send their `GOODBYE` the same way.
-
-## TODO
-
-- Shared registrations: when one callee's queue is full, route the call to
-  another callee of the registration instead of failing it with
-  `wamp.error.unavailable`.
