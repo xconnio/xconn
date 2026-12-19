@@ -369,11 +369,14 @@ impl Registry {
         let Ok(matching) = MatchPolicy::parse(routing::option(opts, "match", "exact")) else {
             return routing::error(session, 64, request, "wamp.error.invalid_argument");
         };
-        let existing = self
-            .registrations
-            .values()
-            .find(|r| &r.procedure == procedure && r.match_policy == matching)
-            .map(|r| r.id);
+        let existing = if matching == MatchPolicy::Exact {
+            self.exact.get(procedure).copied()
+        } else {
+            self.registrations
+                .values()
+                .find(|r| &r.procedure == procedure && r.match_policy == matching)
+                .map(|r| r.id)
+        };
         let id = existing.unwrap_or_else(|| self.ids.next_id());
 
         if let Some(r) = self.registrations.get_mut(&id) {
