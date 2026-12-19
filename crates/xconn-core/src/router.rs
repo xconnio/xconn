@@ -10,7 +10,7 @@ use crate::{Error, Serializer};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -21,7 +21,7 @@ use wampproto::serializers::codec::Codec;
 use wampproto::{
     acceptor::{Acceptor, AcceptorAction},
     authenticators::server::AnonymousAuthenticator,
-    broker::Broker,
+    broker::{Broker, EventDelivery},
     dealer::ConcurrentDealer,
     messages::{
         call::Call,
@@ -58,8 +58,32 @@ const WRITE_BATCH: usize = 32;
 /// Maximum bytes per write batch. A single larger message forms its own batch.
 const WRITE_BATCH_BYTES: usize = 64 * 1024;
 
+type EventFrame = OnceLock<Result<Vec<u8>, AuthenticationError>>;
+
+struct SharedEvent {
+    message: Box<dyn Message>,
+    size: usize,
+    json: EventFrame,
+    msgpack: EventFrame,
+    cbor: EventFrame,
+}
+
+impl SharedEvent {
+    fn encode(&self, serializer: &dyn Serializer) -> Result<Vec<u8>, AuthenticationError> {
+        let encode = || serializer.serialize(self.message.as_ref());
+        let frame = match serializer.shared_event_codec() {
+            Some(Codec::Json) => &self.json,
+            Some(Codec::MsgPack) => &self.msgpack,
+            Some(Codec::Cbor) => &self.cbor,
+            None => return encode(),
+        };
+        frame.get_or_init(encode).clone()
+    }
+}
+
 /// The writer sends queued items in order and encodes messages outside the realm lock.
 enum Outgoing {
+    Event(Arc<SharedEvent>),
     Frame(Vec<u8>),
     History(Box<Result_>),
     /// The availability that a watch reports when this is written, not when it is queued.
@@ -96,6 +120,7 @@ impl Outgoing {
     /// Return true for replies to the client. EVENT, INVOCATION and INTERRUPT originate elsewhere.
     fn is_reply(&self) -> bool {
         match self {
+            Outgoing::Event(_) => false,
             Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
             Outgoing::History(_) | Outgoing::Probe(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
         }
@@ -104,6 +129,7 @@ impl Outgoing {
     /// Estimate the encoded size from the received payload and a fixed overhead.
     fn size(&self) -> usize {
         match self {
+            Outgoing::Event(event) => event.size,
             Outgoing::Frame(data) => data.len(),
             Outgoing::History(result) => 64 + result.payload.size_hint(),
             Outgoing::Probe(_) => 64,
@@ -201,8 +227,8 @@ impl Queue {
         }
         if !own
             && self.state.full()
-            && let Outgoing::Message(message) = &item
-            && matches!(message.message_type(), Value::Int(36))
+            && (matches!(item, Outgoing::Event(_))
+                || matches!(&item, Outgoing::Message(message) if message.message_type() == Value::Int(36)))
         {
             self.state.slow.store(QUEUE_FULL, Ordering::Relaxed);
             self.close(Arc::new(Goodbye {
@@ -338,6 +364,24 @@ impl Realm {
                 .map(|p| (p.uri.clone(), p.matching))
                 .collect(),
         );
+    }
+
+    fn deliver_event(&self, delivery: EventDelivery, own: bool) {
+        if let [recipient] = delivery.recipients.as_slice() {
+            let _ = self.queue(*recipient, Outgoing::Message(delivery.event.into()), own);
+            return;
+        }
+        let event = Arc::new(SharedEvent {
+            size: 64 + delivery.event.payload().map_or(0, Payload::size_hint),
+            message: delivery.event,
+            json: OnceLock::new(),
+            msgpack: OnceLock::new(),
+            cbor: OnceLock::new(),
+        });
+        let events = std::iter::repeat_n(event, delivery.recipients.len());
+        for (recipient, event) in delivery.recipients.into_iter().zip(events) {
+            let _ = self.queue(recipient, Outgoing::Event(event), own);
+        }
     }
 
     fn deliver(&self, recipient: i64, message: impl Message + 'static) -> Result<(), Error> {
@@ -679,12 +723,7 @@ impl Realm {
                 let publication = self.broker.receive_publish(id, *publish)?;
 
                 for delivery in publication.events {
-                    let event: Arc<dyn Message> = delivery.event.into();
-
-                    let events = std::iter::repeat_n(event, delivery.recipients.len());
-                    for (recipient, event) in delivery.recipients.into_iter().zip(events) {
-                        let _ = self.deliver_shared(recipient, event);
-                    }
+                    self.deliver_event(delivery, false);
                 }
 
                 if let Some(ack) = publication.ack {
@@ -1592,28 +1631,30 @@ impl Router {
                             return Ok(());
                         }
                         _ if writer_state.closing.load(Ordering::Acquire) => continue,
-                        Outgoing::Frame(data) => data,
+                        Outgoing::Frame(data) => Ok(data),
                         Outgoing::History(result) => {
                             let data = output_serializer.serialize(result.as_ref())?;
-                            if data.len() > output_peer.send_limit() {
+                            Ok(if data.len() > output_peer.send_limit() {
                                 output_serializer
                                     .serialize(&call_error(result.request_id, "io.xconn.error.history_too_large"))?
                             } else {
                                 data
-                            }
+                            })
                         }
                         Outgoing::Probe(watch) => match watch.take() {
-                            Some(result) => output_serializer.serialize(&result)?,
+                            Some(result) => output_serializer.serialize(&result),
                             None => continue,
                         },
-                        Outgoing::Message(message) => match output_serializer.serialize(message.as_ref()) {
-                            Ok(data) => data,
-                            Err(e) => {
-                                // Messages queued before this one still reach the client.
-                                write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
-                                return Err::<(), Error>(e.into());
-                            }
-                        },
+                        Outgoing::Message(message) => output_serializer.serialize(message.as_ref()),
+                        Outgoing::Event(event) => event.encode(output_serializer.as_ref()),
+                    };
+                    let data = match data {
+                        Ok(data) => data,
+                        Err(e) => {
+                            // Messages queued before this one still reach the client.
+                            write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
+                            return Err::<(), Error>(e.into());
+                        }
                     };
                     bytes += data.len();
                     batch.push(data);
@@ -1793,12 +1834,7 @@ impl Realm {
 
         if let Ok(publication) = self.broker.receive_publish(id, message) {
             for delivery in publication.events {
-                let event: Arc<dyn Message> = delivery.event.into();
-
-                let events = std::iter::repeat_n(event, delivery.recipients.len());
-                for (recipient, event) in delivery.recipients.into_iter().zip(events) {
-                    let _ = self.deliver_own(recipient, event);
-                }
+                self.deliver_event(delivery, true);
             }
         }
     }

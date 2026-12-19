@@ -5,6 +5,11 @@ By default, the router applies a limit of 16 MiB or 65,536 messages,
 whichever comes first. It counts replies to the client's own requests
 separately from other messages. A single message can exceed the byte limit.
 
+When an event has multiple recipients, writers share its encoded bytes for
+each built-in codec. Each subscriber still counts the full estimated event
+size and one message against its own limits. Custom serializers encode events
+independently unless they opt into a shared codec.
+
 In-process sessions have no queue limits. If they fall behind, the router's
 memory use can grow without bound.
 
