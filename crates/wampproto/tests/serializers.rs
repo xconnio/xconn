@@ -56,6 +56,7 @@ fn independently_encoded_messages_decode_and_reencode_in_every_format() {
             let message = serializer
                 .deserialize(wire)
                 .unwrap_or_else(|err| panic!("{serializer:?}: {fixture}: {err}"));
+            assert!(!message.wire().spilled(), "{serializer:?}: {fixture}");
             assert_eq!(message.marshal().unwrap(), values, "{serializer:?}: {fixture}");
             let decoded = serializer
                 .deserialize(serializer.serialize(message.as_ref()).unwrap())

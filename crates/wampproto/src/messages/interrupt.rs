@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 use std::any::Any;
@@ -27,8 +27,8 @@ impl Message for Interrupt {
         MESSAGE_TYPE_INTERRUPT
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        vec![Field::Int(69), Field::Int(self.request_id), Field::Dict(&self.options)]
+    fn wire(&self) -> Wire<'_> {
+        smallvec::smallvec![Field::Int(69), Field::Int(self.request_id), Field::Dict(&self.options)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

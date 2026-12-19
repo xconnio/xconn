@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 use std::any::Any;
@@ -31,23 +31,21 @@ impl Message for Hello {
         MESSAGE_TYPE_HELLO
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        crate::messages::schema::marshal_values(
-            1,
-            [
-                ("realm", Value::Str(self.realm.clone())),
-                ("authid", Value::Str(self.authid.clone())),
-                (
-                    "authmethods",
-                    Value::List(self.auth_methods.iter().cloned().map(Value::Str).collect()),
-                ),
-                ("authextra", Value::Dict(self.auth_extra.clone())),
-                ("roles", Value::Dict(self.roles.clone())),
-            ],
-        )
-        .into_iter()
-        .map(Field::Owned)
-        .collect()
+    fn wire(&self) -> Wire<'_> {
+        let details = HashMap::from([
+            ("roles".into(), Value::Dict(self.roles.clone())),
+            ("authid".into(), Value::Str(self.authid.clone())),
+            (
+                "authmethods".into(),
+                Value::List(self.auth_methods.iter().cloned().map(Value::Str).collect()),
+            ),
+            ("authextra".into(), Value::Dict(self.auth_extra.clone())),
+        ]);
+        smallvec::smallvec![
+            Field::Int(1),
+            Field::Str(&self.realm),
+            Field::Owned(Box::new(Value::Dict(details)))
+        ]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

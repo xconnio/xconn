@@ -6,6 +6,9 @@ use serde::Serialize;
 use std::any::Any;
 use std::collections::HashMap;
 
+/// ERROR with both args and kwargs is the longest WAMP message.
+pub type Wire<'a> = smallvec::SmallVec<[Field<'a>; 7]>;
+
 pub trait Message: Send + Sync {
     fn as_any(&self) -> &dyn Any;
 
@@ -24,7 +27,7 @@ pub trait Message: Send + Sync {
     }
 
     /// The message's wire fields, borrowed; serializers encode these directly.
-    fn wire(&self) -> Vec<Field<'_>>;
+    fn wire(&self) -> Wire<'_>;
 
     /// Fails only when a payload kept encoded does not decode.
     fn marshal(&self) -> Result<Vec<Value>, Error> {
@@ -37,7 +40,7 @@ pub trait Message: Send + Sync {
                 Field::List(list) => values.push(Value::List(list.to_vec())),
                 Field::Dict(dict) => values.push(Value::Dict(dict.clone())),
                 Field::Value(value) => values.push(value.clone()),
-                Field::Owned(value) => values.push(value),
+                Field::Owned(value) => values.push(*value),
                 Field::Payload(payload) => {
                     let (args, kwargs) = payload.to_parts()?;
 
@@ -71,14 +74,14 @@ pub enum Field<'a> {
     List(&'a [Value]),
     Dict(&'a HashMap<String, Value>),
     Value(&'a Value),
-    Owned(Value),
+    Owned(Box<Value>),
     #[serde(skip)]
     Payload(&'a Payload),
 }
 
 /// Append args and kwargs as the schema lays them out: args are sent empty when only kwargs exist.
 pub(crate) fn push_payload<'a>(
-    wire: &mut Vec<Field<'a>>,
+    wire: &mut Wire<'a>,
     args: &'a Option<Vec<Value>>,
     kwargs: &'a Option<HashMap<String, Value>>,
 ) {

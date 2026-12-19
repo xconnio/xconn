@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 use std::any::Any;
@@ -30,8 +30,8 @@ impl Message for Abort {
         MESSAGE_TYPE_ABORT
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        let mut wire = vec![Field::Int(3), Field::Dict(&self.details), Field::Str(&self.reason)];
+    fn wire(&self) -> Wire<'_> {
+        let mut wire = smallvec::smallvec![Field::Int(3), Field::Dict(&self.details), Field::Str(&self.reason)];
         crate::messages::message::push_payload(&mut wire, &self.args, &self.kwargs);
         wire
     }

@@ -1,7 +1,7 @@
 use crate::messages;
 use std::any::Any;
 
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 
@@ -27,8 +27,8 @@ impl Message for Subscribed {
         MESSAGE_TYPE_SUBSCRIBED
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        vec![
+    fn wire(&self) -> Wire<'_> {
+        smallvec::smallvec![
             Field::Int(33),
             Field::Int(self.request_id),
             Field::Int(self.subscription_id),
