@@ -509,12 +509,13 @@ fn dealer_cancel_modes_and_late_responses() {
             let result = route(&mut d, 2, json!([70, inv, {}, [3]]));
             assert_eq!(wire(result.message.as_ref())[4], "wamp.error.canceled");
         } else {
+            // The call ends with the caller's error, so late replies are discarded.
+            assert_eq!(d.pending_invocations().count(), 0);
             assert!(
                 d.receive_message(2, msg(json!([70,inv,{"progress":true},[2]])))
                     .unwrap()
                     .is_none()
             );
-            assert_eq!(d.pending_invocations().count(), 1);
             assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
         }
         assert_eq!(d.pending_invocations().count(), 0);
@@ -535,6 +536,8 @@ fn timeout_ends_a_call_canceled_with_kill() {
     assert_eq!(out[0].recipient, 1);
     assert_eq!(wire(out[0].message.as_ref())[4], "wamp.error.canceled");
     assert!(!d.has_call(1, 7));
+    // A callee that never replies leaves nothing behind.
+    assert_eq!(d.pending_invocations().count(), 0);
     assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
     assert!(d.receive_timeout(1, 7).unwrap().is_empty());
 }

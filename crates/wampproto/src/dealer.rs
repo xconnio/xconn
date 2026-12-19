@@ -453,10 +453,7 @@ impl Calls {
 
             if p.caller_id == session && registry.sessions.contains_key(&p.callee_id) {
                 out.push(self.interrupt(id, p.callee_id, "killnowait")?);
-            } else if p.callee_id == session
-                && registry.sessions.contains_key(&p.caller_id)
-                && !matches!(p.cancel_mode, Some(CancelMode::Skip | CancelMode::KillNoWait))
-            {
+            } else if p.callee_id == session && registry.sessions.contains_key(&p.caller_id) {
                 out.push(routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled")?);
             }
         }
@@ -668,14 +665,6 @@ impl Calls {
             return Err(Error::new("dealer: invocation belongs to another callee"));
         }
 
-        if matches!(p.cancel_mode, Some(CancelMode::Skip | CancelMode::KillNoWait)) {
-            if !progress {
-                self.finish(request);
-            }
-
-            return Ok(None);
-        }
-
         if p.cancel_mode == Some(CancelMode::Kill) {
             self.finish(request);
             return routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled").map(Some);
@@ -762,8 +751,9 @@ impl Calls {
 
         if mode != CancelMode::Kill {
             out.push(routing::error(session, 48, cancel.request_id, "wamp.error.canceled")?);
-            // The caller's request is complete, even while a late callee reply is pending.
-            self.calls.remove(&(session, cancel.request_id));
+            // The caller's request is complete. A late reply from the callee finds no invocation
+            // and is discarded.
+            self.finish(id);
         }
 
         Ok(out)
@@ -788,11 +778,8 @@ impl Calls {
         };
         // A call canceled with mode `kill` waits for its callee; the timeout ends it regardless,
         // and the callee's late reply is then discarded.
-        if let Some(pending) = self.pending.get_mut(&id)
-            && pending.cancel_mode.is_some()
-        {
-            pending.cancel_mode = Some(CancelMode::KillNoWait);
-            self.calls.remove(&(session, request_id));
+        if self.pending.get(&id).is_some_and(|p| p.cancel_mode.is_some()) {
+            self.finish(id);
             return Ok(vec![routing::error(session, 48, request_id, "wamp.error.canceled")?]);
         }
         self.receive_cancel(
