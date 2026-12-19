@@ -355,9 +355,12 @@ fn is_glob(pattern: &str) -> bool {
 /// Empty dot-components match one component. Legacy Go path globs are accepted too.
 pub fn wildcard_match(pattern: &str, uri: &str) -> bool {
     if !is_glob(pattern) {
-        let p: Vec<_> = pattern.split('.').collect();
-        let u: Vec<_> = uri.split('.').collect();
-        return p.len() == u.len() && p.iter().zip(u).all(|(p, u)| !u.is_empty() && (p.is_empty() || *p == u));
+        let mut components = uri.split('.');
+        return pattern.split('.').all(|part| {
+            components
+                .next()
+                .is_some_and(|value| !value.is_empty() && (part.is_empty() || part == value))
+        }) && components.next().is_none();
     }
 
     let Some(p) = glob(pattern) else { return false };
