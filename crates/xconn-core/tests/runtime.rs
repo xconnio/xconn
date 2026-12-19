@@ -1643,3 +1643,45 @@ async fn rawsocket_accepts_ipv6_literals() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual connection storm benchmark"]
+async fn connection_storm() {
+    for method in ["warmup", "anonymous", "ticket"] {
+        let router = Router::new();
+        router
+            .add_realm(
+                "realm",
+                RealmConfig {
+                    authentication: Arc::new(|| Box::new(Policy)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let server = Server::rawsocket(router, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let uri = format!("rs://{}", server.local_addr);
+        let start = std::time::Instant::now();
+        let results = futures_util::future::join_all((0..2000).map(|_| {
+            let authenticator: Box<dyn ClientAuthenticator + Send + Sync> = if method == "ticket" {
+                Box::new(TicketAuthenticator::new("user", "secret", HashMap::new()))
+            } else {
+                auth()
+            };
+            let uri = &uri;
+            async move {
+                Client::new(Box::new(Codec::Json), authenticator)
+                    .connect(uri, "realm")
+                    .await
+            }
+        }))
+        .await;
+        let elapsed = start.elapsed();
+        let accepted = results.iter().filter(|r| r.is_ok()).count();
+        println!(
+            "{method}: {accepted}/2000 in {elapsed:?}, {:.0} sessions/s",
+            accepted as f64 / elapsed.as_secs_f64()
+        );
+        assert_eq!(accepted, 2000);
+        futures_util::future::join_all(results.iter().flatten().map(|session| session.leave())).await;
+    }
+}

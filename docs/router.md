@@ -46,6 +46,36 @@ Call it from another terminal:
 xconn call com.example.echo hello
 ```
 
+## Connection bursts
+
+Each TCP listener requests a backlog of 4,096 connections. The operating system
+may enforce a lower limit. When 256 handshakes are in progress, the listener
+pauses accepting connections, leaving new arrivals in the operating system's
+queue. Once that queue fills, clients may time out or need to retry.
+
+For RawSocket and WebSocket, a slot covers transport setup through WAMP
+authentication and realm resolution. For Yamux it covers connection setup,
+including TLS when enabled. Individual Yamux streams use their own handshake
+path. The CLI applies the same handshake limit to Unix sockets.
+
+Established connections do not consume handshake slots. The CLI imposes
+no fixed limit on live connections, so size the process file descriptor limit
+and available memory for the expected number of clients.
+
+To measure a burst against the core RawSocket listener on Linux, allow enough
+file descriptors for both ends of 2,000 connections and run:
+
+```sh
+ulimit -n 16384
+cargo test --release --locked -p xconn-core --all-features --test runtime connection_storm -- --ignored --nocapture
+```
+
+After a warmup burst, the test times 2,000 concurrent JSON clients from startup
+through receipt of WELCOME. Five local runs on Linux with four Tokio workers
+and an Intel Core i9-14900K yielded median rates of 44,798 anonymous sessions/s
+and 40,467 ticket sessions/s. All connections succeeded. These loopback rates
+include client work and exclude TLS, network latency and external credential lookups.
+
 ## Next steps
 
 - [Try the examples](rpc.md)

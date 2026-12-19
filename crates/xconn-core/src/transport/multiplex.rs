@@ -62,7 +62,7 @@ pub(crate) async fn serve_stream(
                 return Err(Error::new("serializer disabled"));
             }
             router
-                .accept_transport(framed(stream), Box::new(codec), transport)
+                .accept_transport(framed(stream), Box::new(codec), transport, None)
                 .await
         }
         #[cfg(feature = "rpc-streams")]

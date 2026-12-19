@@ -298,7 +298,7 @@ impl StreamListener {
         let tls = config.tls.as_ref().map(tls_config).transpose()?.map(TlsAcceptor::from);
         let (socket, address, unix_path) = match config.listener.as_str() {
             "tcp" => {
-                let socket = tokio::net::TcpListener::bind(&config.address).await?;
+                let socket = xconn::server::bind_tcp(&config.address).await?;
                 let address = socket.local_addr()?.to_string();
                 (Socket::Tcp(socket), address, None)
             }
@@ -318,7 +318,7 @@ impl StreamListener {
         let config = config.clone();
         let task = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
-            let capacity = Arc::new(tokio::sync::Semaphore::new(1024));
+            let handshakes = Arc::new(tokio::sync::Semaphore::new(xconn::server::MAX_PENDING_HANDSHAKES));
 
             loop {
                 tokio::select! {
@@ -327,7 +327,10 @@ impl StreamListener {
                         break;
                     }
                     Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
-                    incoming = socket.accept() => {
+                    (handshake, incoming) = async {
+                        let permit = handshakes.clone().acquire_owned().await.unwrap();
+                        (permit, socket.accept().await)
+                    } => {
                         let stream = match incoming {
                             Ok(stream) => stream,
                             Err(error) => {
@@ -335,14 +338,10 @@ impl StreamListener {
                                 break;
                             }
                         };
-                        let Ok(permit) = capacity.clone().try_acquire_owned() else {
-                            continue;
-                        };
                         let router = router.clone();
                         let config = config.clone();
                         let tls = tls.clone();
                         sessions.spawn(async move {
-                            let _permit = permit;
                             let establish = async {
                                 let stream: BoxStream = if let Some(tls) = tls {
                                     Box::new(tls.accept(stream).await?)
@@ -368,10 +367,11 @@ impl StreamListener {
 
                             match tokio::time::timeout(Duration::from_secs(10), establish).await {
                                 Ok(Ok(Established::Yamux(stream))) => {
+                                    drop(handshake);
                                     let _ = xconn::yamux::serve_with_serializers(router, stream, &codecs(&config)).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
-                                    let _ = router.accept(peer, Box::new(codec)).await;
+                                    let _ = router.accept_with_permit(peer, Box::new(codec), Some(handshake)).await;
                                 }
                                 Ok(Err(error)) => tracing::debug!(%error,"connection handshake rejected"),
                                 Err(_) => tracing::debug!("connection handshake timed out"),

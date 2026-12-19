@@ -61,3 +61,33 @@ async fn oversized_incoming_frame_rejected_before_payload_read() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn stalled_hello_holds_a_handshake_slot_until_disconnect() {
+    use tokio::{net::TcpStream, time::timeout};
+    use xconn_core::{
+        router::Router,
+        server::{MAX_PENDING_HANDSHAKES, Server},
+    };
+
+    let server = Server::rawsocket(Router::new(), "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let connect = || async {
+        let stream = TcpStream::connect(server.local_addr).await.unwrap();
+        client_handshake(Box::new(stream), Codec::Json).await.unwrap()
+    };
+    timeout(Duration::from_secs(5), async {
+        let mut stalled = Vec::new();
+        for _ in 0..MAX_PENDING_HANDSHAKES {
+            stalled.push(connect().await);
+        }
+        let pending = connect();
+        tokio::pin!(pending);
+        assert!(timeout(Duration::from_millis(100), &mut pending).await.is_err());
+        stalled.pop();
+        pending.await;
+    })
+    .await
+    .unwrap();
+}
