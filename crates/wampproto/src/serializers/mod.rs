@@ -11,6 +11,7 @@ mod json;
 #[cfg(feature = "msgpack")]
 mod msgpack;
 pub mod serializer;
+mod short;
 
 /// Payload serializer ID for unencoded binary data.
 pub const NONE_SERIALIZER_ID: u8 = 0;
