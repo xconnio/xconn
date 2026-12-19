@@ -69,8 +69,22 @@ impl Format for MsgPack {
         let Ok(len) = rmp::decode::read_array_len(&mut reader) else {
             return Ok(None);
         };
+        // The borrowed deserializer hides its position. A slice reader lets us
+        // locate the payload and reuse one decoder for all header fields.
+        let mut decoder = rmp_serde::Deserializer::new(reader);
+        decoder.set_max_depth(DEPTH - 1);
         let mut pos = frame.len() - reader.len();
-        frame::binary_header(frame, len as usize, &mut pos, value)
+        frame::binary_header(frame, len as usize, &mut pos, |frame, pos| {
+            // Read topics and procedures directly without a temporary string buffer.
+            let value = if let Ok((text, rest)) = rmp::decode::read_str_from_slice(*decoder.get_ref()) {
+                *decoder.get_mut() = rest;
+                Value::Str(text.into())
+            } else {
+                Value::deserialize(&mut decoder).map_err(error)?
+            };
+            *pos = frame.len() - decoder.get_ref().len();
+            Ok(value)
+        })
     }
 
     fn elements(bytes: &[u8], count: usize) -> Result<Vec<Value>, Error> {
