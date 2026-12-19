@@ -30,6 +30,10 @@ per caller session. The router distributes calls among registered callees in
 round-robin order. Set `--max-concurrent-sessions` as well as `--sessions`
 to run caller sessions concurrently. Both default to one.
 
+For a single `ws://` caller with `--quiet` and more than one call in flight,
+the CLI runs sending and receiving on the same thread to reduce wakeups between
+workers. In this case, `TOKIO_WORKER_THREADS` has no effect on the caller.
+
 Use `xconn call --time` to report session and call counts, connect time, call time,
 disconnect time, total time and aggregate RPC/s on stderr after a successful run.
 RPC/s divides the total calls by the time from the first session starting its
