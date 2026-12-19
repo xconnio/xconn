@@ -2173,13 +2173,15 @@ async fn call_output_respects_quiet_and_omits_timing_on_failure() {
         .await
         .unwrap();
 
-    for (quiet, printed) in [(false, true), (true, false)] {
+    for (flags, printed) in [
+        (&[][..], true),
+        (&["--quiet"][..], false),
+        (&["--quiet", "--in-flight", "2"][..], false),
+    ] {
         let mut args = vec![
             "call", "echo", "hello", "--repeat", "3", "--realm", "realm", "--url", &url,
         ];
-        if quiet {
-            args.push("--quiet");
-        }
+        args.extend_from_slice(flags);
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
             .args(args)
             .output()

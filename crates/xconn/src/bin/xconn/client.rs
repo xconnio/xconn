@@ -242,8 +242,7 @@ fn timing_spans_overlapping_sessions_in_completion_order() {
     assert_eq!(timing.disconnect, at(5)..at(8));
 }
 
-#[tokio::main]
-pub async fn run(
+pub fn run(
     connection: Connection,
     operation: Operation,
     sessions: Option<Sessions>,
@@ -252,10 +251,30 @@ pub async fn run(
         sessions: 1,
         max_concurrent_sessions: 1,
     });
+    // Keep the WebSocket reader and caller on the same thread to avoid cross-worker wakeups.
+    let mut runtime = if sessions.sessions == 1
+        && matches!(operation, Operation::Call { in_flight, quiet: true, .. } if in_flight > 1)
+        && url::Url::parse(&connection.url).is_ok_and(|url| url.scheme() == "ws")
+    {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    runtime
+        .enable_all()
+        .build()?
+        .block_on(run_sessions(connection, operation, sessions))
+}
+
+async fn run_sessions(
+    connection: Connection,
+    operation: Operation,
+    sessions: Sessions,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let listening = matches!(operation, Operation::Register(..) | Operation::Subscribe(..));
     let (shutdown, stop) = watch::channel(false);
     let (connection, operation) = (Arc::new(connection), Arc::new(operation));
-    // Each session is a task of its own, so sessions run on all worker threads.
+    // Separate tasks let concurrent sessions run on different workers.
     let mut tasks = stream::iter(0..sessions.sessions)
         .take_while(|_| ready(!*stop.borrow()))
         .map(|_| {
