@@ -282,6 +282,10 @@ impl History {
 pub struct Broker {
     sessions: HashMap<i64, SessionDetails>,
     subscriptions: BTreeMap<i64, Subscription>,
+    /// Exact subscriptions by topic, so publications skip unrelated exact subscriptions.
+    exact: HashMap<String, i64>,
+    /// Prefix and wildcard subscriptions, which every publication still checks.
+    patterns: BTreeSet<i64>,
     ids: SessionScopeIDGenerator,
     disclose: bool,
     history: History,
@@ -304,6 +308,15 @@ fn identity_allowed(identities: &Identities, session: &SessionDetails) -> bool {
     }
 
     true
+}
+
+/// Remove a subscription that has lost its last subscriber from the topic indexes.
+fn unindex(exact: &mut HashMap<String, i64>, patterns: &mut BTreeSet<i64>, s: &Subscription) {
+    if s.match_policy == MatchPolicy::Exact {
+        exact.remove(&s.topic);
+    } else {
+        patterns.remove(&s.id);
+    }
 }
 
 impl Broker {
@@ -331,20 +344,40 @@ impl Broker {
             if s.subscribers.remove(&id) {
                 left.push((s.id, s.subscribers.len()));
             }
+            if s.subscribers.is_empty() {
+                unindex(&mut self.exact, &mut self.patterns, s);
+            }
             !s.subscribers.is_empty()
         });
         Ok(left)
     }
 
     pub fn has_subscription(&self, topic: &str) -> bool {
-        self.subscriptions.values().any(|s| s.topic == topic)
+        self.exact.contains_key(topic)
+            || self
+                .patterns
+                .iter()
+                .any(|id| self.subscriptions.get(id).is_some_and(|s| s.topic == topic))
+    }
+
+    /// The subscriptions that cover `topic`, in subscription ID order.
+    fn matching<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a Subscription> {
+        let exact = self.exact.get(topic).copied();
+        let split = exact.unwrap_or(i64::MAX);
+        let pattern = move |id: &i64| {
+            self.subscriptions
+                .get(id)
+                .filter(|s| s.match_policy.matches(&s.topic, topic))
+        };
+        self.patterns
+            .range(..split)
+            .filter_map(pattern)
+            .chain(exact.and_then(|id| self.subscriptions.get(&id)))
+            .chain(self.patterns.range(split..).filter_map(pattern))
     }
 
     fn matching_subscribers<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a BTreeSet<i64>> {
-        self.subscriptions
-            .values()
-            .filter(move |s| s.match_policy.matches(&s.topic, topic))
-            .map(|s| &s.subscribers)
+        self.matching(topic).map(|s| &s.subscribers)
     }
 
     /// The sessions with a subscription, of any match policy, that covers `topic`.
@@ -568,12 +601,24 @@ impl Broker {
                 Ok(p) => p,
                 Err(_) => return routing::error(session, 32, request, "wamp.error.invalid_argument"),
             };
-            let existing = self
-                .subscriptions
-                .values()
-                .find(|s| s.topic == subscribe.topic && s.match_policy == policy)
-                .map(|s| s.id);
-            let id = existing.unwrap_or_else(|| self.ids.next_id());
+            let existing = if policy == MatchPolicy::Exact {
+                self.exact.get(&subscribe.topic).copied()
+            } else {
+                self.patterns.iter().copied().find(|id| {
+                    self.subscriptions
+                        .get(id)
+                        .is_some_and(|s| s.topic == subscribe.topic && s.match_policy == policy)
+                })
+            };
+            let id = existing.unwrap_or_else(|| {
+                let id = self.ids.next_id();
+                if policy == MatchPolicy::Exact {
+                    self.exact.insert(subscribe.topic.clone(), id);
+                } else {
+                    self.patterns.insert(id);
+                }
+                id
+            });
             let s = self.subscriptions.entry(id).or_insert_with(|| Subscription {
                 id,
                 topic: subscribe.topic.clone(),
@@ -599,6 +644,7 @@ impl Broker {
             }
 
             if sub.subscribers.is_empty() {
+                unindex(&mut self.exact, &mut self.patterns, sub);
                 self.subscriptions.remove(&id);
             }
 
@@ -642,11 +688,7 @@ impl Broker {
             .iter()
             .any(|(excluded, eligible)| excluded.is_some() || eligible.is_some());
 
-        for s in self
-            .subscriptions
-            .values()
-            .filter(|s| s.match_policy.matches(&s.topic, &publish.topic))
-        {
+        for s in self.matching(&publish.topic) {
             let recipients = s
                 .subscribers
                 .iter()
