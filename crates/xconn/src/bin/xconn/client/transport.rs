@@ -253,7 +253,11 @@ fn host_and_port(url: &Url) -> Result<(&str, u16)> {
         return Err("The router URL cannot contain user information or a fragment".into());
     }
     let host = url.host_str().ok_or("The router URL requires a host")?;
-    let port = url.port().ok_or("The router URL requires a port")?;
+    // QUIC defaults to UDP 443, the HTTP/3 port.
+    let port = url
+        .port()
+        .or((url.scheme() == "quic").then_some(443))
+        .ok_or("The router URL requires a port")?;
     Ok((host.trim_matches(['[', ']']), port))
 }
 
@@ -275,4 +279,18 @@ async fn connect_quic(url: &Url, mut tls: ClientConfig) -> Result<quic::Connecti
         }
     }
     Err(last_error.ok_or("Router host resolved to no addresses")?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_and_port;
+    use url::Url;
+
+    #[test]
+    fn quic_urls_default_to_port_443() {
+        let port = |url: &str| host_and_port(&Url::parse(url).unwrap()).map(|(_, port)| port).ok();
+        assert_eq!(port("quic://example.com"), Some(443));
+        assert_eq!(port("quic://example.com:8081"), Some(8081));
+        assert_eq!(port("rs://example.com"), None);
+    }
 }

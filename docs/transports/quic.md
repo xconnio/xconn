@@ -144,3 +144,6 @@ listen:
 ```
 
 Remember to open the port for UDP in your firewall.
+
+A `quic://` URL without a port uses UDP 443, so the `xconn` CLI reaches a router that serves
+QUIC on 443 at `quic://example.com`.
