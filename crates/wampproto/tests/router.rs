@@ -683,6 +683,9 @@ fn matching_handles_components_and_legacy_globs() {
     use wampproto::routing::wildcard_match;
     assert!(wildcard_match("foo..method", "foo.bar.method"));
     assert!(!wildcard_match("foo..method", "foo.bar.baz.method"));
+    assert!(!wildcard_match("foo..method", "foo.bar.method.extra"));
+    assert!(!wildcard_match("foo..method", "foo.bar"));
+    assert!(!wildcard_match("foo..method", "foo..method"));
     assert!(wildcard_match("foo.*method", "foo.bar.method"));
     assert!(!wildcard_match("foo.*", "foo.a/b"));
     assert!(!wildcard_match("?", ""));
