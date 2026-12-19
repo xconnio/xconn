@@ -318,7 +318,7 @@ impl StreamListener {
         let config = config.clone();
         let task = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
-            let handshakes = Arc::new(tokio::sync::Semaphore::new(xconn::server::MAX_PENDING_HANDSHAKES));
+            let handshakes = Arc::new(tokio::sync::Semaphore::new(router.max_pending_handshakes()));
 
             loop {
                 tokio::select! {

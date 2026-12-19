@@ -70,16 +70,19 @@ async fn stalled_hello_holds_a_handshake_slot_until_disconnect() {
         server::{MAX_PENDING_HANDSHAKES, Server},
     };
 
-    let server = Server::rawsocket(Router::new(), "127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    assert_eq!(Router::new().max_pending_handshakes(), MAX_PENDING_HANDSHAKES);
+    for limit in [0, usize::MAX] {
+        assert!(Router::new().with_max_pending_handshakes(limit).is_err());
+    }
+    let router = Router::new().with_max_pending_handshakes(2).unwrap();
+    let server = Server::rawsocket(router, "127.0.0.1:0".parse().unwrap()).await.unwrap();
     let connect = || async {
         let stream = TcpStream::connect(server.local_addr).await.unwrap();
         client_handshake(Box::new(stream), Codec::Json).await.unwrap()
     };
     timeout(Duration::from_secs(5), async {
         let mut stalled = Vec::new();
-        for _ in 0..MAX_PENDING_HANDSHAKES {
+        for _ in 0..2 {
             stalled.push(connect().await);
         }
         let pending = connect();
