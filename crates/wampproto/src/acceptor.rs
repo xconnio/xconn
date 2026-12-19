@@ -10,16 +10,17 @@ use crate::{
     },
     idgen::generate_session_id,
     messages::{
+        abort::Abort,
         authenticate::Authenticate,
+        challenge::Challenge,
         hello::Hello,
         message::Message,
         types::{Error, Value},
     },
-    routing,
     serializers::serializer::Serializer,
     types::SessionDetails,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptorState {
@@ -125,13 +126,12 @@ impl Acceptor {
         self.state = AcceptorState::Aborted;
         self.response = None;
         self.challenge.clear();
-        routing::make(
-            3,
-            BTreeMap::from([
-                ("details".into(), Value::Dict(HashMap::new())),
-                ("reason".into(), Value::Str(reason.into())),
-            ]),
-        )
+        Ok(Box::new(Abort {
+            details: HashMap::new(),
+            reason: reason.into(),
+            args: None,
+            kwargs: None,
+        }))
     }
 
     fn welcome(
@@ -244,13 +244,10 @@ impl Acceptor {
         extra.insert("challenge".into(), Value::Str(self.challenge.clone()));
         self.response = Some(response);
         self.state = AcceptorState::ChallengeSent;
-        routing::make(
-            4,
-            BTreeMap::from([
-                ("authmethod".into(), Value::Str(method)),
-                ("extra".into(), Value::Dict(extra)),
-            ]),
-        )
+        Ok(Box::new(Challenge {
+            auth_method: method,
+            extra,
+        }))
     }
 
     pub fn begin_message(&mut self, message: &dyn Message) -> Result<AcceptorAction, Error> {
@@ -279,10 +276,8 @@ impl Acceptor {
             return Err(Error::new("authentication policy is pending"));
         }
 
-        let (code, _) = routing::fields(message)?;
-
-        match code {
-            1 => {
+        match message.message_type() {
+            Value::Int(1) => {
                 if self.state != AcceptorState::None {
                     return Err(Error::new("unexpected HELLO"));
                 }
@@ -333,14 +328,10 @@ impl Acceptor {
 
                 if method == "ticket" {
                     self.state = AcceptorState::ChallengeSent;
-                    return routing::make(
-                        4,
-                        BTreeMap::from([
-                            ("authmethod".into(), Value::Str(method)),
-                            ("extra".into(), Value::Dict(HashMap::new())),
-                        ]),
-                    )
-                    .map(AcceptorAction::Send);
+                    return Ok(AcceptorAction::Send(Box::new(Challenge {
+                        auth_method: method,
+                        extra: HashMap::new(),
+                    })));
                 }
 
                 self.pending_extra.clear();
@@ -348,7 +339,7 @@ impl Acceptor {
                 Ok(AcceptorAction::Authenticate(request))
             }
 
-            5 => {
+            Value::Int(5) => {
                 if self.state != AcceptorState::ChallengeSent {
                     return Err(Error::new("unexpected AUTHENTICATE"));
                 }

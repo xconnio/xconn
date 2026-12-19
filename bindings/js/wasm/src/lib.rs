@@ -430,7 +430,9 @@ impl RawSocketFraming {
             return Err(error("message exceeds peer limit"));
         }
         let kind = rawsocket::Message::from_u8(kind).ok_or_else(|| error("invalid RawSocket frame kind"))?;
-        rawsocket::try_send_message_header(&rawsocket::MessageHeader::new(kind, length)).map_err(error)
+        rawsocket::try_send_message_header(&rawsocket::MessageHeader::new(kind, length))
+            .map(Vec::from)
+            .map_err(error)
     }
 
     pub fn parse_header(&self, data: &[u8]) -> Result<Vec<u32>, JsValue> {

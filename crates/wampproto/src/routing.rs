@@ -2,16 +2,12 @@
 use crate::messages::payload::Payload;
 use crate::messages::{
     message::Message,
-    schema,
     types::{Error, Value},
 };
-use crate::serializers::helpers::to_message;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 mod index;
 pub(crate) use index::RouteIndex;
-
-pub type Fields = BTreeMap<String, Value>;
 
 pub struct RoutedMessage {
     pub message: Box<dyn Message>,
@@ -22,23 +18,6 @@ impl RoutedMessage {
     pub(crate) fn new(recipient: i64, message: Box<dyn Message>) -> Self {
         Self { recipient, message }
     }
-}
-
-pub(crate) fn fields(message: &dyn Message) -> Result<(i64, Fields), Error> {
-    let code = schema::WireValue::integer(&message.message_type()).ok_or_else(|| Error::new("invalid message type"))?;
-    let spec = schema::schema(code).ok_or_else(|| Error::new("unknown message type"))?;
-    let fields = spec
-        .parse(&Value::List(message.marshal()?))
-        .map_err(|e| Error::new(e.join("; ")))?;
-    Ok((code, fields))
-}
-
-pub(crate) fn make(code: i64, fields: Fields) -> Result<Box<dyn Message>, Error> {
-    let spec = schema::schema(code).ok_or_else(|| Error::new("unknown message type"))?;
-    let Value::List(wire) = spec.marshal(&Value::Null, &fields) else {
-        unreachable!()
-    };
-    to_message(wire)
 }
 
 pub(crate) fn flag(d: &HashMap<String, Value>, key: &str) -> bool {

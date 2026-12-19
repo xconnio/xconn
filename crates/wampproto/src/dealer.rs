@@ -1,6 +1,6 @@
 //! Sans-I/O RPC registration, dispatch, progress, and cancellation.
 //!
-//! Hosts must assign session IDs themselves. Both dealers use a fast hash
+//! Hosts must assign session IDs themselves. The dealer uses a fast hash
 //! for session and invocation IDs and the standard hash for client request IDs.
 use crate::messages::payload::Payload;
 use crate::{
@@ -58,14 +58,14 @@ impl InvocationPolicy {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Registration {
     pub id: i64,
     pub procedure: String,
     pub match_policy: MatchPolicy,
     pub invocation_policy: InvocationPolicy,
     pub callees: Vec<i64>,
-    next: Arc<AtomicUsize>,
+    next: AtomicUsize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,76 +144,12 @@ struct Registry {
 
 #[derive(Default)]
 struct Calls {
-    // Zero selects the standalone dealer's existing session counter.
     next_invocation: i64,
     pending: IdMap<PendingInvocation>,
     by_callee: IdMap<Vec<i64>>,
     // Once a caller uses progressive input, older inactive IDs are continuations.
     // One watermark per session avoids unbounded or expiring call tombstones.
     caller_requests: IdMap<CallerRequests>,
-}
-
-#[derive(Default)]
-pub struct Dealer {
-    registry: Registry,
-    calls: Calls,
-}
-
-impl Dealer {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
-        self.add_shared_session(Arc::new(details))
-    }
-
-    pub fn add_shared_session(&mut self, details: Arc<SessionDetails>) -> Result<(), Error> {
-        self.registry.add_session(details)
-    }
-
-    /// Returns errors and interrupts for affected peers.
-    pub fn remove_session(&mut self, session: i64) -> Result<Vec<RoutedMessage>, Error> {
-        self.registry.remove_session(session)?;
-        self.calls.remove_session(&self.registry, session)
-    }
-
-    pub fn has_procedure(&self, procedure: &str) -> bool {
-        self.registry.index.contains(procedure)
-    }
-
-    pub fn auto_disclose_caller(&mut self, disclose: bool) {
-        self.registry.disclose = disclose;
-    }
-
-    pub fn registrations(&self) -> impl Iterator<Item = &Registration> {
-        self.registry.registrations.values()
-    }
-
-    pub fn pending_invocations(&self) -> impl Iterator<Item = (&i64, &PendingInvocation)> {
-        self.calls.pending.iter()
-    }
-
-    pub fn receive_message(&mut self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
-        if matches!(message.message_type(), Value::Int(64 | 66)) {
-            return self.registry.registration(session, message).map(Some);
-        }
-        self.calls.receive_message(&self.registry, session, message, &|_| true)
-    }
-
-    pub fn receive_cancel(&mut self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
-        self.calls.receive_cancel(&self.registry, session, cancel)
-    }
-
-    /// Returns true while the caller has an outstanding request with this ID.
-    pub fn has_call(&self, session: i64, request_id: i64) -> bool {
-        self.calls.has_call(session, request_id)
-    }
-
-    /// Cancels the request if it has not already ended.
-    pub fn receive_timeout(&mut self, session: i64, request_id: i64) -> Result<Vec<RoutedMessage>, Error> {
-        self.calls.receive_timeout(&self.registry, session, request_id)
-    }
 }
 
 // A caller and all of its outstanding requests belong to one shard. The low
@@ -441,7 +377,7 @@ impl Registry {
                     match_policy: matching,
                     invocation_policy: policy,
                     callees: vec![session],
-                    next: Arc::default(),
+                    next: AtomicUsize::new(0),
                 },
             );
         }
@@ -645,16 +581,11 @@ impl Calls {
                     .find(|&callee| ready(callee))
                     .unwrap_or(r.callees[index])
             };
-            let invocation = if self.next_invocation == 0 {
-                registry.ids.next_id()
-            } else {
-                let id = self.next_invocation;
-                self.next_invocation += SHARDS as i64;
-                if self.next_invocation > crate::idgen::ID_MAX {
-                    self.next_invocation -= crate::idgen::ID_MAX;
-                }
-                id
-            };
+            let invocation = self.next_invocation;
+            self.next_invocation += SHARDS as i64;
+            if self.next_invocation > crate::idgen::ID_MAX {
+                self.next_invocation -= crate::idgen::ID_MAX;
+            }
             let incoming = self.by_callee.entry(callee).or_default();
             let p = PendingInvocation {
                 callee_index: incoming.len(),

@@ -29,6 +29,11 @@ pub trait WireValue: Clone {
 
     fn member(&self, key: &str) -> Option<Self>;
 
+    /// Runs `f` on a member without copying it, where the value allows that.
+    fn member_with<R>(&self, key: &str, f: impl FnOnce(Option<&Self>) -> R) -> R {
+        f(self.member(key).as_ref())
+    }
+
     fn keys(&self) -> Vec<Self>;
 
     fn null(&self) -> Self;
@@ -425,26 +430,30 @@ fn roles_error<V: WireValue>(value: &V, index: usize, name: &str) -> Option<Stri
         ));
     }
 
-    let allowed = format!(
-        "[{}]",
-        ROLES
-            .iter()
-            .map(|role| format!("'{role}'"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let allowed = || {
+        format!(
+            "[{}]",
+            ROLES
+                .iter()
+                .map(|role| format!("'{role}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     let keys = value.keys();
 
     if keys.is_empty() {
         return Some(format!(
-            "{name}: value at index {index} for roles key must be in {allowed} but was empty"
+            "{name}: value at index {index} for roles key must be in {} but was empty",
+            allowed()
         ));
     }
 
     for key in keys {
         if key.kind() != Kind::Str || !ROLES.contains(&key.display().as_str()) {
             return Some(format!(
-                "{name}: value at index {index} for roles key must be in {allowed} but was {}",
+                "{name}: value at index {index} for roles key must be in {} but was {}",
+                allowed(),
                 key.display()
             ));
         }
@@ -453,57 +462,84 @@ fn roles_error<V: WireValue>(value: &V, index: usize, name: &str) -> Option<Stri
     None
 }
 
+const HELLO_DETAILS: &[(&str, Kind)] = &[
+    ("authid", Kind::Str),
+    ("authrole", Kind::Str),
+    ("authmethods", Kind::List),
+    ("roles", Kind::Dict),
+    ("authextra", Kind::Dict),
+];
+
+const WELCOME_DETAILS: &[(&str, Kind)] = &[
+    ("roles", Kind::Dict),
+    ("authid", Kind::Str),
+    ("authrole", Kind::Str),
+    ("authextra", Kind::Dict),
+    ("authmethod", Kind::Str),
+];
+
+fn detail_keys(welcome: bool) -> &'static [(&'static str, Kind)] {
+    if welcome { WELCOME_DETAILS } else { HELLO_DETAILS }
+}
+
+/// The error for detail `key` of `details`, which must have `kind`; `entry` is None when the key is absent.
+fn detail_error<V: WireValue>(
+    details: &V,
+    entry: Option<&V>,
+    (key, kind): (&str, Kind),
+    index: usize,
+    name: &str,
+) -> Option<String> {
+    if key == "roles" {
+        return match entry {
+            Some(entry) => roles_error(entry, index, name),
+            None => roles_error(&details.null(), index, name),
+        };
+    }
+
+    let entry = entry?;
+    if entry.kind() == Kind::Null || entry.kind() == kind {
+        return None;
+    }
+
+    let expected = match kind {
+        Kind::Str => "string",
+        Kind::List => "list",
+        _ => "dict",
+    };
+    Some(format!(
+        "{name}: value at index {index} for key '{key}' must be of type '{expected}' but was {}",
+        entry.type_name()
+    ))
+}
+
+/// Validate HELLO or WELCOME details without copying them.
+fn detail_errors<V: WireValue>(value: &V, index: usize, name: &str, welcome: bool) -> Vec<String> {
+    if let Some(error) = validate_type(value, Kind::Dict, index, name) {
+        return vec![error];
+    }
+
+    detail_keys(welcome)
+        .iter()
+        .filter_map(|&(key, kind)| value.member_with(key, |entry| detail_error(value, entry, (key, kind), index, name)))
+        .collect()
+}
+
 pub fn detail_fields<V: WireValue>(
     value: &V,
     index: usize,
     name: &str,
     welcome: bool,
 ) -> (BTreeMap<String, V>, Vec<String>) {
+    let errors = detail_errors(value, index, name, welcome);
     let mut fields = BTreeMap::new();
-    let mut errors = Vec::new();
 
-    if let Some(error) = validate_type(value, Kind::Dict, index, name) {
-        return (fields, vec![error]);
+    if value.kind() != Kind::Dict {
+        return (fields, errors);
     }
 
-    let keys: &[(&str, Kind)] = if welcome {
-        &[
-            ("roles", Kind::Dict),
-            ("authid", Kind::Str),
-            ("authrole", Kind::Str),
-            ("authextra", Kind::Dict),
-            ("authmethod", Kind::Str),
-        ]
-    } else {
-        &[
-            ("authid", Kind::Str),
-            ("authrole", Kind::Str),
-            ("authmethods", Kind::List),
-            ("roles", Kind::Dict),
-            ("authextra", Kind::Dict),
-        ]
-    };
-
-    for &(key, kind) in keys {
-        let entry = value.member(key).unwrap_or_else(|| value.null());
-
-        if key == "roles" {
-            if let Some(error) = roles_error(&entry, index, name) {
-                errors.push(error);
-            }
-        } else if entry.kind() != Kind::Null && entry.kind() != kind {
-            let expected = match kind {
-                Kind::Str => "string",
-                Kind::List => "list",
-                _ => "dict",
-            };
-            errors.push(format!(
-                "{name}: value at index {index} for key '{key}' must be of type '{expected}' but was {}",
-                entry.type_name()
-            ));
-        }
-
-        fields.insert(key.into(), entry);
+    for &(key, _) in detail_keys(welcome) {
+        fields.insert(key.into(), value.member(key).unwrap_or_else(|| value.null()));
     }
 
     fields.insert("details".into(), value.clone());
@@ -517,7 +553,7 @@ pub fn validate_rule<V: WireValue>(value: &V, rule: Rule, index: usize, name: &s
         Rule::Str => validate_type(value, Kind::Str, index, name),
         Rule::Dict | Rule::OptionalDict => validate_type(value, Kind::Dict, index, name),
         Rule::OptionalList => validate_type(value, Kind::List, index, name),
-        Rule::Hello | Rule::Welcome => return detail_fields(value, index, name, matches!(rule, Rule::Welcome)).1,
+        Rule::Hello | Rule::Welcome => return detail_errors(value, index, name, matches!(rule, Rule::Welcome)),
     };
     error.into_iter().collect()
 }
@@ -689,6 +725,13 @@ impl WireValue for super::types::Value {
             values.get(key).cloned()
         } else {
             None
+        }
+    }
+
+    fn member_with<R>(&self, key: &str, f: impl FnOnce(Option<&Self>) -> R) -> R {
+        match self {
+            Self::Dict(values) => f(values.get(key)),
+            _ => f(None),
         }
     }
 

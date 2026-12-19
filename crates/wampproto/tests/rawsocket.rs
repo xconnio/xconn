@@ -46,7 +46,7 @@ fn headers_use_three_byte_big_endian_lengths_for_data_ping_and_pong() {
             (0x123456, [0x12, 0x34, 0x56]),
             (0xffffff, [255, 255, 255]),
         ] {
-            let wire = vec![kind as u8, bytes[0], bytes[1], bytes[2]];
+            let wire = [kind as u8, bytes[0], bytes[1], bytes[2]];
             assert_eq!(rawsocket::send_message_header(&MessageHeader::new(kind, length)), wire);
             let decoded = rawsocket::receive_message_header(&wire).unwrap();
             assert_eq!(decoded.kind() as u8, kind as u8);
@@ -77,7 +77,7 @@ fn checked_header_encoder_rejects_lengths_that_would_be_truncated() {
         assert_eq!(rawsocket::decode_message_length(&expected).unwrap(), length);
         assert_eq!(
             rawsocket::try_send_message_header(&MessageHeader::new(Message::Wamp, length)).unwrap(),
-            vec![0, expected[0], expected[1], expected[2]]
+            [0, expected[0], expected[1], expected[2]]
         );
     }
     for bytes in [&[][..], &[0, 0], &[0, 0, 0, 0]] {
