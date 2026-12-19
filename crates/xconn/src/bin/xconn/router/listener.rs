@@ -315,7 +315,8 @@ impl StreamListener {
             _ => return Err("unsupported listener".into()),
         };
         let (stop, mut stopped) = watch::channel(false);
-        let config = config.clone();
+        let config = Arc::new(config.clone());
+        let router = Arc::new(router);
         let task = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
             let handshakes = Arc::new(tokio::sync::Semaphore::new(router.max_pending_handshakes()));
@@ -365,10 +366,10 @@ impl StreamListener {
                                 Result::Ok(established)
                             };
 
-                            match tokio::time::timeout(Duration::from_secs(10), establish).await {
+                            match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
                                 Ok(Ok(Established::Yamux(stream))) => {
                                     drop(handshake);
-                                    let _ = xconn::yamux::serve_with_serializers(router, stream, &codecs(&config)).await;
+                                    let _ = xconn::yamux::serve_with_serializers((*router).clone(), stream, &codecs(&config)).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
                                     let _ = router.accept_with_permit(peer, Box::new(codec), Some(handshake)).await;
@@ -420,7 +421,7 @@ enum Shared {
 /// goes to yamux, which checks it.
 async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
     use tokio::io::AsyncBufReadExt;
-    let mut stream = tokio::io::BufReader::new(stream);
+    let mut stream = tokio::io::BufReader::with_capacity(1, stream);
     let first = stream.fill_buf().await?.first().copied();
     let stream: BoxStream = Box::new(stream);
     Ok(match first {
@@ -430,12 +431,14 @@ async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
 }
 
 async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xconn::peer::Peer>, Codec)> {
-    let mut stream = tokio::io::BufReader::new(stream);
-    let websocket = if config.kind == "universal" {
+    // Only a shared listener needs to peek. Keep the first byte for the handshake.
+    let (mut stream, websocket): (BoxStream, bool) = if config.kind == "universal" {
         use tokio::io::AsyncBufReadExt;
-        stream.fill_buf().await?.first() != Some(&0x7f)
+        let mut reader = tokio::io::BufReader::with_capacity(1, stream);
+        let websocket = reader.fill_buf().await?.first() != Some(&0x7f);
+        (Box::new(reader), websocket)
     } else {
-        config.kind == "websocket"
+        (stream, config.kind == "websocket")
     };
     let allowed = codecs(config);
 
@@ -455,7 +458,7 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
             .write_all(&rs::send_handshake(&rs::Handshake::new(id, rs::DEFAULT_MAX_MSG_SIZE))?)
             .await?;
         return Ok((
-            RawSocketPeer::from_stream(Box::new(stream), rs::DEFAULT_MAX_MSG_SIZE, handshake.max_message_size()),
+            RawSocketPeer::from_stream(stream, rs::DEFAULT_MAX_MSG_SIZE, handshake.max_message_size()),
             id,
         ));
     }
@@ -490,7 +493,8 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
                 .unwrap())
         }
     };
-    let ws = tokio_tungstenite::accept_hdr_async(stream, callback).await?;
+    let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(xconn::server::websocket_config()))
+        .await?;
     let id = selected.lock().unwrap().take().ok_or("missing serializer")?;
     let (writer, reader) = ws.split();
     Ok((WebSocketPeer::new(reader, writer, id.is_binary()), id))

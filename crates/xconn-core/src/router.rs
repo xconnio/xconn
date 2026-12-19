@@ -1312,18 +1312,25 @@ impl Router {
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
         let peer: Arc<dyn Peer> = peer.into();
-        let result = self.serve(peer.clone(), serializer, transport, permit).await;
+        // Release the handshake future before parking the long-lived connection task.
+        let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref())).await;
+        drop(permit);
+        let result = match handshake {
+            Ok((realm, details, welcome)) => {
+                self.run_established(realm, peer.clone(), serializer, details, transport, Some(welcome))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let _ = peer.close().await;
         result
     }
 
-    async fn serve(
+    async fn handshake(
         &self,
-        peer: Arc<dyn Peer>,
-        serializer: Box<dyn Serializer>,
-        transport: SessionTransport,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Result<(), Error> {
+        peer: &dyn Peer,
+        serializer: &dyn Serializer,
+    ) -> Result<(Arc<RwLock<Realm>>, Arc<SessionDetails>, Vec<u8>), Error> {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
             .await
             .map_err(|_| Error::new("HELLO timeout"))??;
@@ -1368,9 +1375,9 @@ impl Router {
                 false,
                 false,
             ),
-            (None, None) => return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await,
+            (None, None) => return reject_unknown_realm(peer, serializer).await,
         };
-        let mut acceptor = Acceptor::new(serializer.clone(), factory())
+        let mut acceptor = Acceptor::new(serializer.clone_box(), factory())
             .with_session_meta_api(meta_api)
             .with_event_history(event_history);
         let policy = policy.map(|policy| {
@@ -1431,10 +1438,7 @@ impl Router {
                 }
             },
         };
-        // This future lives as long as the session, so free what only the handshake needed.
-        drop((message, acceptor, policy, factory, permit));
-        self.run_established(realm, peer, serializer, details, transport, Some(welcome))
-            .await
+        Ok((realm, Arc::new(details), welcome))
     }
 
     async fn resolved(
@@ -1459,12 +1463,11 @@ impl Router {
         realm: Arc<RwLock<Realm>>,
         peer: Arc<dyn Peer>,
         serializer: Box<dyn Serializer>,
-        details: SessionDetails,
+        details: Arc<SessionDetails>,
         transport: SessionTransport,
         welcome: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         let id = details.id;
-        let details = Arc::new(details);
         let session = details.clone();
         let attachment = Arc::new(());
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
@@ -1547,7 +1550,7 @@ impl Router {
         };
         if !attached {
             if network_peer {
-                return reject_unknown_realm(peer.as_ref(), serializer.as_ref()).await;
+                return Box::pin(reject_unknown_realm(peer.as_ref(), serializer.as_ref())).await;
             }
             return Err(Error::new("no such realm"));
         }
@@ -1799,7 +1802,7 @@ impl Router {
     }
 }
 
-async fn reject_unknown_realm(peer: &dyn Peer, serializer: &dyn Serializer) -> Result<(), Error> {
+async fn reject_unknown_realm<T>(peer: &dyn Peer, serializer: &dyn Serializer) -> Result<T, Error> {
     let abort = wampproto::messages::abort::Abort {
         details: HashMap::new(),
         reason: "wamp.error.no_such_realm".into(),
@@ -2282,7 +2285,7 @@ impl Router {
                     realm,
                     peer,
                     serializer,
-                    details,
+                    Arc::new(details),
                     SessionTransport {
                         authenticated: Some(ready),
                         #[cfg(feature = "rpc-streams")]

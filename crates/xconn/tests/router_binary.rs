@@ -172,6 +172,12 @@ async fn executable_routes_and_enforces_serializer_policy() {
                     caller.call("echo").arg("binary").send().await.unwrap().args,
                     Some(vec![Value::Str("binary".into())])
                 );
+                // Exercise frames spanning multiple reads on dedicated and shared ports.
+                let payload = "x".repeat(64 * 1024);
+                assert_eq!(
+                    caller.call("echo").arg(payload.clone()).await.unwrap().args,
+                    Some(vec![Value::Str(payload)])
+                );
                 assert!(client(Box::new(Codec::Cbor)).connect(&uri, "realm").await.is_err());
                 assert!(client(Box::new(Codec::Json)).connect(&uri, "missing").await.is_err());
                 caller.leave().await.unwrap();
@@ -2263,4 +2269,33 @@ async fn publish_reports_throughput_with_and_without_acknowledgements() {
     assert_eq!(invalid.status.code(), Some(2));
     subscriber.leave().await.unwrap();
     router.kill().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "release RSS experiment with 10,000 TCP sessions. See docs/idle-memory.md"]
+async fn idle_router_rss() {
+    for (kind, scheme) in [("websocket", "ws"), ("rawsocket", "rs")] {
+        let files = Files::new();
+        let (mut child, address) = start(&files.config(kind, "json")).await;
+        let status = format!("/proc/{}/status", child.id().unwrap());
+        let rss = || {
+            let status = std::fs::read_to_string(&status).unwrap();
+            let line = status.lines().find(|line| line.starts_with("VmRSS:")).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap()
+        };
+        let uri = format!("{scheme}://{address}");
+        let base = rss();
+        let mut sessions = Vec::new();
+        for _ in 0..10_000 {
+            sessions.push(client(Box::new(Codec::Json)).connect(&uri, "realm").await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let idle = rss();
+        println!("{kind} RSS grew from {base} to {idle} KiB");
+        for session in sessions {
+            session.close().await.unwrap();
+        }
+        child.kill().await.unwrap();
+    }
 }

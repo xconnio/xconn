@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{Mutex, watch},
+    sync::Mutex,
 };
 use tokio_tungstenite::WebSocketStream;
 use tungstenite::Message;
@@ -28,7 +28,6 @@ pub struct WebSocketPeer<S> {
     writer: Mutex<SplitSink<WebSocketStream<S>, Message>>,
     writes_remaining: AtomicUsize,
     binary: bool,
-    closed: watch::Sender<bool>,
     pings: Arc<PingState>,
 }
 
@@ -50,7 +49,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WebSocketPeer<S> {
             writer: Mutex::new(writer),
             writes_remaining: AtomicUsize::new(0),
             binary,
-            closed: watch::channel(false).0,
             pings: Arc::new(PingState::default()),
         })
     }
@@ -64,7 +62,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
 
     async fn ping(&self, timeout: Option<Duration>) -> Result<Duration, Error> {
         let ping = self.pings.start();
-        if *self.closed.borrow() {
+        if self.pings.is_closed() {
             return Err(Error::new("connection closed"));
         }
 
@@ -82,11 +80,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
 
     async fn read(&self) -> Result<Vec<u8>, Error> {
         let mut reader = self.reader.lock().await;
-        let mut closed = self.closed.subscribe();
 
         loop {
             let msg = tokio::select! {
-                _ = closed.wait_for(|v| *v) => {
+                _ = self.pings.closed() => {
                     return Err(Error::new("connection closed"));
                 }
                 msg = reader.next() => msg
@@ -141,7 +138,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
 
     /// Queue each frame, then flush once.
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
-        if *self.closed.borrow() {
+        if self.pings.is_closed() {
             return Err(Error::new("connection closed"));
         }
 
@@ -175,7 +172,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
     }
 
     async fn close(&self) -> Result<(), Error> {
-        self.closed.send_replace(true);
         self.pings.close();
         self.writer
             .lock()
