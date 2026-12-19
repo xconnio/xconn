@@ -1,8 +1,8 @@
 use super::frame::{self, Check, Format, Header, Kind};
 use crate::messages::types::{Error, Value};
 use serde::{
-    Deserialize, Serialize,
-    de::{DeserializeOwned, DeserializeSeed},
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, DeserializeSeed, Visitor},
 };
 use std::{fmt, io::Cursor};
 
@@ -14,6 +14,30 @@ pub(crate) struct MsgPack;
 
 fn error(e: impl fmt::Display) -> Error {
     Error::new(e.to_string())
+}
+
+// The borrowed decoder does not expose its position. deserialize_option reads just
+// one marker, so even an incomplete trailing value is distinguishable from EOF.
+fn at_end<'de>(decoder: impl Deserializer<'de, Error = rmp_serde::decode::Error>) -> bool {
+    struct Marker;
+    impl<'de> Visitor<'de> for Marker {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a MessagePack marker")
+        }
+
+        fn visit_none<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, _: D) -> Result<(), D::Error> {
+            Ok(())
+        }
+    }
+
+    matches!(decoder.deserialize_option(Marker),
+        Err(rmp_serde::decode::Error::InvalidMarkerRead(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof)
 }
 
 fn value(frame: &[u8], pos: &mut usize) -> Result<Value, Error> {
@@ -30,10 +54,10 @@ impl Format for MsgPack {
     }
 
     fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-        let mut decoder = rmp_serde::Deserializer::new(Cursor::new(bytes));
+        let mut decoder = rmp_serde::Deserializer::from_read_ref(bytes);
         let value = T::deserialize(&mut decoder).map_err(error)?;
 
-        if decoder.position() != bytes.len() as u64 {
+        if !at_end(&mut decoder) {
             return Err(Error::new("trailing data after MessagePack value"));
         }
 
@@ -54,16 +78,13 @@ impl Format for MsgPack {
     }
 
     fn check(bytes: &[u8], count: usize) -> Result<(), Error> {
-        let mut pos = 0;
-
+        let mut decoder = rmp_serde::Deserializer::from_read_ref(bytes);
+        decoder.set_max_depth(DEPTH - 1);
         for &kind in Kind::payload(count)? {
-            let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes[pos..]));
-            decoder.set_max_depth(DEPTH - 1);
             Check(kind).deserialize(&mut decoder).map_err(error)?;
-            pos += decoder.position() as usize;
         }
 
-        if pos == bytes.len() {
+        if at_end(&mut decoder) {
             Ok(())
         } else {
             Err(Error::new("trailing data after message"))

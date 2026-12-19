@@ -129,3 +129,12 @@ fn language_profile_preserves_messagepack_signed_and_unsigned_integer_tags() {
     assert_eq!(compact, vec![100]);
     assert_eq!(Codec::MsgPack.decode::<Value>(&compact).unwrap(), Value::Int(100));
 }
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_rejects_every_trailing_marker_even_without_its_data() {
+    for marker in 0..=u8::MAX {
+        let bytes = [0x91, 1, marker];
+        assert!(Codec::MsgPack.decode::<Vec<Value>>(&bytes).is_err(), "{marker:#x}");
+    }
+}
