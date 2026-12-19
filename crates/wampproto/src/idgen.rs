@@ -1,5 +1,8 @@
 use crate::messages::types::Error;
+#[cfg(not(target_has_atomic = "64"))]
 use std::sync::Mutex;
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::{AtomicI64, Ordering};
 
 pub const ID_MIN: i64 = 1;
 pub const ID_MAX: i64 = 1 << 53;
@@ -12,29 +15,43 @@ pub fn generate_session_id() -> Result<i64, Error> {
     Ok((u64::from_le_bytes(bytes) & (ID_MAX as u64 - 1)) as i64 + 1)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SessionScopeIDGenerator {
+    #[cfg(target_has_atomic = "64")]
+    id: AtomicI64,
+    #[cfg(not(target_has_atomic = "64"))]
     id: Mutex<i64>,
 }
 
 impl SessionScopeIDGenerator {
     pub fn new() -> Self {
-        Self { id: Mutex::new(0) }
+        Self::default()
     }
 
     pub fn next_id(&self) -> i64 {
-        let mut id = self.id.lock().unwrap();
-
-        if *id == ID_MAX {
-            *id = 0;
+        let next = |id| if id == ID_MAX { 1 } else { id + 1 };
+        #[cfg(target_has_atomic = "64")]
+        {
+            let previous = self.id.update(Ordering::Relaxed, Ordering::Relaxed, next);
+            next(previous)
         }
-
-        *id += 1;
-        *id
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut id = self.id.lock().unwrap();
+            *id = next(*id);
+            *id
+        }
     }
 
     pub fn current_id(&self) -> i64 {
-        *self.id.lock().unwrap()
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.id.load(Ordering::Relaxed)
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            *self.id.lock().unwrap()
+        }
     }
 
     /// Restore the counter without changing the next/wrap semantics.
@@ -43,13 +60,12 @@ impl SessionScopeIDGenerator {
             return Err(Error::new("counter must be between 0 and ID_MAX"));
         }
 
-        *self.id.lock().unwrap() = id;
+        #[cfg(target_has_atomic = "64")]
+        self.id.store(id, Ordering::Relaxed);
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            *self.id.lock().unwrap() = id;
+        }
         Ok(())
-    }
-}
-
-impl Default for SessionScopeIDGenerator {
-    fn default() -> Self {
-        Self::new()
     }
 }
