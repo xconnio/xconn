@@ -281,6 +281,7 @@ impl History {
 #[derive(Default)]
 pub struct Broker {
     sessions: HashMap<i64, Arc<SessionDetails>>,
+    by_session: HashMap<i64, BTreeSet<i64>>,
     subscriptions: BTreeMap<i64, Subscription>,
     /// Exact subscriptions by topic, so publications skip unrelated exact subscriptions.
     exact: HashMap<String, i64>,
@@ -310,15 +311,6 @@ fn identity_allowed(identities: &Identities, session: &SessionDetails) -> bool {
     true
 }
 
-/// Remove a subscription that has lost its last subscriber from the topic indexes.
-fn unindex(exact: &mut HashMap<String, i64>, patterns: &mut BTreeSet<i64>, s: &Subscription) {
-    if s.match_policy == MatchPolicy::Exact {
-        exact.remove(&s.topic);
-    } else {
-        patterns.remove(&s.id);
-    }
-}
-
 impl Broker {
     pub fn new() -> Self {
         Self::default()
@@ -343,17 +335,27 @@ impl Broker {
             return Err(Error::new("broker: session does not exist"));
         }
 
-        let mut left = Vec::new();
-        self.subscriptions.retain(|_, s| {
-            if s.subscribers.remove(&id) {
-                left.push((s.id, s.subscribers.len()));
-            }
-            if s.subscribers.is_empty() {
-                unindex(&mut self.exact, &mut self.patterns, s);
-            }
-            !s.subscribers.is_empty()
-        });
+        let routes = self.by_session.remove(&id).unwrap_or_default();
+        let mut left = Vec::with_capacity(routes.len());
+        for route in routes {
+            left.push((route, self.remove_subscriber(id, route)));
+        }
         Ok(left)
+    }
+
+    fn remove_subscriber(&mut self, session: i64, id: i64) -> usize {
+        let sub = self.subscriptions.get_mut(&id).unwrap();
+        sub.subscribers.remove(&session);
+        let remaining = sub.subscribers.len();
+        if remaining == 0 {
+            if sub.match_policy == MatchPolicy::Exact {
+                self.exact.remove(&sub.topic);
+            } else {
+                self.patterns.remove(&id);
+            }
+            self.subscriptions.remove(&id);
+        }
+        remaining
     }
 
     pub fn has_subscription(&self, topic: &str) -> bool {
@@ -630,6 +632,7 @@ impl Broker {
                 subscribers: BTreeSet::new(),
             });
             s.subscribers.insert(session);
+            self.by_session.entry(session).or_default().insert(id);
             Ok(RoutedMessage::new(
                 session,
                 Box::new(Subscribed {
@@ -639,18 +642,14 @@ impl Broker {
             ))
         } else if let Some(unsubscribe) = any.downcast_ref::<Unsubscribe>() {
             let (request, id) = (unsubscribe.request_id, unsubscribe.subscription_id);
-            let Some(sub) = self.subscriptions.get_mut(&id) else {
-                return routing::error(session, 34, request, "wamp.error.no_such_subscription");
-            };
-
-            if !sub.subscribers.remove(&session) {
+            if !self
+                .by_session
+                .get_mut(&session)
+                .is_some_and(|routes| routes.remove(&id))
+            {
                 return routing::error(session, 34, request, "wamp.error.no_such_subscription");
             }
-
-            if sub.subscribers.is_empty() {
-                unindex(&mut self.exact, &mut self.patterns, sub);
-                self.subscriptions.remove(&id);
-            }
+            self.remove_subscriber(session, id);
 
             Ok(RoutedMessage::new(
                 session,
