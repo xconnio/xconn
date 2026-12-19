@@ -3,10 +3,13 @@ use crate::Error;
 use crate::peer::Peer;
 use async_trait::async_trait;
 use futures_util::{
-    SinkExt, StreamExt,
+    FutureExt, SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -23,6 +26,7 @@ pub(crate) fn config() -> tungstenite::protocol::WebSocketConfig {
 pub struct WebSocketPeer<S> {
     reader: Mutex<SplitStream<WebSocketStream<S>>>,
     writer: Mutex<SplitSink<WebSocketStream<S>, Message>>,
+    writes_remaining: AtomicUsize,
     binary: bool,
     closed: watch::Sender<bool>,
     pings: Arc<PingState>,
@@ -44,6 +48,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WebSocketPeer<S> {
         Box::new(Self {
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
+            writes_remaining: AtomicUsize::new(0),
             binary,
             closed: watch::channel(false).0,
             pings: Arc::new(PingState::default()),
@@ -107,6 +112,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
         }
     }
 
+    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
+        if self.writes_remaining.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        self.read().now_or_never()
+    }
+
+    fn hold_writes(&self) {
+        // Larger bursts can stall short RPC pipelines. Stop draining ready frames
+        // after eight writes so the session flushes and wakes the remote reader.
+        self.writes_remaining.store(8, Ordering::Relaxed);
+    }
+
+    async fn flush(&self) -> Result<(), Error> {
+        self.writes_remaining.store(0, Ordering::Relaxed);
+        self.writer
+            .lock()
+            .await
+            .flush()
+            .await
+            .map_err(|e| Error::new(e.to_string()))
+    }
+
     async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
         self.write_batch(vec![data]).await
     }
@@ -136,6 +164,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<
             writer.feed(msg).await.map_err(error)?;
         }
 
+        if self
+            .writes_remaining
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Ok(());
+        }
         writer.flush().await.map_err(error)
     }
 
