@@ -96,6 +96,12 @@ pub(crate) fn read(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, Err
 
 fn read_as<F: Format>(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, Error> {
     if frame.len() < ENCODED_MIN {
+        if super::short::is_rpc(codec, &frame)
+            && let Ok(super::short::Rpc(message)) = F::decode(&frame)
+        {
+            return Ok(message);
+        }
+        // Use the shared parser for detailed errors on malformed frames.
         return to_message(F::decode(&frame)?);
     }
 

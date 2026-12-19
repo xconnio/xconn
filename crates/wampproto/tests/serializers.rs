@@ -290,3 +290,43 @@ fn codec_ids_names_and_subprotocols_round_trip() {
     assert_eq!(Codec::from_name("bitcode"), None);
     assert_eq!(Codec::from_subprotocol("wamp.2.ubjson"), None);
 }
+
+#[test]
+fn short_rpcs_match_the_shared_parser() {
+    use wampproto::{messages::schema::MAX_ID, serializers::helpers::to_message};
+
+    fn compare(values: &[Value]) {
+        for codec in Codec::ALL {
+            let frame = encode(codec, values);
+            let expected = to_message(codec.decode(&frame).unwrap()).and_then(|m| m.marshal());
+            let actual = codec.deserialize(frame).and_then(|m| m.marshal());
+            match (actual, expected) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{codec:?}: {values:?}"),
+                (Err(a), Err(b)) => assert!(a.message.ends_with(&b.message), "{codec:?}: {values:?}: {a}"),
+                (a, b) => panic!("{codec:?}: {values:?}: {a:?} vs {b:?}"),
+            }
+        }
+    }
+
+    for fixture in [
+        r#"[48,1,{},"proc",[1],{"a":2}]"#,
+        r#"[68,1,2,{},[1],{"a":2}]"#,
+        r#"[70,1,{},[1],{"a":2}]"#,
+        r#"[50,1,{},[1],{"a":2}]"#,
+    ] {
+        let mut values: Vec<Value> = serde_json::from_str(fixture).unwrap();
+        for end in 1..=values.len() {
+            compare(&values[..end]);
+        }
+        for index in 1..values.len() {
+            let original = values[index].clone();
+            for field in [Value::Null, Value::Int(0), Value::Int(MAX_ID), Value::Int(MAX_ID + 1)] {
+                values[index] = field;
+                compare(&values);
+            }
+            values[index] = original;
+        }
+        values.push(Value::Null);
+        compare(&values);
+    }
+}
