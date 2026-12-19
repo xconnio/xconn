@@ -17,7 +17,6 @@ use xconn::{
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const CALLERS: usize = 64;
 const WARMUP: usize = 100;
 
 async fn connect(router: &Router, url: Option<&str>, realm: &str, codec: Codec) -> Session {
@@ -34,7 +33,9 @@ async fn listen(router: &Router, transport: &str) -> Server {
     match transport {
         "rs" => Server::rawsocket(router.clone(), addr).await.unwrap(),
         "ws" => Server::websocket(router.clone(), addr).await.unwrap(),
-        _ => panic!("Expected rs or ws"),
+        #[cfg(feature = "yamux")]
+        "yamux" => Server::yamux(router.clone(), addr).await.unwrap(),
+        _ => panic!("Expected rs, ws or yamux (requires the yamux feature)"),
     }
 }
 
@@ -70,7 +71,7 @@ fn main() {
     }
     let [transport, workers, realms, callees, payload, calls, extra @ ..] = args.as_slice() else {
         panic!(
-            "Usage: rpc_throughput <memory|rs|ws|URL> <workers> <realms> <callees> <empty|int|bytes> <calls per caller> [json|msgpack|cbor] [in-flight per caller]"
+            "Usage: rpc_throughput <memory|rs|ws|yamux|URL> <workers> <realms> <callees> <empty|int|bytes> <calls per caller> [json|msgpack|cbor] [in-flight per caller] [callers]"
         );
     };
 
@@ -78,10 +79,11 @@ fn main() {
     let codec = Codec::from_name(encoding).expect("Expected json, msgpack or cbor");
     let in_flight: usize = match extra {
         [] | [_] => 1,
-        [_, n] => n.parse().unwrap(),
+        [_, n] | [_, n, _] => n.parse().unwrap(),
         _ => panic!("Too many arguments"),
     };
-    assert!(in_flight > 0);
+    let callers: usize = extra.get(2).map_or(64, |n| n.parse().unwrap());
+    assert!(in_flight > 0 && callers > 0);
     let realms: usize = realms.parse().unwrap();
     let callees: usize = callees.parse().unwrap();
     let calls: usize = calls.parse().unwrap();
@@ -90,7 +92,7 @@ fn main() {
             && calls.is_multiple_of(in_flight)
             && realms > 0
             && callees >= realms
-            && CALLERS.is_multiple_of(realms)
+            && callers.is_multiple_of(realms)
             && callees.is_multiple_of(realms)
     );
     let argument = match payload.as_str() {
@@ -99,7 +101,8 @@ fn main() {
         n => Some(Value::Str("x".repeat(n.parse().unwrap()))),
     };
     runtime(workers).block_on(async {
-        let remote = transport.starts_with("rs://") || transport.starts_with("ws://");
+        let remote =
+            transport.starts_with("rs://") || transport.starts_with("ws://") || transport.starts_with("yamux://");
         let router = create_router(if remote { 0 } else { realms });
         let server = if remote || transport == "memory" {
             None
@@ -124,10 +127,10 @@ fn main() {
             assert!(registration.error.is_none());
             sessions.push(callee);
         }
-        let ready = Arc::new(Barrier::new(CALLERS * in_flight + 1));
+        let ready = Arc::new(Barrier::new(callers * in_flight + 1));
         let start = Arc::new(Notify::new());
         let mut tasks = Vec::new();
-        for i in 0..CALLERS {
+        for i in 0..callers {
             let caller = connect(&router, url.as_deref(), &format!("realm{}", i % realms), codec).await;
             for _ in 0..in_flight {
                 let caller = caller.clone();
@@ -168,7 +171,7 @@ fn main() {
             task.await.unwrap();
         }
         let elapsed = begin.elapsed().as_secs_f64();
-        let total = CALLERS * calls;
+        let total = callers * calls;
         println!(
             "{transport},{workers},{realms},{callees},{payload},{encoding},{in_flight},{total},{elapsed:.6},{:.0}",
             total as f64 / elapsed

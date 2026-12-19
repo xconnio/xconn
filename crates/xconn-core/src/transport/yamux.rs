@@ -9,7 +9,7 @@ use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers:
 
 // Yamux requires the connection driver to keep polling, independently of any
 // application stream's reads and writes. No mutex guard is held across an await.
-type Socket = ::yamux::Connection<tokio_util::compat::Compat<BoxStream>>;
+type Socket = ::yamux::Connection<tokio_util::compat::Compat<tokio::io::BufStream<BoxStream>>>;
 type Shared = Arc<Mutex<Option<Socket>>>;
 
 struct Driver(tokio::task::JoinHandle<()>);
@@ -41,8 +41,10 @@ impl Connection {
         let mut config = ::yamux::Config::default();
         config.set_max_num_streams(64);
         config.set_max_connection_receive_window(Some(16 * 1024 * 1024));
+        // Yamux writes the header and payload separately and flushes each frame.
+        // Buffer small frames so one socket operation can handle both parts.
         let socket = Arc::new(Mutex::new(Some(::yamux::Connection::new(
-            stream.compat(),
+            tokio::io::BufStream::with_capacity(1024, 1024, stream).compat(),
             config,
             mode,
         ))));
