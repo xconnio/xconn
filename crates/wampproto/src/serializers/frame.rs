@@ -345,25 +345,28 @@ pub(crate) fn write(codec: Codec, fields: &[Field]) -> Result<Vec<u8>, Error> {
 }
 
 fn write_as<F: Format>(codec: Codec, fields: &[Field]) -> Result<Vec<u8>, Error> {
-    // As serde_json::to_vec starts: most messages fit, so the buffer is rarely regrown.
+    // Leave room for a typical header in addition to any bytes forwarded unchanged.
+    let mut capacity = 128;
+    let mut elements = fields.len();
+    let mut has_payload = false;
+    for field in fields {
+        if let Field::Payload(payload) = field {
+            let (count, bytes) = payload.wire_size(codec)?;
+            elements = elements - 1 + count;
+            capacity += bytes;
+            has_payload = true;
+        }
+    }
+
     let mut writer = Writer::<F> {
-        out: Vec::with_capacity(128),
+        out: Vec::with_capacity(capacity),
         written: 0,
         format: PhantomData,
     };
 
-    if !fields.iter().any(|field| matches!(field, Field::Payload(_))) {
+    if !has_payload {
         F::encode(&mut writer.out, fields)?;
         return Ok(writer.out);
-    }
-
-    let mut elements = 0;
-
-    for field in fields {
-        elements += match field {
-            Field::Payload(payload) => payload.wire_len(codec)?,
-            _ => 1,
-        };
     }
 
     F::begin(&mut writer.out, elements)?;
