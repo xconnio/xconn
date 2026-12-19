@@ -171,6 +171,8 @@ realms:
   QUIC refuses to start.
 - `serializers` defaults to JSON, CBOR and MessagePack; list them to narrow it.
 - A permission's `match` is `prefix` by default, or `exact` or `wildcard`.
+  With `wildcard`, each empty component matches exactly one nonempty component.
+  For example, `com..status` matches `com.device.status`. All other text is literal.
   `allow` lists any of `call`, `register`, `publish`, `subscribe`, `history`,
   `probe` and `guard`. Grant `history` on a topic for `Session::history`. Grant
   `subscribe` separately for live events. Grant `probe` on a URI for

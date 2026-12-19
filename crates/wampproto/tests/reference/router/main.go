@@ -53,9 +53,6 @@ func main() {
 		if matching == "prefix" {
 			pattern = "foo."
 		}
-		if matching == "wildcard" {
-			pattern = "foo.*"
-		}
 		sub := messages.NewSubscribe(1, map[string]any{"match": matching}, pattern)
 		r, e := b.ReceiveMessage(2, sub)
 		must(e)

@@ -24,6 +24,8 @@ codecs, PubSub, progressive inputs/results, cancellation/disconnect cleanup, QUI
 WebTransport, WebRTC and the standalone Rust router. Python/Dart test clients
 also use this fixture. Their packages expose no router/server APIs.
 
-Go and Rust differ in how they handle unknown realms over RawSocket and
-how they match path globs. Browser, TURN and non-loopback deployments
-require separate validation.
+The Rust router accepts dotted wildcards such as `suite..item`. The pinned Go
+router uses different wildcard rules, so tests against it use a literal topic
+with the wildcard policy. Go and Rust also handle unknown realms differently
+over RawSocket. Browser, TURN and non-loopback deployments require separate
+validation.

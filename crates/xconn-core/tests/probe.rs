@@ -338,8 +338,8 @@ async fn watches_agree_with_probes_after_every_change() {
         ("a..c", "wildcard"),
         (".b.c", "wildcard"),
         ("a.b.", "wildcard"),
-        ("a.?*", "wildcard"),
-        ("[ab].b.c", "wildcard"),
+        ("a.", "wildcard"),
+        ("..c", "wildcard"),
     ];
     const KINDS: [&str; 2] = ["callees", "subscribers"];
     let join = async |router: &Router| {

@@ -205,7 +205,7 @@
           {
             "match": "wildcard"
           },
-          "foo.*"
+          "foo.bar"
         ],
         "deliveries": [
           {
