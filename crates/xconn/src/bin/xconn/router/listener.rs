@@ -349,21 +349,7 @@ impl StreamListener {
                                 } else {
                                     stream
                                 };
-                                let established = if config.yamux {
-                                    match shared_port_protocol(stream).await? {
-                                        Shared::Yamux(stream) => Established::Yamux(stream),
-                                        Shared::Wamp(stream) => {
-                                            let (peer, codec) = negotiate(stream, &config).await?;
-                                            Established::Session(peer, codec)
-                                        }
-                                    }
-                                } else if config.kind == "yamux" {
-                                    Established::Yamux(stream)
-                                } else {
-                                    let (peer, codec) = negotiate(stream, &config).await?;
-                                    Established::Session(peer, codec)
-                                };
-                                Result::Ok(established)
+                                negotiate(stream, &config).await
                             };
 
                             match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
@@ -410,36 +396,26 @@ fn codecs(config: &Transport) -> Vec<Codec> {
         .collect()
 }
 
-enum Shared {
-    Yamux(BoxStream),
-    Wamp(BoxStream),
-}
+async fn negotiate(mut stream: BoxStream, config: &Transport) -> Result<Established> {
+    if config.kind == "yamux" {
+        return Ok(Established::Yamux(stream));
+    }
 
-/// Tells yamux from WebSocket and RawSocket on a shared port by the first byte:
-/// RawSocket starts with 0x7f and HTTP with a method name, so other HTTP requests
-/// still get an HTTP reply. Yamux starts with its version byte, so anything else
-/// goes to yamux, which checks it.
-async fn shared_port_protocol(stream: BoxStream) -> Result<Shared> {
-    use tokio::io::AsyncBufReadExt;
-    let mut stream = tokio::io::BufReader::with_capacity(1, stream);
-    let first = stream.fill_buf().await?.first().copied();
-    let stream: BoxStream = Box::new(stream);
-    Ok(match first {
-        Some(byte) if byte == 0x7f || byte.is_ascii_alphabetic() => Shared::Wamp(stream),
-        _ => Shared::Yamux(stream),
-    })
-}
-
-async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xconn::peer::Peer>, Codec)> {
-    // Only a shared listener needs to peek. Keep the first byte for the handshake.
-    let (mut stream, websocket): (BoxStream, bool) = if config.kind == "universal" {
+    let mut websocket = config.kind == "websocket";
+    if config.yamux || config.kind == "universal" {
         use tokio::io::AsyncBufReadExt;
         let mut reader = tokio::io::BufReader::with_capacity(1, stream);
-        let websocket = reader.fill_buf().await?.first() != Some(&0x7f);
-        (Box::new(reader), websocket)
-    } else {
-        (stream, config.kind == "websocket")
-    };
+        let first = reader.fill_buf().await?.first().copied();
+        stream = Box::new(reader);
+
+        // Keep HTTP methods and RawSocket on the WAMP path. Yamux validates its own version byte.
+        if config.yamux && !matches!(first, Some(byte) if byte == 0x7f || byte.is_ascii_alphabetic()) {
+            return Ok(Established::Yamux(stream));
+        }
+        if config.kind == "universal" {
+            websocket = first != Some(0x7f);
+        }
+    }
     let allowed = codecs(config);
 
     if !websocket {
@@ -457,7 +433,7 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
         stream
             .write_all(&rs::send_handshake(&rs::Handshake::new(id, rs::DEFAULT_MAX_MSG_SIZE))?)
             .await?;
-        return Ok((
+        return Ok(Established::Session(
             RawSocketPeer::from_stream(stream, rs::DEFAULT_MAX_MSG_SIZE, handshake.max_message_size()),
             id,
         ));
@@ -497,5 +473,8 @@ async fn negotiate(stream: BoxStream, config: &Transport) -> Result<(Box<dyn xco
         .await?;
     let id = selected.lock().unwrap().take().ok_or("missing serializer")?;
     let (writer, reader) = ws.split();
-    Ok((WebSocketPeer::new(reader, writer, id.is_binary()), id))
+    Ok(Established::Session(
+        WebSocketPeer::new(reader, writer, id.is_binary()),
+        id,
+    ))
 }
