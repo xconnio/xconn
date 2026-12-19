@@ -14,7 +14,8 @@ use tokio::{
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use wampproto::serializers::codec::Codec;
 
-pub const MAX_PENDING_HANDSHAKES: usize = 256;
+/// Default number of concurrent handshakes per TCP listener.
+pub const MAX_PENDING_HANDSHAKES: usize = 1024;
 
 pub async fn bind_tcp(addr: impl tokio::net::ToSocketAddrs) -> std::io::Result<TcpListener> {
     fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
@@ -116,7 +117,7 @@ impl Server {
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
-            let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+            let handshakes = Arc::new(Semaphore::new(router.max_pending_handshakes()));
 
             loop {
                 tokio::select! {

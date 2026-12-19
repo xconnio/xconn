@@ -46,6 +46,7 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClientsFile {
+    max_pending_handshakes: Option<usize>,
     max_queued_bytes: Option<usize>,
     write_deadline_secs: Option<u64>,
     ping_interval_secs: Option<u64>,
@@ -56,9 +57,10 @@ struct ClientsFile {
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Limits that apply to each client.
+/// Limits for listener handshakes and established clients.
 #[derive(Debug, PartialEq)]
 struct ClientLimits {
+    max_pending_handshakes: usize,
     max_queued_bytes: usize,
     write_deadline: Duration,
     ping_interval: Duration,
@@ -68,6 +70,7 @@ struct ClientLimits {
 impl ClientLimits {
     fn from_file(file: Option<ClientsFile>) -> Result<Self> {
         let file = file.unwrap_or(ClientsFile {
+            max_pending_handshakes: None,
             max_queued_bytes: None,
             write_deadline_secs: None,
             ping_interval_secs: None,
@@ -75,11 +78,21 @@ impl ClientLimits {
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
         let limits = Self {
+            max_pending_handshakes: file
+                .max_pending_handshakes
+                .unwrap_or(xconn::server::MAX_PENDING_HANDSHAKES),
             max_queued_bytes: file.max_queued_bytes.unwrap_or(xconn::router::DEFAULT_MAX_QUEUED_BYTES),
             write_deadline: secs(file.write_deadline_secs, xconn::router::DEFAULT_WRITE_DEADLINE),
             ping_interval: secs(file.ping_interval_secs, DEFAULT_PING_INTERVAL),
             ping_timeout: secs(file.ping_timeout_secs, DEFAULT_PING_TIMEOUT),
         };
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
+            return Err(format!(
+                "clients.max_pending_handshakes must be between 1 and {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            )
+            .into());
+        }
         if limits.max_queued_bytes == 0 || limits.write_deadline.is_zero() || limits.ping_timeout.is_zero() {
             return Err("clients: every limit but ping_interval_secs must be positive".into());
         }
@@ -839,7 +852,9 @@ impl Config {
 
     pub fn router(&self) -> Result<(Router, Option<RealmConfig>)> {
         let limits = &self.client_limits;
-        let mut router = Router::new().with_slow_consumer_limits(limits.max_queued_bytes, limits.write_deadline)?;
+        let mut router = Router::new()
+            .with_max_pending_handshakes(limits.max_pending_handshakes)?
+            .with_slow_consumer_limits(limits.max_queued_bytes, limits.write_deadline)?;
         if !limits.ping_interval.is_zero() {
             router = router.with_keepalive(limits.ping_interval, limits.ping_timeout)?;
         }
@@ -1389,6 +1404,7 @@ mod tests {
         assert_eq!(
             defaults,
             ClientLimits {
+                max_pending_handshakes: 1024,
                 max_queued_bytes: 16 * 1024 * 1024,
                 write_deadline: Duration::from_secs(10),
                 ping_interval: Duration::from_secs(30),
@@ -1398,11 +1414,14 @@ mod tests {
 
         let set = sample.replace(
             "# clients:\n#   max_queued_bytes: 16777216\n#   write_deadline_secs: 10\n#   ping_interval_secs: 30\n#   ping_timeout_secs: 10",
-            "clients:\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
+            "clients:\n  max_pending_handshakes: 32\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
         );
+        let config = parse(&set).unwrap();
+        assert_eq!(config.router().unwrap().0.max_pending_handshakes(), 32);
         assert_eq!(
-            parse(&set).unwrap().client_limits,
+            config.client_limits,
             ClientLimits {
+                max_pending_handshakes: 32,
                 max_queued_bytes: 1024,
                 write_deadline: Duration::from_secs(3),
                 ping_interval: Duration::from_secs(5),
@@ -1410,6 +1429,13 @@ mod tests {
             }
         );
 
+        for limit in [0, usize::MAX] {
+            let invalid = set.replace(
+                "max_pending_handshakes: 32",
+                &format!("max_pending_handshakes: {limit}"),
+            );
+            assert!(parse(&invalid).is_err());
+        }
         let off = sample
             .replace("#   ping_interval_secs: 30", "  ping_interval_secs: 0")
             .replace("# clients:", "clients:");

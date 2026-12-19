@@ -49,9 +49,22 @@ xconn call com.example.echo hello
 ## Connection bursts
 
 Each TCP listener requests a backlog of 4,096 connections. The operating system
-may enforce a lower limit. When 256 handshakes are in progress, the listener
-pauses accepting connections, leaving new arrivals in the operating system's
-queue. Once that queue fills, clients may time out or need to retry.
+may enforce a lower limit. By default, each listener pauses accepting connections
+when 1,024 handshakes are in progress. New arrivals wait in the operating
+system's queue. Once that queue fills, clients may time out or need to retry.
+
+Set a positive `clients.max_pending_handshakes` in the router configuration
+to change the limit for each TCP and Unix listener. Protocols sharing one
+listener share its slots. For example, to restore the previous limit, use
+
+```yaml
+clients:
+  max_pending_handshakes: 256
+```
+
+In Rust, use `Router::new().with_max_pending_handshakes(256)?` for TCP
+listeners. A higher limit can help during connection bursts when handshakes
+take longer. It also lets stalled clients hold more memory and file descriptors.
 
 For RawSocket and WebSocket, a slot covers transport setup through WAMP
 authentication and realm resolution. For Yamux it covers connection setup,

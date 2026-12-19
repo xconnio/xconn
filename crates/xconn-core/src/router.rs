@@ -1073,6 +1073,7 @@ pub const ROUTER_AUTH_METHOD: &str = "router";
 
 #[derive(Clone, Default)]
 pub struct Router {
+    max_pending_handshakes: Option<usize>,
     keepalive: Option<(Duration, Duration)>,
     slow_consumer_limits: SlowConsumerLimits,
     slow_consumers: Arc<AtomicU64>,
@@ -1092,6 +1093,24 @@ impl Router {
     pub fn with_authentication(mut self, authentication: AuthenticationFactory) -> Self {
         self.authentication_override = Some(authentication);
         self
+    }
+
+    /// Limit concurrent handshakes on each TCP listener. Established sessions do not count.
+    pub fn with_max_pending_handshakes(mut self, limit: usize) -> Result<Self, Error> {
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limit) {
+            return Err(Error::new(format!(
+                "the pending handshake limit must be between 1 and {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            )));
+        }
+        self.max_pending_handshakes = Some(limit);
+        Ok(self)
+    }
+
+    /// The handshake limit for each TCP listener created with this router.
+    pub fn max_pending_handshakes(&self) -> usize {
+        self.max_pending_handshakes
+            .unwrap_or(crate::server::MAX_PENDING_HANDSHAKES)
     }
 
     /// Ping network clients after `interval` of inactivity. Disconnect clients that fail to reply within `timeout`.
