@@ -110,6 +110,9 @@ required-features = ["services"]
 name = "rpc_throughput"
 
 [[example]]
+name = "pubsub_throughput"
+
+[[example]]
 name = "probe_watches"
 
 [[test]]
