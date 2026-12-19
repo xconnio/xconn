@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use wampproto::{
-    dealer::Dealer,
+    dealer::ConcurrentDealer,
     messages::{
         message::Message,
         payload::Payload as MessagePayload,
@@ -76,7 +76,7 @@ fn payload_envelopes_match_independent_wire_bytes() {
 fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
     for static_peer in [false, true] {
         for (id, data) in known_payloads() {
-            let mut dealer = Dealer::new();
+            let mut dealer = ConcurrentDealer::new(false);
             for session in [1, 2] {
                 dealer
                     .add_session(SessionDetails::new(
@@ -89,7 +89,7 @@ fn opaque_rpc_routes_preserve_bytes_and_expand_for_nonstatic_peers() {
                     .unwrap();
             }
             dealer
-                .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
+                .registration(2, message(serde_json::json!([64, 1, {}, "add"])))
                 .unwrap();
             let call = with_payload(serde_json::json!([48, 2, {}, "add"]), id, &data);
             let invocation = dealer.receive_message(1, call).unwrap().unwrap();
@@ -133,7 +133,7 @@ fn raw_binary_reaches_json_as_nul_and_base64() {
         Codec::Json.deserialize(json).unwrap().marshal().unwrap()[4],
         Value::List(vec![Value::Bytes(ByteArray(b"valid UTF8 bytes".to_vec()))])
     );
-    let mut dealer = Dealer::new();
+    let mut dealer = ConcurrentDealer::new(false);
     for id in [1, 2] {
         dealer
             .add_session(SessionDetails::new(
@@ -146,7 +146,7 @@ fn raw_binary_reaches_json_as_nul_and_base64() {
             .unwrap();
     }
     dealer
-        .receive_message(2, message(serde_json::json!([64, 1, {}, "add"])))
+        .registration(2, message(serde_json::json!([64, 1, {}, "add"])))
         .unwrap();
     let out = dealer.receive_message(1, call).unwrap().unwrap();
     let payload = out.message.payload().unwrap();

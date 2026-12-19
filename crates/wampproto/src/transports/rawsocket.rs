@@ -111,13 +111,13 @@ impl MessageHeader {
     }
 }
 
-pub fn send_message_header(header: &MessageHeader) -> Vec<u8> {
+pub fn send_message_header(header: &MessageHeader) -> [u8; 4] {
     let bytes = int_to_bytes(header.length());
-    vec![header.kind as u8, bytes[0], bytes[1], bytes[2]]
+    [header.kind as u8, bytes[0], bytes[1], bytes[2]]
 }
 
 /// Encode a header without silently truncating a length above the wire limit.
-pub fn try_send_message_header(header: &MessageHeader) -> Result<Vec<u8>, Error> {
+pub fn try_send_message_header(header: &MessageHeader) -> Result<[u8; 4], Error> {
     encode_message_length(header.length())?;
     Ok(send_message_header(header))
 }

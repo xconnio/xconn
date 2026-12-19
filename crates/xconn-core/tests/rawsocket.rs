@@ -17,7 +17,7 @@ async fn fragmented_handshake_frames_and_ping_pong() {
                 server.write_all(&[byte]).await.unwrap();
                 tokio::task::yield_now().await;
             }
-            let mut ping = rs::send_message_header(&rs::MessageHeader::new(rs::Message::Ping, 2));
+            let mut ping = rs::send_message_header(&rs::MessageHeader::new(rs::Message::Ping, 2)).to_vec();
             ping.extend_from_slice(b"hi");
             for byte in ping {
                 server.write_all(&[byte]).await.unwrap();
@@ -30,7 +30,7 @@ async fn fragmented_handshake_frames_and_ping_pong() {
                 rs::Message::Pong
             ));
             assert_eq!(&pong[4..], b"hi");
-            let mut frame = rs::send_message_header(&rs::MessageHeader::new(rs::Message::Wamp, 3));
+            let mut frame = rs::send_message_header(&rs::MessageHeader::new(rs::Message::Wamp, 3)).to_vec();
             frame.extend_from_slice(b"msg");
             for byte in frame {
                 server.write_all(&[byte]).await.unwrap();

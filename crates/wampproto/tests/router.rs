@@ -4,7 +4,7 @@ use serde_json::{Value as Json, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use wampproto::{
     broker::{Broker, EventHistory, HistoryRule},
-    dealer::{ConcurrentDealer, Dealer},
+    dealer::ConcurrentDealer,
     messages::{cancel::Cancel, message::Message, publish::Publish, types::Value},
     serializers::{codec::Codec, serializer::Serializer},
     types::SessionDetails,
@@ -26,8 +26,21 @@ fn session(id: i64) -> SessionDetails {
     SessionDetails::new(id, "realm".into(), format!("user{id}"), "user".into(), false)
 }
 
-fn route(d: &mut Dealer, id: i64, input: Json) -> wampproto::routing::RoutedMessage {
-    d.receive_message(id, msg(input)).unwrap().unwrap()
+/// Routes a message as the router does: registrations need exclusive access.
+fn handle(
+    d: &mut ConcurrentDealer,
+    id: i64,
+    m: Box<dyn Message>,
+) -> Result<Option<wampproto::routing::RoutedMessage>, wampproto::messages::types::Error> {
+    if matches!(m.message_type(), Value::Int(64 | 66)) {
+        d.registration(id, m).map(Some)
+    } else {
+        d.receive_message(id, m)
+    }
+}
+
+fn route(d: &mut ConcurrentDealer, id: i64, input: Json) -> wampproto::routing::RoutedMessage {
+    handle(d, id, msg(input)).unwrap().unwrap()
 }
 
 #[test]
@@ -512,8 +525,12 @@ fn has_callee_follows_registrations_of_any_match_policy() {
     assert!(!dealer.has_callee("foo.bar"));
 }
 
-fn dealer() -> Dealer {
-    let mut d = Dealer::new();
+fn dealer() -> ConcurrentDealer {
+    dealer_with(false)
+}
+
+fn dealer_with(disclose: bool) -> ConcurrentDealer {
+    let mut d = ConcurrentDealer::new(disclose);
     for id in 1..=3 {
         d.add_session(session(id)).unwrap();
     }
@@ -528,14 +545,14 @@ fn dealer_replies_are_correlated_and_authenticated() {
     let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
     assert_eq!(invocation.recipient, 2);
     assert!(d.receive_message(3, msg(json!([70, inv, {}, ["spoof"]]))).is_err());
-    assert_eq!(d.pending_invocations().count(), 1);
+    assert_eq!(d.pending_invocations(), 1);
     let progress = route(&mut d, 2, json!([70,inv,{"progress":true},[3]]));
     assert_eq!(progress.recipient, 1);
     assert_eq!(wire(progress.message.as_ref()), json!([50,7,{"progress":true},[3]]));
-    assert_eq!(d.pending_invocations().count(), 1);
+    assert_eq!(d.pending_invocations(), 1);
     let done = route(&mut d, 2, json!([70, inv, {}, [3]]));
     assert_eq!(wire(done.message.as_ref()), json!([50, 7, {}, [3]]));
-    assert_eq!(d.pending_invocations().count(), 0);
+    assert_eq!(d.pending_invocations(), 0);
     assert!(d.receive_message(2, msg(json!([70, inv, {}]))).unwrap().is_none());
     let invocation = route(&mut d, 1, json!([48, 8, {}, "add"]));
     let inv = wire(invocation.message.as_ref())[1].as_i64().unwrap();
@@ -548,7 +565,7 @@ fn dealer_replies_are_correlated_and_authenticated() {
 
 #[test]
 fn dealer_shared_selection_progressive_identity_and_unregister_cleanup() {
-    let mut d = Dealer::new();
+    let mut d = ConcurrentDealer::new(false);
     for id in 1..=3 {
         d.add_session(session(id)).unwrap();
     }
@@ -569,7 +586,7 @@ fn dealer_shared_selection_progressive_identity_and_unregister_cleanup() {
     let next = route(&mut d, 1, json!([48, 6, {}, "add"]));
     assert_eq!(next.recipient, 3);
     route(&mut d, 3, json!([66, 10, reg_id]));
-    assert!(d.has_procedure("add"));
+    assert!(d.has_callee("add"));
     let next = route(&mut d, 1, json!([48, 11, {}, "add"]));
     assert_eq!(next.recipient, 2);
     d.remove_session(3).unwrap();
@@ -593,7 +610,7 @@ fn dealer_cancel_modes_and_late_responses() {
             assert_eq!(wire(result.message.as_ref())[4], "wamp.error.canceled");
         } else {
             // The call ends with the caller's error, so late replies are discarded.
-            assert_eq!(d.pending_invocations().count(), 0);
+            assert_eq!(d.pending_invocations(), 0);
             assert!(
                 d.receive_message(2, msg(json!([70,inv,{"progress":true},[2]])))
                     .unwrap()
@@ -601,7 +618,7 @@ fn dealer_cancel_modes_and_late_responses() {
             );
             assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
         }
-        assert_eq!(d.pending_invocations().count(), 0);
+        assert_eq!(d.pending_invocations(), 0);
     }
 }
 
@@ -620,7 +637,7 @@ fn timeout_ends_a_call_canceled_with_kill() {
     assert_eq!(wire(out[0].message.as_ref())[4], "wamp.error.canceled");
     assert!(!d.has_call(1, 7));
     // A callee that never replies leaves nothing behind.
-    assert_eq!(d.pending_invocations().count(), 0);
+    assert_eq!(d.pending_invocations(), 0);
     assert!(d.receive_message(2, msg(json!([70, inv, {}, [3]]))).unwrap().is_none());
     assert!(d.receive_timeout(1, 7).unwrap().is_empty());
 }
@@ -641,7 +658,7 @@ fn dealer_passes_forward_for_only_from_internal_callers() {
 
 #[test]
 fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
-    let mut d = dealer();
+    let mut d = dealer_with(true);
     let missing = route(&mut d, 1, json!([48, 1, {}, "absent"]));
     assert_eq!(wire(missing.message.as_ref())[4], "wamp.error.no_such_procedure");
     for policy in ["prefix", "wildcard"] {
@@ -657,7 +674,6 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
         assert_eq!(wire(result.message.as_ref())[3]["procedure"], uri);
         route(&mut d, 2, json!([70, inv, {}]));
     }
-    d.auto_disclose_caller(true);
     let inv = route(&mut d, 1, json!([48, 4, {}, "add"]));
     assert_eq!(wire(inv.message.as_ref())[3]["caller_authid"], "user1");
     assert!(wire(inv.message.as_ref())[3].get("caller_pubkey").is_none());
@@ -673,11 +689,11 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
     let inv = route(&mut d, 4, json!([48, 6, {}, "add"]));
     assert_eq!(wire(inv.message.as_ref())[3]["caller_pubkey"], "ab".repeat(32));
     route(&mut d, 2, json!([70, wire(inv.message.as_ref())[1], {}]));
-    let lost = d.remove_session(2).unwrap();
+    let (lost, _) = d.remove_session(2).unwrap();
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].recipient, 1);
-    assert_eq!(d.pending_invocations().count(), 0);
-    assert!(!d.has_procedure("add"));
+    assert_eq!(d.pending_invocations(), 0);
+    assert!(!d.has_callee("add"));
     assert!(d.remove_session(2).is_err());
     assert!(d.receive_message(2, msg(json!([48, 5, {}, "add"]))).is_err());
 }
@@ -686,7 +702,7 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
 fn calls_fall_back_to_a_pattern_once_the_exact_registration_ends() {
     let mut d = dealer();
     route(&mut d, 3, json!([64, 1, {"match": "prefix"}, "foo."]));
-    let callee = |d: &mut Dealer, request: i64| {
+    let callee = |d: &mut ConcurrentDealer, request: i64| {
         let invocation = route(d, 1, json!([48, request, {}, "foo.bar"]));
         let reply = wire(invocation.message.as_ref())[1].clone();
         route(d, invocation.recipient, json!([70, reply, {}]));
@@ -725,22 +741,30 @@ fn outputs_match_independently_generated_go_router_transcripts() {
     let cases: Json = serde_json::from_str(include_str!("fixtures/router-reference.json")).unwrap();
     for case in cases.as_array().unwrap() {
         let mut b = Broker::new();
-        let mut d = Dealer::new();
+        let mut d = ConcurrentDealer::new(true);
         b.auto_disclose_publisher(true);
-        d.auto_disclose_caller(true);
         for id in 1..=3 {
             b.add_session(session(id)).unwrap();
             d.add_session(session(id)).unwrap();
         }
+        // Invocation IDs are the router's choice: map the reference router's IDs to ours.
+        let mut invocations: HashMap<i64, Json> = HashMap::new();
         for step in case["steps"].as_array().unwrap() {
             let session = step["session"].as_i64().unwrap();
-            let message = msg(step["wire"].clone());
+            let mut input = step["wire"].clone();
+            if input[0] == 70 {
+                input[1] = invocations[&input[1].as_i64().unwrap()].clone();
+            }
+            let message = msg(input);
             if case["engine"] == "dealer" {
-                let result = d.receive_message(session, message).unwrap().unwrap();
-                assert_eq!(
-                    json!([{"recipient":result.recipient,"wire":wire(result.message.as_ref())}]),
-                    step["deliveries"]
-                );
+                let result = handle(&mut d, session, message).unwrap().unwrap();
+                let mut sent = wire(result.message.as_ref());
+                let expected = &step["deliveries"][0]["wire"];
+                if sent[0] == 68 {
+                    invocations.insert(expected[1].as_i64().unwrap(), json!(sent[1]));
+                    sent[1] = expected[1].clone();
+                }
+                assert_eq!(json!([{"recipient":result.recipient,"wire":sent}]), step["deliveries"]);
             } else if step["operation"] == "publish" {
                 let result = b
                     .receive_publish(session, *message.into_any().downcast::<Publish>().unwrap())
@@ -774,20 +798,20 @@ fn caller_disconnect_and_invalid_replies_do_not_leak_pending_calls() {
     let r = route(&mut d, 1, json!([48, 1, {}, "add"]));
     let inv = wire(r.message.as_ref())[1].as_i64().unwrap();
     assert!(d.receive_message(2, msg(json!([70,inv,{"progress":true}]))).is_err());
-    assert_eq!(d.pending_invocations().count(), 1);
-    let out = d.remove_session(1).unwrap();
+    assert_eq!(d.pending_invocations(), 1);
+    let (out, _) = d.remove_session(1).unwrap();
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].recipient, 2);
     assert_eq!(
         wire(out[0].message.as_ref()),
         json!([69,inv,{"mode":"killnowait","reason":"wamp.error.canceled"}])
     );
-    assert_eq!(d.pending_invocations().count(), 0);
+    assert_eq!(d.pending_invocations(), 0);
 }
 
 #[test]
 fn dealer_random_policy_always_routes_to_an_attached_registrant() {
-    let mut d = Dealer::new();
+    let mut d = ConcurrentDealer::new(false);
     for id in 1..=4 {
         d.add_session(session(id)).unwrap();
     }
@@ -815,7 +839,7 @@ fn dealer_random_policy_always_routes_to_an_attached_registrant() {
         let inv = wire(out.message.as_ref())[1].as_i64().unwrap();
         route(&mut d, 2, json!([70, inv, {}]));
     }
-    assert_eq!(d.pending_invocations().count(), 0);
+    assert_eq!(d.pending_invocations(), 0);
     let out = route(&mut d, 1, json!([66, 142, 999]));
     assert_eq!(wire(out.message.as_ref())[4], "wamp.error.no_such_registration");
 }
@@ -845,7 +869,7 @@ fn late_canceled_result_cannot_erase_a_new_call_reusing_the_request_id() {
         assert_eq!(wire(out[0].message.as_ref())[1], new_inv);
         let result = route(&mut d, 2, json!([70, new_inv, {}, ["new"]]));
         assert_eq!(wire(result.message.as_ref())[4], "wamp.error.canceled");
-        assert_eq!(d.pending_invocations().count(), 0);
+        assert_eq!(d.pending_invocations(), 0);
     }
 }
 
@@ -854,7 +878,7 @@ fn dealer_discards_late_replies_after_caller_disconnect() {
     let mut d = dealer();
     let invocation = route(&mut d, 1, json!([48, 71, {}, "add"]));
     let id = wire(invocation.message.as_ref())[1].as_i64().unwrap();
-    let interrupts = d.remove_session(1).unwrap();
+    let (interrupts, _) = d.remove_session(1).unwrap();
     assert_eq!(interrupts.len(), 1);
     assert_eq!(
         wire(interrupts[0].message.as_ref()),
@@ -863,7 +887,7 @@ fn dealer_discards_late_replies_after_caller_disconnect() {
     for reply in [json!([70, id, {}, [42]]), json!([8, 68, id, {}, "wamp.error.canceled"])] {
         assert!(d.receive_message(2, msg(reply)).unwrap().is_none());
     }
-    assert_eq!(d.pending_invocations().count(), 0);
+    assert_eq!(d.pending_invocations(), 0);
     let invocation = route(&mut d, 3, json!([48, 72, {}, "add"]));
     let id = wire(invocation.message.as_ref())[1].as_i64().unwrap();
     assert_eq!(route(&mut d, 2, json!([70, id, {}, [43]])).recipient, 3);
@@ -939,7 +963,7 @@ fn publisher_identity_filters_intersect_and_exclusions_win() {
 
 #[test]
 fn cancellation_errors_are_correlated_to_call() {
-    let mut dealer = dealer();
+    let dealer = dealer();
     for options in [json!({}), json!({"mode": "invalid"})] {
         let message = msg(json!([49, 99, options]));
         let replies = dealer
@@ -986,7 +1010,7 @@ fn completed_progressive_calls_discard_late_inputs_without_retaining_call_record
                 "{completion}"
             );
         }
-        assert_eq!(dealer.pending_invocations().count(), 0);
+        assert_eq!(dealer.pending_invocations(), 0);
         if completion == "departure" {
             dealer.add_session(session(2)).unwrap();
             route(&mut dealer, 2, json!([64, 1, {}, "add"]));
@@ -1016,7 +1040,7 @@ fn progressive_completion_does_not_expire_after_many_new_calls() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(dealer.pending_invocations().count(), 0);
+    assert_eq!(dealer.pending_invocations(), 0);
 }
 
 #[test]
@@ -1119,7 +1143,7 @@ fn dealer_prefix_precedence_and_shared_cleanup() {
     let long = register(2, "rpc.a", shared.clone());
     assert_eq!(register(3, "rpc.a", shared), long);
     let exact = register(1, "rpc.abc", json!({}));
-    let call = |d: &mut Dealer, request| {
+    let call = |d: &mut ConcurrentDealer, request| {
         let reply = route(d, 1, json!([48, request, {}, "rpc.abc"]));
         let invocation = wire(reply.message.as_ref());
         (reply.recipient, invocation[2].as_i64().unwrap())

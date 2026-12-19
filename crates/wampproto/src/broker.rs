@@ -23,6 +23,9 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+/// Session IDs are the router's own, so they use a fast hash; topics keep the standard hash.
+type IdMap<V> = foldhash::HashMap<i64, V>;
+
 const INVALID_ARGUMENT: &str = "wamp.error.invalid_argument";
 /// The default realm-wide budget of event history.
 pub const DEFAULT_HISTORY_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -280,8 +283,8 @@ impl History {
 
 #[derive(Default)]
 pub struct Broker {
-    sessions: HashMap<i64, Arc<SessionDetails>>,
-    by_session: HashMap<i64, BTreeSet<i64>>,
+    sessions: IdMap<Arc<SessionDetails>>,
+    by_session: IdMap<BTreeSet<i64>>,
     subscriptions: BTreeMap<i64, Subscription>,
     index: routing::RouteIndex,
     ids: SessionScopeIDGenerator,

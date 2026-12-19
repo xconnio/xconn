@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use wampproto::{
-    dealer::Dealer,
+    dealer::ConcurrentDealer,
     messages::{
         call::Call,
         invocation::Invocation,
@@ -66,7 +66,7 @@ fn call(payload: Payload) -> Call {
 /// Route one CALL received in `from` and serialize the INVOCATION in `to`; also return the
 /// INVOCATION's bytes with the payload built from values.
 fn routed(from: Codec, to: Codec, payload: Payload) -> (Payload, Result<Vec<u8>, String>, Vec<u8>) {
-    let mut dealer = Dealer::new();
+    let mut dealer = ConcurrentDealer::new(false);
     for id in 1..=2 {
         dealer
             .add_session(SessionDetails::new(id, "realm".into(), "a".into(), "r".into(), false))
@@ -77,7 +77,7 @@ fn routed(from: Codec, to: Codec, payload: Payload) -> (Payload, Result<Vec<u8>,
         options: HashMap::new(),
         procedure: "echo".into(),
     };
-    dealer.receive_message(2, Box::new(register)).unwrap();
+    dealer.registration(2, Box::new(register)).unwrap();
     let received = from
         .deserialize(from.serialize(&call(payload.clone())).unwrap())
         .unwrap();
