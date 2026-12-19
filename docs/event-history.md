@@ -42,6 +42,7 @@ the whole realm's history, 16 MiB by default. It counts each stored topic's
 name once. Each event contributes its fixed record size, retained payload,
 disclosed publisher identity and identity filters. The budget counts encoded
 bytes for encoded payloads and the size of the values for decoded payloads.
+For encoded JSON messages, this includes the two array brackets retained for decoding.
 It excludes spare container capacity, allocator and index overhead.
 For encoded publications, history copies only the payload. The router can
 release the original frame and cached decoded values after live delivery.

@@ -40,7 +40,7 @@ impl Format for Cbor {
         Ok(value)
     }
 
-    fn header(frame: &[u8]) -> Result<Option<Header>, Error> {
+    fn header(frame: &mut [u8]) -> Result<Option<Header>, Error> {
         let be = |n: usize| -> Option<usize> {
             let bytes = frame.get(1..1 + n)?;
             usize::try_from(bytes.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b))).ok()

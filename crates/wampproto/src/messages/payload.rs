@@ -69,8 +69,18 @@ impl fmt::Debug for Encoded {
 }
 
 impl Encoded {
-    fn bytes(&self) -> &[u8] {
+    fn decode_bytes(&self) -> &[u8] {
         &self.frame[self.range.clone()]
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // The JSON header parser encloses the payload in an array for decoding only.
+        let bytes = self.decode_bytes();
+        #[cfg(feature = "json")]
+        if self.codec == Codec::Json && !self.wrapped {
+            return &bytes[1..bytes.len() - 1];
+        }
+        bytes
     }
 
     fn decode(&self) -> Result<Parts, Error> {
@@ -78,7 +88,7 @@ impl Encoded {
             return payload::decode(self.codec.id(), self.bytes()).map(|p| (p.args, p.kwargs));
         }
 
-        frame::decode(self.codec, self.bytes(), self.count)
+        frame::decode(self.codec, self.decode_bytes(), self.count)
     }
 
     /// Whether the bytes can be copied unchanged into a message in `codec`.
@@ -95,7 +105,7 @@ impl Encoded {
             .get_or_init(|| match self.parts.get() {
                 Some(parts) => parts.as_ref().map(|_| ()).map_err(Clone::clone),
                 None if self.wrapped => self.parts().map(|_| ()),
-                None => frame::check(self.codec, self.bytes(), self.count),
+                None => frame::check(self.codec, self.decode_bytes(), self.count),
             })
             .clone()
     }
@@ -136,7 +146,7 @@ impl Payload {
         let Repr::Encoded(encoded) = &self.repr else {
             return self.clone();
         };
-        let bytes = encoded.bytes().to_vec();
+        let bytes = encoded.decode_bytes().to_vec();
         let range = 0..bytes.len();
         let mut copy = Self::from_encoded(encoded.codec, bytes, range, encoded.count, encoded.wrapped);
         copy.serializer = self.serializer;
@@ -147,7 +157,7 @@ impl Payload {
     #[cfg(feature = "router")]
     pub(crate) fn history_size(&self) -> usize {
         match &self.repr {
-            Repr::Encoded(encoded) => size_of::<Encoded>() + encoded.bytes().len(),
+            Repr::Encoded(encoded) => size_of::<Encoded>() + encoded.range.len(),
             Repr::Values { args, kwargs } => {
                 args.iter().flatten().map(Value::retained_size).sum::<usize>()
                     + kwargs.as_ref().map_or(0, Value::dict_size)
@@ -312,14 +322,15 @@ mod tests {
     fn history_copy_releases_frame_and_cached_values() {
         let mut frame = vec![0; 128 * 1024];
         let start = frame.len();
-        frame.extend_from_slice(b"[42]");
-        let payload = Payload::encoded(Codec::Json, frame, start..start + 4, 1);
+        frame.extend_from_slice(b"[[42]]");
+        let payload = Payload::encoded(Codec::Json, frame, start..start + 6, 0);
         let expected = payload.args().unwrap();
         let copy = payload.history_copy();
         let Repr::Encoded(encoded) = &copy.repr else {
             panic!("expected encoded payload")
         };
-        assert_eq!(encoded.frame.len(), 4);
+        assert_eq!(encoded.frame.len(), 6);
+        assert_eq!(encoded.bytes(), b"[42]");
         assert_eq!(payload.history_size(), copy.history_size());
         assert!(encoded.parts.get().is_none());
         assert_eq!(copy.args().unwrap(), expected);
