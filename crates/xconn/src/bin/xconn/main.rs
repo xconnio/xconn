@@ -63,6 +63,9 @@ enum Command {
         /// Don't print results.
         #[arg(short, long)]
         quiet: bool,
+        /// Report connection, call, disconnection and total times plus RPC/s on stderr.
+        #[arg(long)]
+        time: bool,
     },
     /// Register an echo procedure that returns the arguments it receives.
     ///
@@ -95,6 +98,12 @@ enum Command {
         /// Number of publications per session.
         #[arg(long, default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
         repeat: u32,
+        /// Maximum number of publications awaiting acknowledgement per session.
+        #[arg(long, default_value_t = 1, conflicts_with = "no_ack", value_parser = value_parser!(u32).range(1..))]
+        in_flight: u32,
+        /// Report phase times and publications per second on stderr.
+        #[arg(long)]
+        time: bool,
         /// Send the publication without waiting for the broker to acknowledge it.
         #[arg(long)]
         no_ack: bool,
@@ -169,9 +178,17 @@ fn main() {
             repeat,
             in_flight,
             quiet,
+            time,
         } => client::run(
             connection,
-            Operation::Call(procedure, args, repeat, in_flight, quiet),
+            Operation::Call {
+                procedure,
+                args,
+                repeat,
+                in_flight,
+                quiet,
+                time,
+            },
             Some(sessions),
         ),
         Command::Register {
@@ -190,6 +207,8 @@ fn main() {
             topic,
             args,
             repeat,
+            in_flight,
+            time,
             no_ack,
         } => {
             if args.has_option("acknowledge") {
@@ -202,7 +221,14 @@ fn main() {
             }
             client::run(
                 connection,
-                Operation::Publish(topic, args, repeat, no_ack),
+                Operation::Publish {
+                    topic,
+                    args,
+                    repeat,
+                    in_flight,
+                    time,
+                    no_ack,
+                },
                 Some(sessions),
             )
         }

@@ -27,13 +27,41 @@ xconn call example.echo --payload '{"args":["42"],"kwargs":{"ready":true}}'
 For throughput tests, use `--quiet` to suppress payload output. Set `--sessions`
 to control the number of sessions and `--in-flight` to control concurrent calls
 per caller session. The router distributes calls among registered callees in
-round-robin order. Run the following commands in separate terminals.
+round-robin order. Set `--max-concurrent-sessions` as well as `--sessions`
+to run caller sessions concurrently. Both default to one.
+
+Use `xconn call --time` to report session and call counts, connect time, call time,
+disconnect time, total time and aggregate RPC/s on stderr after a successful run.
+RPC/s divides the total calls by the time from the first session starting its
+calls to the last session finishing them. Printing results counts toward call time.
+
+Each phase spans its earliest start to its latest finish, including gaps between
+batches of sessions. Sessions begin calling as soon as they connect, so phases
+can overlap. Total time runs from the first connection attempt through the last
+disconnect.
+
+The following commands run 1,600,000 calls with up to
+1,024 in flight. Run them in separate terminals.
 
 ```sh
 xconn register example.echo --sessions 8 --quiet
 
-time xconn call example.echo --sessions 64 --max-concurrent-sessions 64 --in-flight 16 --repeat 25000 --quiet
+xconn call example.echo --time --sessions 64 --max-concurrent-sessions 64 --in-flight 16 --repeat 25000 --quiet
 ```
+
+Use `xconn publish --time` for the same breakdown with publication counts,
+publish time and publications per second. By default each session waits for
+one broker acknowledgement at a time. Increase `--in-flight` to allow several
+outstanding publications per session.
+
+```sh
+xconn publish example.events --repeat 100000 --in-flight 32 --time
+xconn publish example.events --repeat 100000 --no-ack --time
+```
+
+With `--no-ack`, the rate measures submissions without waiting for broker
+acknowledgements. This mode cannot be combined with `--in-flight`. Neither
+mode measures delivery to subscribers.
 
 `xconn keygen` prints a cryptosign key pair. Use `xconn keygen --output-file my-key`
 to create `my-key` and `my-key.pub`. Configure the router with the public key,
