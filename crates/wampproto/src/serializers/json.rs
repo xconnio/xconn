@@ -40,7 +40,7 @@ impl Format for Json {
 
     /// The payload's elements are not counted: it runs from after the fields before it to the
     /// message's closing bracket.
-    fn header(frame: &[u8]) -> Result<Option<Header>, Error> {
+    fn header(frame: &mut [u8]) -> Result<Option<Header>, Error> {
         decoding_json(|| {
             let mut pos = whitespace(frame, 0);
 
@@ -98,22 +98,24 @@ impl Format for Json {
                 return Ok(None);
             }
 
+            // Reuse the last byte of the consumed header and the closing bracket to
+            // decode the payload as an array without copying it.
+            frame[start - 1] = b'[';
             Ok(Some(Header {
                 values,
-                start,
-                end: end - 1,
+                start: start - 1,
+                end,
                 count: 0,
             }))
         })
     }
 
     fn elements(bytes: &[u8], _: usize) -> Result<Vec<Value>, Error> {
-        decoding_json(|| serde_json::from_slice(&wrap(bytes)).map_err(error))
+        Self::decode(bytes)
     }
 
     fn check(bytes: &[u8], _: usize) -> Result<(), Error> {
-        let wrapped = wrap(bytes);
-        let mut decoder = serde_json::Deserializer::from_slice(&wrapped);
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
         Elements.deserialize(&mut decoder).map_err(error)?;
         decoder.end().map_err(error)
     }
@@ -130,14 +132,6 @@ impl Format for Json {
     fn finish(out: &mut Vec<u8>) {
         out.push(b']');
     }
-}
-
-fn wrap(bytes: &[u8]) -> Vec<u8> {
-    let mut wrapped = Vec::with_capacity(bytes.len() + 2);
-    wrapped.push(b'[');
-    wrapped.extend_from_slice(bytes);
-    wrapped.push(b']');
-    wrapped
 }
 
 fn whitespace(frame: &[u8], mut pos: usize) -> usize {

@@ -64,8 +64,8 @@ impl Format for MsgPack {
         Ok(value)
     }
 
-    fn header(frame: &[u8]) -> Result<Option<Header>, Error> {
-        let mut reader = frame;
+    fn header(frame: &mut [u8]) -> Result<Option<Header>, Error> {
+        let mut reader: &[u8] = frame;
         let Ok(len) = rmp::decode::read_array_len(&mut reader) else {
             return Ok(None);
         };

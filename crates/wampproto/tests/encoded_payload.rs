@@ -204,6 +204,25 @@ fn invalid_utf8_in_a_payload_is_handled_like_the_whole_message() {
 }
 
 #[test]
+fn json_payload_boundaries_preserve_whitespace_and_reject_bad_separators() {
+    let frame = |fields: &str| format!(r#"[48,1,{{}},"{}",  {fields}  ]  "#, "p".repeat(ENCODED_MIN)).into_bytes();
+    let fields = r#"[1,2] , {"key":3}"#;
+    let message = Codec::Json.deserialize(frame(fields)).unwrap();
+    let payload = message.payload().unwrap();
+    let forwarded = Codec::Json.serialize(message.as_ref()).unwrap();
+    assert!(forwarded.ends_with(format!(",{fields}  ]").as_bytes()));
+    assert_eq!(payload.args().unwrap().unwrap().len(), 2);
+    assert_eq!(payload.kwargs().unwrap().unwrap().len(), 1);
+
+    for fields in ["[],", "[] {}", "[],,{}", "[],{},{}"] {
+        let message = Codec::Json.deserialize(frame(fields)).unwrap();
+        let payload = message.payload().unwrap();
+        assert!(payload.prepare(Codec::Json).is_err(), "{fields}");
+        assert!(payload.args().is_err(), "{fields}");
+    }
+}
+
+#[test]
 fn frames_missing_their_payload_are_refused() {
     let options = Value::Dict(HashMap::from([("pad".into(), pad())]));
     let msgpack = {

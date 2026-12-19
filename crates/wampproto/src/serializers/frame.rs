@@ -29,7 +29,8 @@ pub(crate) trait Format {
 
     /// A message's fields before its payload, and where the payload lies. `None` leaves the
     /// frame to `decode`: messages without a payload, and shapes `decode` should report.
-    fn header(frame: &[u8]) -> Result<Option<Header>, Error>;
+    /// On success the format may reuse header bytes to make the payload decodable in place.
+    fn header(frame: &mut [u8]) -> Result<Option<Header>, Error>;
 
     /// The payload elements `header` located.
     fn elements(bytes: &[u8], count: usize) -> Result<Vec<Value>, Error>;
@@ -94,7 +95,7 @@ pub(crate) fn read(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, Err
     dispatch!(codec, F => read_as::<F>(codec, frame))
 }
 
-fn read_as<F: Format>(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, Error> {
+fn read_as<F: Format>(codec: Codec, mut frame: Vec<u8>) -> Result<Box<dyn Message>, Error> {
     if frame.len() < ENCODED_MIN {
         if super::short::has_payload_prefix(codec, &frame)
             && let Ok(super::short::ShortMessage(message)) = F::decode(&frame)
@@ -105,7 +106,7 @@ fn read_as<F: Format>(codec: Codec, frame: Vec<u8>) -> Result<Box<dyn Message>, 
         return to_message(F::decode(&frame)?);
     }
 
-    let Some(header) = F::header(&frame)? else {
+    let Some(header) = F::header(&mut frame)? else {
         return to_message(F::decode(&frame)?);
     };
     let mut message = to_message(header.values)?;
