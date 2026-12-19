@@ -128,6 +128,62 @@ fn broker_lists_each_matching_subscriber_once() {
 }
 
 #[test]
+fn broker_indexes_exact_topics_and_keeps_delivery_order() {
+    let mut b = Broker::new();
+    for id in 1..=3 {
+        b.add_session(session(id)).unwrap();
+    }
+    let subscribe = |b: &mut Broker, session: i64, policy: &str, topic: &str| {
+        let reply = b
+            .receive_message(session, msg(json!([32, 1, {"match": policy}, topic])).as_ref())
+            .unwrap();
+        wire(reply.message.as_ref())[2].as_i64().unwrap()
+    };
+    for i in 0..100 {
+        subscribe(&mut b, 3, "exact", &format!("other.{i}"));
+    }
+    let wildcard = subscribe(&mut b, 1, "wildcard", "foo.");
+    let exact = subscribe(&mut b, 1, "exact", "foo.bar");
+    let prefix = subscribe(&mut b, 2, "prefix", "foo.");
+    assert_eq!(subscribe(&mut b, 2, "exact", "foo.bar"), exact);
+    assert_eq!(subscribe(&mut b, 2, "wildcard", "foo."), wildcard);
+    let prefix_bar = subscribe(&mut b, 2, "prefix", "foo.bar");
+    assert_ne!(prefix_bar, exact);
+
+    let delivered = |b: &mut Broker| {
+        b.receive_publish(3, publish(json!([16, 1, {}, "foo.bar"])))
+            .unwrap()
+            .events
+            .iter()
+            .map(|e| (wire(e.event.as_ref())[1].as_i64().unwrap(), e.recipients.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        delivered(&mut b),
+        [
+            (wildcard, vec![1, 2]),
+            (exact, vec![1, 2]),
+            (prefix, vec![2]),
+            (prefix_bar, vec![2])
+        ]
+    );
+
+    // Unsubscribing the last subscriber and session cleanup both leave the exact index.
+    b.receive_message(1, msg(json!([34, 2, exact])).as_ref()).unwrap();
+    b.remove_session(2).unwrap();
+    assert_eq!(delivered(&mut b), [(wildcard, vec![1])]);
+    assert!(!b.has_subscription("foo.bar"));
+    assert!(b.has_subscription("foo."));
+    assert!(b.has_subscription("other.99"));
+    let renewed = subscribe(&mut b, 1, "exact", "foo.bar");
+    assert!(renewed > exact);
+    assert_eq!(delivered(&mut b), [(wildcard, vec![1]), (renewed, vec![1])]);
+    b.remove_session(3).unwrap();
+    assert!(!b.has_subscription("other.0"));
+    assert_eq!(b.subscriptions().count(), 2);
+}
+
+#[test]
 fn broker_keeps_bounded_event_history_per_topic() {
     let mut b = Broker::new();
     b.set_event_history(EventHistory::new().rule(HistoryRule::prefix("foo.").max_samples(2)));
