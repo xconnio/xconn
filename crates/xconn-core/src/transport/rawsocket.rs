@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::task::{Poll, ready};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
 use wampproto::serializers::codec::Codec;
 use wampproto::transports::rawsocket as rs;
 
@@ -116,7 +116,6 @@ pub struct RawSocketPeer {
     writer: Mutex<WriteHalf<BoxStream>>,
     receive_limit: usize,
     send_limit: usize,
-    closed: watch::Sender<bool>,
     pings: Arc<PingState>,
     /// Frames written while writes are held, with their headers.
     held: std::sync::Mutex<Option<Vec<u8>>>,
@@ -134,7 +133,6 @@ impl RawSocketPeer {
             writer: Mutex::new(writer),
             receive_limit,
             send_limit,
-            closed: watch::channel(false).0,
             pings: Arc::new(PingState::default()),
             held: std::sync::Mutex::new(None),
         })
@@ -153,7 +151,7 @@ impl Peer for RawSocketPeer {
 
     async fn ping(&self, timeout: Option<Duration>) -> Result<Duration, Error> {
         let ping = self.pings.start();
-        if *self.closed.borrow() {
+        if self.pings.is_closed() {
             return Err(Error::new("connection closed"));
         }
 
@@ -174,7 +172,6 @@ impl Peer for RawSocketPeer {
 
     async fn read(&self) -> Result<Vec<u8>, Error> {
         let mut reader = self.reader.lock().await;
-        let mut closed = self.closed.subscribe();
 
         loop {
             let read = async {
@@ -193,7 +190,7 @@ impl Peer for RawSocketPeer {
             };
             let (header, payload) = tokio::select! {
                 result = read => result?,
-                _ = closed.wait_for(|v| *v) => {
+                _ = self.pings.closed() => {
                     return Err(Error::new("connection closed"));
                 }
             };
@@ -259,7 +256,7 @@ impl Peer for RawSocketPeer {
     }
 
     async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
-        if *self.closed.borrow() {
+        if self.pings.is_closed() {
             return Err(Error::new("connection closed"));
         }
 
@@ -301,7 +298,6 @@ impl Peer for RawSocketPeer {
     }
 
     async fn close(&self) -> Result<(), Error> {
-        self.closed.send_replace(true);
         self.pings.close();
         self.writer
             .lock()

@@ -42,6 +42,11 @@ pub async fn bind_tcp(addr: impl tokio::net::ToSocketAddrs) -> std::io::Result<T
 
 pub type WebSocketProtocols = Arc<dyn Fn() -> Result<Vec<String>, Error> + Send + Sync>;
 
+/// Start small for idle sessions. Tungstenite grows the buffer to fit incoming frames.
+pub fn websocket_config() -> tungstenite::protocol::WebSocketConfig {
+    crate::websocket::config().read_buffer_size(2 * 1024)
+}
+
 pub fn websocket_protocols() -> Vec<String> {
     Codec::ALL.map(|codec| codec.subprotocol().to_string()).to_vec()
 }
@@ -116,6 +121,7 @@ impl Server {
         let local_addr = listener.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
+            let router = Arc::new(router);
             let mut connections = tokio::task::JoinSet::new();
             let handshakes = Arc::new(Semaphore::new(router.max_pending_handshakes()));
 
@@ -134,9 +140,7 @@ impl Server {
                         let router = router.clone();
                         let protocols = protocols.clone();
                         let transport = transport.clone();
-                        connections.spawn(async move {
-                            serve_connection(router, stream, transport, protocols, Some(permit)).await;
-                        });
+                        connections.spawn(serve_connection(router, stream, transport, protocols, Some(permit)));
                     }
                 }
             }
@@ -151,7 +155,7 @@ impl Server {
 
 #[allow(clippy::result_large_err)]
 async fn serve_connection<S>(
-    router: Router,
+    router: Arc<Router>,
     stream: S,
     transport: Transport,
     protocols: Option<WebSocketProtocols>,
@@ -159,13 +163,14 @@ async fn serve_connection<S>(
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    // Box handshake futures so the largest handshake does not inflate every parked TCP task.
     #[cfg(feature = "yamux")]
     if let Transport::Yamux(tls) = transport {
         let stream: super::rawsocket::BoxStream = match tls {
             Some(config) => {
                 let stream = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
-                    tokio_rustls::TlsAcceptor::from(config).accept(stream),
+                    Box::pin(tokio_rustls::TlsAcceptor::from(config).accept(stream)),
                 )
                 .await;
                 let Ok(Ok(stream)) = stream else { return };
@@ -174,7 +179,7 @@ async fn serve_connection<S>(
             None => Box::new(stream),
         };
         drop(permit);
-        let _ = super::yamux::serve(router, stream).await;
+        let _ = super::yamux::serve((*router).clone(), stream).await;
         return;
     }
     let websocket = matches!(transport, Transport::WebSocket);
@@ -209,10 +214,9 @@ async fn serve_connection<S>(
                         .unwrap())
                 }
             };
-            let ws =
-                tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(crate::websocket::config()))
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+            let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(websocket_config()))
+                .await
+                .map_err(|e| Error::new(e.to_string()))?;
             let id = selected
                 .lock()
                 .unwrap()
@@ -229,8 +233,12 @@ async fn serve_connection<S>(
         }
     };
 
-    if let Ok(Ok((peer, serializer))) = tokio::time::timeout(std::time::Duration::from_secs(10), session).await {
-        let _ = router.accept_with_permit(peer, serializer, permit).await;
+    if let Ok(Ok((peer, serializer))) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(session)).await
+    {
+        let _ = router
+            .accept_transport(peer, serializer, Default::default(), permit)
+            .await;
     }
 }
 
@@ -294,6 +302,7 @@ impl UnixServer {
         let identity = Self::socket_identity(&path).map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
+            let router = Arc::new(router);
             let mut connections = tokio::task::JoinSet::new();
 
             loop {
@@ -306,9 +315,7 @@ impl UnixServer {
                         };
                         let router = router.clone();
                         let transport = transport.clone();
-                        connections.spawn(async move {
-                            serve_connection(router, stream, transport, None, None).await;
-                        });
+                        connections.spawn(serve_connection(router, stream, transport, None, None));
                     }
                 }
             }

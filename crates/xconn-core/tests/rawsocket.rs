@@ -94,3 +94,20 @@ async fn stalled_hello_holds_a_handshake_slot_until_disconnect() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn established_session_releases_the_handshake_slot() {
+    use xconn_core::{Router, client::connect_anonymous, router::RealmConfig, server::Server};
+
+    let router = Router::new().with_max_pending_handshakes(1).unwrap();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let server = Server::rawsocket(router, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let uri = format!("rs://{}", server.local_addr);
+    let first = connect_anonymous(&uri, "realm").await.unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(5), connect_anonymous(&uri, "realm"))
+        .await
+        .expect("established session held the only handshake slot")
+        .unwrap();
+    first.close().await.unwrap();
+    second.close().await.unwrap();
+}

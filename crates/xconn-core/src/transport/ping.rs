@@ -5,14 +5,16 @@ use std::{
     future::Future,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 #[derive(Debug, Default)]
 pub(crate) struct PingState {
+    closed: AtomicBool,
+    shutdown: Notify,
     next: AtomicU64,
     pending: Mutex<HashMap<[u8; 8], oneshot::Sender<()>>>,
 }
@@ -40,7 +42,21 @@ impl PingState {
         }
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub async fn closed(&self) {
+        // Subscribe before checking the flag so a concurrent close cannot be missed.
+        let shutdown = self.shutdown.notified();
+        if !self.is_closed() {
+            shutdown.await;
+        }
+    }
+
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.shutdown.notify_waiters();
         self.pending.lock().unwrap().clear();
     }
 }

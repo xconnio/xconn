@@ -74,6 +74,24 @@ async fn closing_a_peer_wakes_pings_blocked_on_send() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn closing_a_peer_wakes_pending_reads_and_rejects_new_reads() {
+    for transport in ["rawsocket", "websocket"] {
+        let (stream, _remote) = tokio::io::duplex(1024);
+        let peer = peer(transport, stream).await;
+        let mut read = peer.read();
+        assert!(poll!(&mut read).is_pending());
+        peer.close().await.unwrap();
+        for read in [read, peer.read()] {
+            let error = tokio::time::timeout(Duration::from_secs(1), read)
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.message, "connection closed");
+        }
+    }
+}
+
 #[tokio::test]
 async fn websocket_flushes_held_frames_in_order() {
     let (stream, remote) = tokio::io::duplex(1024);
