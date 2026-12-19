@@ -275,16 +275,19 @@ impl Payload {
         }
     }
 
-    /// Wire elements the payload takes in `codec`.
-    pub(crate) fn wire_len(&self, codec: Codec) -> Result<usize, Error> {
+    /// Number of wire elements and bytes that can be copied unchanged.
+    pub(crate) fn wire_size(&self, codec: Codec) -> Result<(usize, usize), Error> {
         if let Repr::Encoded(encoded) = &self.repr
             && encoded.copies_to(codec)
         {
-            return Ok(encoded.count);
+            return Ok((encoded.count, encoded.bytes().len()));
         }
 
         let (args, kwargs) = self.parts_ref()?;
-        Ok(usize::from(args.is_some() || kwargs.is_some()) + usize::from(kwargs.is_some()))
+        Ok((
+            usize::from(args.is_some() || kwargs.is_some()) + usize::from(kwargs.is_some()),
+            0,
+        ))
     }
 
     pub(crate) fn push_wire<'a>(&'a self, wire: &mut Wire<'a>) {
