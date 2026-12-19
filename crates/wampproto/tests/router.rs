@@ -461,24 +461,25 @@ fn concurrent_calls_with_the_same_request_id_reach_their_own_callers() {
 #[test]
 fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
     let mut dealer = ConcurrentDealer::new(false);
-    for id in 1..=4 {
+    for id in 1..=33 {
         dealer.add_session(session(id)).unwrap();
     }
-    dealer.registration(4, msg(json!([64, 1, {}, "echo"]))).unwrap();
-    for caller in 1..=3 {
+    dealer.registration(33, msg(json!([64, 1, {}, "echo"]))).unwrap();
+    for caller in 1..=32 {
         dealer
             .receive_message(caller, msg(json!([48, 1, {}, "echo"])))
             .unwrap()
             .unwrap();
     }
     assert_eq!(dealer.receive_timeout(2, 1).unwrap().len(), 2);
-    let (messages, left) = dealer.remove_session(4).unwrap();
+    let (messages, left) = dealer.remove_session(33).unwrap();
     let mut recipients: Vec<_> = messages.into_iter().map(|out| out.recipient).collect();
     recipients.sort();
-    assert_eq!(recipients, [1, 3]);
+    assert!(recipients.into_iter().eq((1..=32).filter(|&id| id != 2)));
+    assert_eq!(dealer.pending_invocations(), 0);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].1, 0);
-    for caller in 1..=3 {
+    for caller in 1..=32 {
         assert!(!dealer.has_call(caller, 1));
     }
 }
@@ -1005,4 +1006,91 @@ fn progressive_completion_does_not_expire_after_many_new_calls() {
             .is_none()
     );
     assert_eq!(dealer.pending_invocations().count(), 0);
+}
+
+#[test]
+fn disconnect_after_unsubscribe_leaves_only_current_memberships() {
+    let mut broker = Broker::new();
+    broker.add_session(session(1)).unwrap();
+    for topic in ["old", "current", "current"] {
+        let reply = broker.receive_message(1, &*msg(json!([32, 1, {}, topic]))).unwrap();
+        if topic == "old" {
+            let id = wire(&*reply.message)[2].clone();
+            broker.receive_message(1, &*msg(json!([34, 2, id]))).unwrap();
+        }
+    }
+    let current = broker.subscriptions().next().unwrap().id;
+    assert_eq!(broker.remove_session(1).unwrap(), [(current, 0)]);
+    assert!(!broker.has_subscription("current"));
+}
+
+#[test]
+fn disconnect_cleans_both_call_roles_and_preserves_unrelated_round_robin() {
+    let mut dealer = ConcurrentDealer::new(false);
+    for id in 1..=4 {
+        dealer.add_session(session(id)).unwrap();
+    }
+    for id in [2, 3] {
+        dealer
+            .registration(id, msg(json!([64,1,{"invoke":"roundrobin"},"echo"])))
+            .unwrap();
+    }
+    let old = dealer.registration(1, msg(json!([64, 1, {}, "old"]))).unwrap();
+    dealer
+        .registration(1, msg(json!([66, 2, wire(&*old.message)[2]])))
+        .unwrap();
+    dealer.registration(1, msg(json!([64, 3, {}, "own"]))).unwrap();
+    let call = |dealer: &ConcurrentDealer, caller, request, procedure: &str| {
+        dealer
+            .receive_message(caller, msg(json!([48, request, {}, procedure])))
+            .unwrap()
+            .unwrap()
+            .recipient
+    };
+    assert_eq!(call(&dealer, 1, 4, "echo"), 2);
+    assert_eq!(call(&dealer, 1, 5, "own"), 1);
+    assert_eq!(call(&dealer, 4, 1, "own"), 1);
+    let (messages, left) = dealer.remove_session(1).unwrap();
+    assert_eq!(left.len(), 1);
+    let mut recipients: Vec<_> = messages.iter().map(|m| m.recipient).collect();
+    recipients.sort();
+    assert_eq!(recipients, [2, 4]);
+    assert_eq!(dealer.pending_invocations(), 0);
+    assert_eq!(call(&dealer, 4, 2, "echo"), 3);
+    assert!(dealer.remove_session(2).unwrap().0.is_empty());
+    assert!(dealer.has_call(4, 2));
+    assert_eq!(dealer.remove_session(3).unwrap().0.len(), 1);
+}
+
+#[test]
+fn out_of_order_replies_and_cancellation_keep_remaining_calls_indexed() {
+    let mut dealer = ConcurrentDealer::new(false);
+    for id in 1..=2 {
+        dealer.add_session(session(id)).unwrap();
+    }
+    dealer.registration(2, msg(json!([64, 1, {}, "echo"]))).unwrap();
+    let call = |request| {
+        let out = dealer
+            .receive_message(1, msg(json!([48, request, {}, "echo"])))
+            .unwrap()
+            .unwrap();
+        wire(&*out.message)[1].as_i64().unwrap()
+    };
+    let first = call(1);
+    call(2);
+    let third = call(3);
+    dealer.receive_message(2, msg(json!([70, first, {}]))).unwrap().unwrap();
+    call(4);
+    assert!(dealer.abandon_call(1, 3).unwrap().is_some());
+    assert!(
+        dealer
+            .receive_message(2, msg(json!([70, third, {}])))
+            .unwrap()
+            .is_none()
+    );
+    assert!(dealer.has_call(1, 2));
+    assert!(dealer.has_call(1, 4));
+    assert_eq!(dealer.remove_session(1).unwrap().0.len(), 2);
+    assert_eq!(dealer.pending_invocations(), 0);
+    assert!(dealer.remove_session(2).unwrap().0.is_empty());
 }

@@ -27,7 +27,7 @@ use crate::{
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -85,17 +85,57 @@ pub struct PendingInvocation {
     pub receive_progress: bool,
     pub cancel_mode: Option<CancelMode>,
     procedure: Option<String>,
+    // Position in this shard’s by_callee vector for constant-time removal.
+    callee_index: usize,
 }
 
 #[derive(Default)]
 struct CallerRequests {
+    // Keep one (request, invocation) pair inline for sequential callers.
+    first: Option<(i64, i64)>,
+    overflow: HashMap<i64, i64>,
     highest: i64,
     progressive: bool,
+}
+
+impl CallerRequests {
+    fn insert(&mut self, request: i64, invocation: i64) {
+        if self.first.is_none() {
+            self.first = Some((request, invocation));
+        } else {
+            self.overflow.insert(request, invocation);
+        }
+    }
+
+    fn remove(&mut self, request: i64, invocation: i64) {
+        if self.first == Some((request, invocation)) {
+            self.first = None;
+        } else {
+            self.overflow.remove(&request);
+        }
+    }
+
+    fn into_invocations(self) -> impl Iterator<Item = i64> {
+        self.first
+            .into_iter()
+            .map(|(_, id)| id)
+            .chain(self.overflow.into_values())
+    }
+
+    fn invocation(&self, request: i64) -> Option<i64> {
+        if let Some((key, id)) = self.first
+            && key == request
+        {
+            return Some(id);
+        }
+        self.overflow.get(&request).copied()
+    }
 }
 
 #[derive(Default)]
 struct Registry {
     sessions: IdMap<Arc<SessionDetails>>,
+    by_session: IdMap<BTreeSet<i64>>,
     registrations: BTreeMap<i64, Registration>,
     /// Exact registrations by procedure, so most calls skip the scan in `matching`.
     exact: HashMap<String, i64>,
@@ -108,7 +148,7 @@ struct Calls {
     // Zero selects the standalone dealer's existing session counter.
     next_invocation: i64,
     pending: IdMap<PendingInvocation>,
-    calls: HashMap<(i64, i64), i64>,
+    by_callee: IdMap<Vec<i64>>,
     // Once a caller uses progressive input, older inactive IDs are continuations.
     // One watermark per session avoids unbounded or expiring call tombstones.
     caller_requests: IdMap<CallerRequests>,
@@ -332,20 +372,26 @@ impl Registry {
             return Err(Error::new("dealer: unknown session"));
         }
 
-        let mut left = Vec::new();
-        self.registrations.retain(|_, r| {
-            let callees = r.callees.len();
-            r.callees.retain(|id| *id != session);
-            if r.callees.len() < callees {
-                left.push((r.id, r.callees.len()));
-            }
-            r.next.store(0, Ordering::Relaxed);
-            if r.callees.is_empty() && r.match_policy == MatchPolicy::Exact {
+        let routes = self.by_session.remove(&session).unwrap_or_default();
+        let mut left = Vec::with_capacity(routes.len());
+        for route in routes {
+            left.push((route, self.remove_callee(session, route)));
+        }
+        Ok(left)
+    }
+
+    fn remove_callee(&mut self, session: i64, id: i64) -> usize {
+        let r = self.registrations.get_mut(&id).unwrap();
+        r.callees.retain(|callee| *callee != session);
+        r.next.store(0, Ordering::Relaxed);
+        let remaining = r.callees.len();
+        if remaining == 0 {
+            if r.match_policy == MatchPolicy::Exact {
                 self.exact.remove(&r.procedure);
             }
-            !r.callees.is_empty()
-        });
-        Ok(left)
+            self.registrations.remove(&id);
+        }
+        remaining
     }
 
     fn matching(&self, procedure: &str) -> Option<i64> {
@@ -422,6 +468,7 @@ impl Registry {
             );
         }
 
+        self.by_session.entry(session).or_default().insert(id);
         Ok(RoutedMessage::new(
             session,
             Box::new(Registered {
@@ -433,23 +480,14 @@ impl Registry {
 
     fn receive_unregister(&mut self, session: i64, unregister: &Unregister) -> Result<RoutedMessage, Error> {
         let (request, id) = (unregister.request_id, unregister.registration_id);
-        let Some(r) = self.registrations.get_mut(&id) else {
-            return routing::error(session, 66, request, "wamp.error.no_such_registration");
-        };
-
-        if !r.callees.contains(&session) {
+        if !self
+            .by_session
+            .get_mut(&session)
+            .is_some_and(|routes| routes.remove(&id))
+        {
             return routing::error(session, 66, request, "wamp.error.no_such_registration");
         }
-
-        r.callees.retain(|id| *id != session);
-        r.next.store(0, Ordering::Relaxed);
-
-        if r.callees.is_empty() {
-            if r.match_policy == MatchPolicy::Exact {
-                self.exact.remove(&r.procedure);
-            }
-            self.registrations.remove(&id);
-        }
+        self.remove_callee(session, id);
 
         Ok(RoutedMessage::new(
             session,
@@ -469,17 +507,15 @@ impl Registry {
 
 impl Calls {
     fn remove_session(&mut self, registry: &Registry, session: i64) -> Result<Vec<RoutedMessage>, Error> {
-        self.caller_requests.remove(&session);
-        let affected: Vec<_> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| p.caller_id == session || p.callee_id == session)
-            .map(|(id, _)| *id)
-            .collect();
+        let caller = self.caller_requests.remove(&session).unwrap_or_default();
+        let incoming = self.by_callee.remove(&session).unwrap_or_default();
         let mut out = Vec::new();
 
-        for id in affected {
-            let p = self.finish(id).unwrap();
+        for id in caller.into_invocations().chain(incoming) {
+            // A self-call appears in both indexes.
+            let Some(p) = self.finish(id) else {
+                continue;
+            };
 
             if p.caller_id == session && registry.sessions.contains_key(&p.callee_id) {
                 out.push(self.interrupt(id, p.callee_id, "killnowait")?);
@@ -493,17 +529,25 @@ impl Calls {
 
     fn finish(&mut self, id: i64) -> Option<PendingInvocation> {
         let p = self.pending.remove(&id)?;
-        let key = (p.caller_id, p.request_id);
-
-        if self.calls.get(&key) == Some(&id) {
-            self.calls.remove(&key);
+        if let Some(caller) = self.caller_requests.get_mut(&p.caller_id) {
+            caller.remove(p.request_id, id);
+        }
+        if let Some(incoming) = self.by_callee.get_mut(&p.callee_id) {
+            incoming.swap_remove(p.callee_index);
+            if let Some(moved) = incoming.get(p.callee_index) {
+                self.pending.get_mut(moved).unwrap().callee_index = p.callee_index;
+            }
         }
 
         Some(p)
     }
 
+    fn call_id(&self, session: i64, request: i64) -> Option<i64> {
+        self.caller_requests.get(&session)?.invocation(request)
+    }
+
     fn abandon(&mut self, session: i64, request_id: i64) -> Result<Option<RoutedMessage>, Error> {
-        let Some(id) = self.calls.get(&(session, request_id)).copied() else {
+        let Some(id) = self.call_id(session, request_id) else {
             return Ok(None);
         };
         self.finish(id)
@@ -579,7 +623,8 @@ impl Calls {
     ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
-        let (invocation, p) = if let Some(id) = self.calls.get(&(session, request)).copied() {
+        let caller = self.caller_requests.entry(session).or_default();
+        let (invocation, p) = if let Some(id) = caller.invocation(request) {
             let p = self.pending.get_mut(&id).unwrap();
 
             if !p.progress || p.procedure.as_deref() != Some(procedure) || p.cancel_mode.is_some() {
@@ -589,7 +634,6 @@ impl Calls {
             p.progress = progress;
             (id, p)
         } else {
-            let caller = self.caller_requests.entry(session).or_default();
             if caller.progressive && request <= caller.highest {
                 return Ok(None);
             }
@@ -633,7 +677,9 @@ impl Calls {
                 }
                 id
             };
+            let incoming = self.by_callee.entry(callee).or_default();
             let p = PendingInvocation {
+                callee_index: incoming.len(),
                 request_id: request,
                 caller_id: session,
                 callee_id: callee,
@@ -643,7 +689,8 @@ impl Calls {
                 cancel_mode: None,
                 procedure: progress.then(|| procedure.to_owned()),
             };
-            self.calls.insert((session, request), invocation);
+            caller.insert(request, invocation);
+            incoming.push(invocation);
             let p = self.pending.entry(invocation).insert_entry(p).into_mut();
             (invocation, p)
         };
@@ -775,7 +822,7 @@ impl Calls {
                 )?]);
             }
         };
-        let Some(id) = self.calls.get(&(session, cancel.request_id)).copied() else {
+        let Some(id) = self.call_id(session, cancel.request_id) else {
             return Ok(vec![routing::error(
                 session,
                 48,
@@ -809,7 +856,7 @@ impl Calls {
 
     /// Returns true if call `request_id` of `session` is still pending.
     fn has_call(&self, session: i64, request_id: i64) -> bool {
-        self.calls.contains_key(&(session, request_id))
+        self.call_id(session, request_id).is_some()
     }
 
     /// Ends call `request_id` of `session` because its timeout expired: interrupts the callee and
@@ -821,7 +868,7 @@ impl Calls {
         session: i64,
         request_id: i64,
     ) -> Result<Vec<RoutedMessage>, Error> {
-        let Some(id) = self.calls.get(&(session, request_id)).copied() else {
+        let Some(id) = self.call_id(session, request_id) else {
             return Ok(vec![]);
         };
         // A call canceled with mode `kill` waits for its callee; the timeout ends it regardless,
