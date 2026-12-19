@@ -49,7 +49,7 @@ fn broker_shared_pattern_fanout_cleanup_and_acknowledgement() {
         .receive_message(3, msg(json!([32,3,{"match":"prefix"},"foo."])).as_ref())
         .unwrap();
     assert_eq!(wire(shared.message.as_ref())[2], prefix_id);
-    b.receive_message(3, msg(json!([32,4,{"match":"wildcard"},"foo.*"])).as_ref())
+    b.receive_message(3, msg(json!([32,4,{"match":"wildcard"},"foo."])).as_ref())
         .unwrap();
     let publish = || publish(json!([16,5,{"acknowledge":true,"exclude_me":true},"foo.bar",["payload"],{"x":42}]));
     let result = b.receive_publish(1, publish()).unwrap();
@@ -618,7 +618,7 @@ fn dealer_matching_errors_disclosure_and_disconnect_cleanup() {
     let missing = route(&mut d, 1, json!([48, 1, {}, "absent"]));
     assert_eq!(wire(missing.message.as_ref())[4], "wamp.error.no_such_procedure");
     for policy in ["prefix", "wildcard"] {
-        let pattern = if policy == "prefix" { "foo." } else { "bar.*test" };
+        let pattern = if policy == "prefix" { "foo." } else { "bar..test" };
         route(&mut d, 2, json!([64,2,{"match":policy},pattern]));
         let uri = if policy == "prefix" {
             "foo.method"
@@ -679,21 +679,18 @@ fn calls_fall_back_to_a_pattern_once_the_exact_registration_ends() {
 }
 
 #[test]
-fn matching_handles_components_and_legacy_globs() {
+fn wildcards_match_only_empty_pattern_components() {
     use wampproto::routing::wildcard_match;
     assert!(wildcard_match("foo..method", "foo.bar.method"));
     assert!(!wildcard_match("foo..method", "foo.bar.baz.method"));
     assert!(!wildcard_match("foo..method", "foo.bar.method.extra"));
     assert!(!wildcard_match("foo..method", "foo.bar"));
     assert!(!wildcard_match("foo..method", "foo..method"));
-    assert!(wildcard_match("foo.*method", "foo.bar.method"));
-    assert!(!wildcard_match("foo.*", "foo.a/b"));
-    assert!(!wildcard_match("?", ""));
-    assert!(wildcard_match("*", ""));
-    assert!(wildcard_match("foo.[a-c]", "foo.b"));
-    assert!(!wildcard_match("foo.[^a-c]", "foo.b"));
-    assert!(wildcard_match(r"foo.\*", "foo.*"));
-    assert!(!wildcard_match("foo.[", "foo.a"));
+    assert!(wildcard_match("foo..method", "foo.β/γ.method"));
+    for literal in ["*", "?", "[a-z]", r"\"] {
+        assert!(wildcard_match(literal, literal));
+        assert!(!wildcard_match(literal, "a"));
+    }
 }
 
 #[test]

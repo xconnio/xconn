@@ -324,7 +324,7 @@ func runClientScenarios(session *xconn.Session, label string, dial func() *xconn
 			topic = "suite.events."
 		}
 		if matching == "wildcard" {
-			topic = "suite.*.item"
+			topic = "suite..item"
 		}
 		sub := session.Subscribe(topic, func(event *xconn.Event) {
 			token, err := event.ArgString(0)

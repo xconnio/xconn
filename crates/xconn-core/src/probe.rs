@@ -47,14 +47,12 @@ impl Route<'_> {
 }
 
 /// What every URI that matches the wildcard `pattern` starts with: the part before its first empty
-/// component or glob.
+/// component.
 fn literal_prefix(pattern: &str) -> &str {
     if pattern.starts_with('.') {
         return "";
     }
-    let glob = pattern.find(['*', '?', '[', '\\']).unwrap_or(pattern.len());
-    let literal = &pattern[..glob];
-    literal.find("..").map_or(literal, |dot| &literal[..=dot])
+    pattern.find("..").map_or(pattern, |dot| &pattern[..=dot])
 }
 
 impl<'a> From<&'a Registration> for Route<'a> {

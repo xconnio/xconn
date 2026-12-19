@@ -26,6 +26,9 @@ router.add_realm("realm", config)?;
 Event history is disabled by default. `add_realm` rejects a zero `max_bytes`,
 and a rule with a zero `max_samples` or a zero `max_age`.
 
+With `wildcard`, each empty component matches one nonempty component. For
+example, `com..status` matches `com.device.status`. All other text is literal.
+
 A rule matches topics as `exact`, `prefix` or `wildcard` and keeps, for each
 matching topic, the last `max_samples` events (1 by default) that are no older
 than `max_age` (no age limit by default). A publication is kept by the first

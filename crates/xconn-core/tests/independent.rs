@@ -251,7 +251,7 @@ async fn original_go_pubsub_errors_and_progressive_results() {
                 for (topic, matching) in [
                     ("suite.events.item", "exact"),
                     ("suite.events.", "prefix"),
-                    ("suite.*.item", "wildcard"),
+                    ("suite.events.item", "wildcard"),
                 ] {
                     let tx = tx.clone();
                     let sub = session
