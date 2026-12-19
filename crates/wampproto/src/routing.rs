@@ -8,6 +8,9 @@ use crate::messages::{
 use crate::serializers::helpers::to_message;
 use std::collections::{BTreeMap, HashMap};
 
+mod index;
+pub(crate) use index::RouteIndex;
+
 pub type Fields = BTreeMap<String, Value>;
 
 pub struct RoutedMessage {

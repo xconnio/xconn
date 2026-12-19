@@ -283,10 +283,7 @@ pub struct Broker {
     sessions: HashMap<i64, Arc<SessionDetails>>,
     by_session: HashMap<i64, BTreeSet<i64>>,
     subscriptions: BTreeMap<i64, Subscription>,
-    /// Exact subscriptions by topic, so publications skip unrelated exact subscriptions.
-    exact: HashMap<String, i64>,
-    /// Prefix and wildcard subscriptions, which every publication still checks.
-    patterns: BTreeSet<i64>,
+    index: routing::RouteIndex,
     ids: SessionScopeIDGenerator,
     disclose: bool,
     history: History,
@@ -348,38 +345,21 @@ impl Broker {
         sub.subscribers.remove(&session);
         let remaining = sub.subscribers.len();
         if remaining == 0 {
-            if sub.match_policy == MatchPolicy::Exact {
-                self.exact.remove(&sub.topic);
-            } else {
-                self.patterns.remove(&id);
-            }
+            self.index.remove(sub.match_policy, &sub.topic);
             self.subscriptions.remove(&id);
         }
         remaining
     }
 
     pub fn has_subscription(&self, topic: &str) -> bool {
-        self.exact.contains_key(topic)
-            || self
-                .patterns
-                .iter()
-                .any(|id| self.subscriptions.get(id).is_some_and(|s| s.topic == topic))
+        self.index.contains(topic)
     }
 
-    /// The subscriptions that cover `topic`, in subscription ID order.
-    fn matching<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a Subscription> {
-        let exact = self.exact.get(topic).copied();
-        let split = exact.unwrap_or(i64::MAX);
-        let pattern = move |id: &i64| {
-            self.subscriptions
-                .get(id)
-                .filter(|s| s.match_policy.matches(&s.topic, topic))
-        };
-        self.patterns
-            .range(..split)
-            .filter_map(pattern)
-            .chain(exact.and_then(|id| self.subscriptions.get(&id)))
-            .chain(self.patterns.range(split..).filter_map(pattern))
+    fn matching(&self, topic: &str) -> impl Iterator<Item = &Subscription> {
+        self.index
+            .all_matches(topic)
+            .into_iter()
+            .map(|id| &self.subscriptions[&id])
     }
 
     fn matching_subscribers<'a>(&'a self, topic: &'a str) -> impl Iterator<Item = &'a BTreeSet<i64>> {
@@ -607,22 +587,9 @@ impl Broker {
                 Ok(p) => p,
                 Err(_) => return routing::error(session, 32, request, "wamp.error.invalid_argument"),
             };
-            let existing = if policy == MatchPolicy::Exact {
-                self.exact.get(&subscribe.topic).copied()
-            } else {
-                self.patterns.iter().copied().find(|id| {
-                    self.subscriptions
-                        .get(id)
-                        .is_some_and(|s| s.topic == subscribe.topic && s.match_policy == policy)
-                })
-            };
-            let id = existing.unwrap_or_else(|| {
+            let id = self.index.get(policy, &subscribe.topic).unwrap_or_else(|| {
                 let id = self.ids.next_id();
-                if policy == MatchPolicy::Exact {
-                    self.exact.insert(subscribe.topic.clone(), id);
-                } else {
-                    self.patterns.insert(id);
-                }
+                self.index.insert(policy, &subscribe.topic, id);
                 id
             });
             let s = self.subscriptions.entry(id).or_insert_with(|| Subscription {

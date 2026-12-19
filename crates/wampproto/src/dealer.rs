@@ -29,7 +29,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -137,8 +137,7 @@ struct Registry {
     sessions: IdMap<Arc<SessionDetails>>,
     by_session: IdMap<BTreeSet<i64>>,
     registrations: BTreeMap<i64, Registration>,
-    /// Exact registrations by procedure, so most calls skip the scan in `matching`.
-    exact: HashMap<String, i64>,
+    index: routing::RouteIndex,
     ids: SessionScopeIDGenerator,
     disclose: bool,
 }
@@ -180,7 +179,7 @@ impl Dealer {
     }
 
     pub fn has_procedure(&self, procedure: &str) -> bool {
-        self.registry.registrations.values().any(|r| r.procedure == procedure)
+        self.registry.index.contains(procedure)
     }
 
     pub fn auto_disclose_caller(&mut self, disclose: bool) {
@@ -224,7 +223,8 @@ const SHARDS: usize = 16;
 /// Dealer for hosts that process calls concurrently within a realm.
 pub struct ConcurrentDealer {
     registry: Registry,
-    shards: [Mutex<Calls>; SHARDS],
+    // Idle and pub/sub-only realms need no call tracking.
+    shards: OnceLock<Box<[Mutex<Calls>; SHARDS]>>,
 }
 
 impl ConcurrentDealer {
@@ -234,17 +234,20 @@ impl ConcurrentDealer {
                 disclose,
                 ..Registry::default()
             },
-            shards: std::array::from_fn(|i| {
-                Mutex::new(Calls {
-                    next_invocation: if i == 0 { SHARDS as i64 } else { i as i64 },
-                    ..Calls::default()
-                })
-            }),
+            shards: OnceLock::new(),
         }
     }
 
     fn shard(&self, key: i64) -> &Mutex<Calls> {
-        &self.shards[key as usize % SHARDS]
+        let shards = self.shards.get_or_init(|| {
+            Box::new(std::array::from_fn(|i| {
+                Mutex::new(Calls {
+                    next_invocation: if i == 0 { SHARDS as i64 } else { i as i64 },
+                    ..Calls::default()
+                })
+            }))
+        });
+        &shards[key as usize % SHARDS]
     }
 
     pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
@@ -259,8 +262,10 @@ impl ConcurrentDealer {
     pub fn remove_session(&mut self, session: i64) -> Result<(Vec<RoutedMessage>, LeftRoutes), Error> {
         let left = self.registry.remove_session(session)?;
         let mut out = Vec::new();
-        for calls in &mut self.shards {
-            out.extend(calls.get_mut().unwrap().remove_session(&self.registry, session)?);
+        if let Some(shards) = self.shards.get_mut() {
+            for calls in shards.iter_mut() {
+                out.extend(calls.get_mut().unwrap().remove_session(&self.registry, session)?);
+            }
         }
         Ok((out, left))
     }
@@ -275,16 +280,15 @@ impl ConcurrentDealer {
 
     /// Whether a call to `procedure` is routed to a callee.
     pub fn has_callee(&self, procedure: &str) -> bool {
-        self.registrations()
-            .any(|r| r.match_policy.matches(&r.procedure, procedure))
+        self.registry.index.best_match(procedure).is_some()
     }
 
     /// The number of invocations that wait for a callee's reply.
     pub fn pending_invocations(&self) -> usize {
-        self.shards
-            .iter()
-            .map(|calls| calls.lock().unwrap().pending.len())
-            .sum()
+        let Some(shards) = self.shards.get() else {
+            return 0;
+        };
+        shards.iter().map(|calls| calls.lock().unwrap().pending.len()).sum()
     }
 
     /// Handles REGISTER and UNREGISTER while the host holds exclusive access.
@@ -386,27 +390,10 @@ impl Registry {
         r.next.store(0, Ordering::Relaxed);
         let remaining = r.callees.len();
         if remaining == 0 {
-            if r.match_policy == MatchPolicy::Exact {
-                self.exact.remove(&r.procedure);
-            }
+            self.index.remove(r.match_policy, &r.procedure);
             self.registrations.remove(&id);
         }
         remaining
-    }
-
-    fn matching(&self, procedure: &str) -> Option<i64> {
-        if let Some(id) = self.exact.get(procedure) {
-            return Some(*id);
-        }
-        self.registrations
-            .values()
-            .filter(|r| r.match_policy.matches(&r.procedure, procedure))
-            .min_by_key(|r| match r.match_policy {
-                MatchPolicy::Exact => (0, 0, r.id),
-                MatchPolicy::Prefix => (1, usize::MAX - r.procedure.len(), r.id),
-                MatchPolicy::Wildcard => (2, 0, r.id),
-            })
-            .map(|r| r.id)
     }
 
     fn registration(&mut self, session: i64, message: Box<dyn Message>) -> Result<RoutedMessage, Error> {
@@ -430,14 +417,7 @@ impl Registry {
         let Ok(matching) = MatchPolicy::parse(routing::option(opts, "match", "exact")) else {
             return routing::error(session, 64, request, "wamp.error.invalid_argument");
         };
-        let existing = if matching == MatchPolicy::Exact {
-            self.exact.get(procedure).copied()
-        } else {
-            self.registrations
-                .values()
-                .find(|r| &r.procedure == procedure && r.match_policy == matching)
-                .map(|r| r.id)
-        };
+        let existing = self.index.get(matching, procedure);
         let id = existing.unwrap_or_else(|| self.ids.next_id());
 
         if let Some(r) = self.registrations.get_mut(&id) {
@@ -452,9 +432,7 @@ impl Registry {
                 .store(r.next.load(Ordering::Relaxed) % r.callees.len(), Ordering::Relaxed);
             r.callees.push(session);
         } else {
-            if matching == MatchPolicy::Exact {
-                self.exact.insert(procedure.clone(), id);
-            }
+            self.index.insert(matching, procedure, id);
             self.registrations.insert(
                 id,
                 Registration {
@@ -641,7 +619,7 @@ impl Calls {
             caller.progressive |= progress;
 
             let Some(r) = target
-                .or_else(|| registry.matching(procedure))
+                .or_else(|| registry.index.best_match(procedure))
                 .and_then(|id| registry.registrations.get(&id))
             else {
                 return routing::error(session, 48, request, "wamp.error.no_such_procedure").map(Some);

@@ -10,7 +10,7 @@ readme = "README.md"
 
 [features]
 default = ["msgpack"]
-router = ["dep:foldhash", "dep:rand", "dep:getrandom", "dep:time"]
+router = ["dep:patricia_tree", "dep:slab", "dep:foldhash", "dep:rand", "dep:getrandom", "dep:time"]
 json = ["dep:serde_json", "dep:base64"]
 msgpack = ["dep:rmp", "dep:rmp-serde"]
 cbor = ["dep:ciborium"]
@@ -18,6 +18,8 @@ cryptosign = ["dep:ed25519-dalek", "dep:hex", "dep:getrandom"]
 wampcra = ["dep:base64", "dep:getrandom", "dep:hex", "dep:hmac", "dep:pbkdf2", "dep:serde_json", "dep:sha2", "dep:time"]
 
 [dependencies]
+slab = { version = "0.4", optional = true }
+patricia_tree = { version = "0.10.2", optional = true }
 foldhash = { version = "0.1.5", optional = true }
 rand = { version = "0.10", default-features = false, features = ["unbiased"], optional = true }
 

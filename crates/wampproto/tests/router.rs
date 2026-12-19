@@ -164,6 +164,12 @@ fn broker_indexes_exact_topics_and_keeps_delivery_order() {
     assert_eq!(subscribe(&mut b, 2, "wildcard", "foo."), wildcard);
     let prefix_bar = subscribe(&mut b, 2, "prefix", "foo.bar");
     assert_ne!(prefix_bar, exact);
+    let suffix = subscribe(&mut b, 2, "wildcard", ".bar");
+    let partial = subscribe(&mut b, 2, "prefix", "foo.b");
+    let all = subscribe(&mut b, 2, "prefix", "");
+    assert!(b.has_subscription(""));
+    assert!(!b.has_subscription("foo.baz"));
+    assert!(b.has_subscriber("unrelated", 3));
 
     let delivered = |b: &mut Broker| {
         b.receive_publish(3, publish(json!([16, 1, {}, "foo.bar"])))
@@ -179,7 +185,10 @@ fn broker_indexes_exact_topics_and_keeps_delivery_order() {
             (wildcard, vec![1, 2]),
             (exact, vec![1, 2]),
             (prefix, vec![2]),
-            (prefix_bar, vec![2])
+            (prefix_bar, vec![2]),
+            (suffix, vec![2]),
+            (partial, vec![2]),
+            (all, vec![2])
         ]
     );
 
@@ -187,6 +196,8 @@ fn broker_indexes_exact_topics_and_keeps_delivery_order() {
     b.receive_message(1, msg(json!([34, 2, exact])).as_ref()).unwrap();
     b.remove_session(2).unwrap();
     assert_eq!(delivered(&mut b), [(wildcard, vec![1])]);
+    assert!(!b.has_subscription(""));
+    assert!(!b.has_subscriber("unrelated", 3));
     assert!(!b.has_subscription("foo.bar"));
     assert!(b.has_subscription("foo."));
     assert!(b.has_subscription("other.99"));
@@ -1093,4 +1104,78 @@ fn out_of_order_replies_and_cancellation_keep_remaining_calls_indexed() {
     assert_eq!(dealer.remove_session(1).unwrap().0.len(), 2);
     assert_eq!(dealer.pending_invocations(), 0);
     assert!(dealer.remove_session(2).unwrap().0.is_empty());
+}
+
+#[test]
+fn dealer_prefix_precedence_and_shared_cleanup() {
+    let mut d = dealer();
+    let mut register = |session, uri: &str, options: Json| {
+        let reply = route(&mut d, session, json!([64, 1, options, uri]));
+        wire(reply.message.as_ref())[2].as_i64().unwrap()
+    };
+    let wildcard = register(1, "rpc.", json!({"match":"wildcard"}));
+    let short = register(1, "rpc.", json!({"match":"prefix"}));
+    let shared = json!({"match":"prefix","invoke":"roundrobin"});
+    let long = register(2, "rpc.a", shared.clone());
+    assert_eq!(register(3, "rpc.a", shared), long);
+    let exact = register(1, "rpc.abc", json!({}));
+    let call = |d: &mut Dealer, request| {
+        let reply = route(d, 1, json!([48, request, {}, "rpc.abc"]));
+        let invocation = wire(reply.message.as_ref());
+        (reply.recipient, invocation[2].as_i64().unwrap())
+    };
+    assert_eq!(call(&mut d, 1), (1, exact));
+    route(&mut d, 1, json!([66, 2, exact]));
+    assert_eq!(call(&mut d, 2), (2, long));
+    assert_eq!(call(&mut d, 3), (3, long));
+    route(&mut d, 2, json!([66, 3, long]));
+    assert_eq!(call(&mut d, 4), (3, long));
+    d.remove_session(3).unwrap();
+    assert_eq!(call(&mut d, 5), (1, short));
+    route(&mut d, 1, json!([66, 4, short]));
+    assert_eq!(call(&mut d, 6), (1, wildcard));
+}
+
+#[test]
+fn dealer_wildcards_follow_registration_order_and_prune_only_unused_branches() {
+    use wampproto::routing::wildcard_match;
+
+    let mut d = ConcurrentDealer::new(false);
+    for id in 1..=3 {
+        d.add_session(session(id)).unwrap();
+    }
+    let mut register = |session, pattern: &str| {
+        let request = msg(json!([64, 1, {"match":"wildcard","invoke":"first"}, pattern]));
+        let reply = d.registration(session, request).unwrap();
+        wire(reply.message.as_ref())[2].as_i64().unwrap()
+    };
+    let mut patterns = Vec::new();
+    for pattern in ["a..c", ".b.c", "a.", "a..", "a..c.", "..c", "*.b.", "a.b.c"] {
+        patterns.push((register(1, pattern), pattern));
+    }
+    assert_eq!(register(2, "a..c"), patterns[0].0);
+    let check = |d: &ConcurrentDealer, patterns: &[(i64, &str)]| {
+        for uri in [
+            "a.b.c", "a.β.c", "a.b", "a.b.c.d", "a..c", "*.b.d", "x.b.c", "a", "a.b.d",
+        ] {
+            let expected = patterns.iter().find(|(_, p)| wildcard_match(p, uri)).map(|&(id, _)| id);
+            assert_eq!(d.has_callee(uri), expected.is_some(), "{uri}");
+            let out = d.receive_message(3, msg(json!([48, 1, {}, uri]))).unwrap().unwrap();
+            if let Some(id) = expected {
+                assert_eq!(wire(out.message.as_ref())[2], id, "{uri}");
+                d.abandon_call(3, 1).unwrap();
+            } else {
+                assert_eq!(wire(out.message.as_ref())[4], "wamp.error.no_such_procedure");
+            }
+        }
+    };
+    check(&d, &patterns);
+    d.registration(1, msg(json!([66, 2, patterns[0].0]))).unwrap();
+    check(&d, &patterns);
+    d.remove_session(2).unwrap();
+    check(&d, &patterns[1..]);
+    for (i, &(id, _)) in patterns.iter().enumerate().skip(1) {
+        d.registration(1, msg(json!([66, 3, id]))).unwrap();
+        check(&d, &patterns[i + 1..]);
+    }
 }
