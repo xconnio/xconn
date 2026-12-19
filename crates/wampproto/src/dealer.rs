@@ -88,7 +88,7 @@ struct CallerRequests {
 
 #[derive(Default)]
 struct Registry {
-    sessions: HashMap<i64, SessionDetails>,
+    sessions: HashMap<i64, Arc<SessionDetails>>,
     registrations: BTreeMap<i64, Registration>,
     /// Exact registrations by procedure, so most calls skip the scan in `matching`.
     exact: HashMap<String, i64>,
@@ -119,6 +119,10 @@ impl Dealer {
     }
 
     pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+        self.add_shared_session(Arc::new(details))
+    }
+
+    pub fn add_shared_session(&mut self, details: Arc<SessionDetails>) -> Result<(), Error> {
         self.registry.add_session(details)
     }
 
@@ -197,6 +201,10 @@ impl ConcurrentDealer {
     }
 
     pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+        self.add_shared_session(Arc::new(details))
+    }
+
+    pub fn add_shared_session(&mut self, details: Arc<SessionDetails>) -> Result<(), Error> {
         self.registry.add_session(details)
     }
 
@@ -303,7 +311,7 @@ impl ConcurrentDealer {
 }
 
 impl Registry {
-    fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+    fn add_session(&mut self, details: Arc<SessionDetails>) -> Result<(), Error> {
         if self.sessions.contains_key(&details.id) {
             return Err(Error::new("dealer: session already exists"));
         };

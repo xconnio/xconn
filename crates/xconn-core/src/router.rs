@@ -284,7 +284,7 @@ impl Drop for CallTimer {
 
 struct Client {
     attachment: Arc<()>,
-    details: SessionDetails,
+    details: Arc<SessionDetails>,
     codec: Codec,
     outgoing: Arc<Mutex<Queue>>,
     /// The state of `outgoing`, readable without its lock.
@@ -1222,7 +1222,7 @@ impl Router {
             .unwrap()
             .clients
             .values()
-            .map(|c| c.details.clone())
+            .map(|c| (*c.details).clone())
             .collect();
         Ok(result)
     }
@@ -1445,6 +1445,7 @@ impl Router {
         welcome: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         let id = details.id;
+        let details = Arc::new(details);
         let session = details.clone();
         let attachment = Arc::new(());
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
@@ -1489,9 +1490,9 @@ impl Router {
                 {
                     return Err(Error::new("authentication role no longer exists"));
                 }
-                realm.broker.add_session(details.clone())?;
+                realm.broker.add_shared_session(details.clone())?;
 
-                if let Err(err) = realm.dealer.add_session(details.clone()) {
+                if let Err(err) = realm.dealer.add_shared_session(details.clone()) {
                     let _ = realm.broker.remove_session(id);
                     return Err(err.into());
                 }
@@ -1542,7 +1543,7 @@ impl Router {
         if let Some(authenticated) = transport.authenticated {
             authenticated.send_if_modified(|current| {
                 if current.is_none() {
-                    *current = Some(session.clone());
+                    *current = Some((*session).clone());
                     true
                 } else {
                     false
@@ -2254,7 +2255,6 @@ impl Router {
         let realm = self.realm(&details.realm)?;
         let (client, server) = MemoryPeer::routed_pair(capacity);
         let router = self.clone();
-        let metadata = details.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
         tokio::spawn(async move {
             let peer: Arc<dyn Peer> = Arc::from(server);
@@ -2263,7 +2263,7 @@ impl Router {
                     realm,
                     peer,
                     serializer,
-                    metadata,
+                    details,
                     SessionTransport {
                         authenticated: Some(ready),
                         #[cfg(feature = "rpc-streams")]
@@ -2273,11 +2273,11 @@ impl Router {
                 )
                 .await;
         });
-        waiting
+        let authenticated = waiting
             .wait_for(|value| value.is_some())
             .await
             .map_err(|_| Error::new("internal attachment failed"))?;
-        let details = crate::SessionDetails::from_protocol(&details);
+        let details = crate::SessionDetails::from_protocol(authenticated.as_ref().unwrap());
         Ok((client, details))
     }
 

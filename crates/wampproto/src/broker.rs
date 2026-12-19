@@ -280,7 +280,7 @@ impl History {
 
 #[derive(Default)]
 pub struct Broker {
-    sessions: HashMap<i64, SessionDetails>,
+    sessions: HashMap<i64, Arc<SessionDetails>>,
     subscriptions: BTreeMap<i64, Subscription>,
     /// Exact subscriptions by topic, so publications skip unrelated exact subscriptions.
     exact: HashMap<String, i64>,
@@ -325,6 +325,10 @@ impl Broker {
     }
 
     pub fn add_session(&mut self, details: SessionDetails) -> Result<(), Error> {
+        self.add_shared_session(Arc::new(details))
+    }
+
+    pub fn add_shared_session(&mut self, details: Arc<SessionDetails>) -> Result<(), Error> {
         if self.sessions.contains_key(&details.id) {
             return Err(Error::new("broker: session already exists"));
         }

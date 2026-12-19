@@ -1,7 +1,7 @@
 #![cfg(all(feature = "router", feature = "json"))]
 
 use serde_json::{Value as Json, json};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use wampproto::{
     broker::{Broker, EventHistory, HistoryRule},
     dealer::{ConcurrentDealer, Dealer},
@@ -28,6 +28,21 @@ fn session(id: i64) -> SessionDetails {
 
 fn route(d: &mut Dealer, id: i64, input: Json) -> wampproto::routing::RoutedMessage {
     d.receive_message(id, msg(input)).unwrap().unwrap()
+}
+
+#[test]
+fn broker_and_dealer_share_session_details_until_removal() {
+    let mut broker = Broker::new();
+    let mut dealer = ConcurrentDealer::new(false);
+    let details = Arc::new(session(1));
+    broker.add_shared_session(details.clone()).unwrap();
+    dealer.add_shared_session(details.clone()).unwrap();
+    assert_eq!(Arc::strong_count(&details), 3);
+
+    broker.remove_session(1).unwrap();
+    assert_eq!(Arc::strong_count(&details), 2);
+    dealer.remove_session(1).unwrap();
+    assert_eq!(Arc::strong_count(&details), 1);
 }
 
 #[test]
