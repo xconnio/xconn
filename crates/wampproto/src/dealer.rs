@@ -569,7 +569,7 @@ impl Calls {
             }
 
             p.progress = progress;
-            (id, p.clone())
+            (id, p)
         } else {
             let caller = self.caller_requests.entry(session).or_default();
             if caller.progressive && request <= caller.highest {
@@ -626,7 +626,7 @@ impl Calls {
                 procedure: progress.then(|| procedure.to_owned()),
             };
             self.calls.insert((session, request), invocation);
-            self.pending.insert(invocation, p.clone());
+            let p = self.pending.entry(invocation).insert_entry(p).into_mut();
             (invocation, p)
         };
         let mut details = HashMap::new();
@@ -686,7 +686,7 @@ impl Calls {
     ) -> Result<Option<RoutedMessage>, Error> {
         // Replies can race with caller departure or cancellation. The
         // invocation is already finished; discard its late response.
-        let Some(p) = self.pending.get(&request).cloned() else {
+        let Some(p) = self.pending.get(&request) else {
             return Ok(None);
         };
 
@@ -694,9 +694,10 @@ impl Calls {
             return Err(Error::new("dealer: invocation belongs to another callee"));
         }
 
+        let (caller_id, request_id) = (p.caller_id, p.request_id);
         if p.cancel_mode == Some(CancelMode::Kill) {
             self.finish(request);
-            return routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled").map(Some);
+            return routing::error(caller_id, 48, request_id, "wamp.error.canceled").map(Some);
         }
 
         if progress && !p.receive_progress {
@@ -706,7 +707,7 @@ impl Calls {
         let result: Box<dyn Message> = if let Some((details, uri)) = error {
             Box::new(ProtocolError {
                 message_type: Value::Int(48),
-                request_id: p.request_id,
+                request_id,
                 options: details,
                 uri,
                 payload,
@@ -718,9 +719,9 @@ impl Calls {
                 details.insert("progress".into(), Value::Bool(true));
             }
 
-            registry.declare_serializer(p.caller_id, &payload, &mut details);
+            registry.declare_serializer(caller_id, &payload, &mut details);
             Box::new(Result_ {
-                request_id: p.request_id,
+                request_id,
                 details,
                 payload,
             })
@@ -730,7 +731,7 @@ impl Calls {
             self.finish(request);
         }
 
-        Ok(Some(RoutedMessage::new(p.caller_id, result)))
+        Ok(Some(RoutedMessage::new(caller_id, result)))
     }
 
     fn receive_cancel(
