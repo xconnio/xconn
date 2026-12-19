@@ -6,6 +6,7 @@ pub(crate) struct Uri<'a> {
     pub(crate) scheme: &'a str,
     host: &'a str,
     pub(crate) port: Option<u16>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) path: &'a str,
 }
 
