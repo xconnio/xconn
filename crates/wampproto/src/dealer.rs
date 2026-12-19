@@ -21,7 +21,9 @@ use crate::{
     routing::{self, LeftRoutes, MatchPolicy, RoutedMessage},
     types::SessionDetails,
 };
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::{
         Arc, Mutex,
@@ -827,16 +829,22 @@ impl Calls {
 }
 
 fn random_index(length: usize) -> Result<usize, Error> {
-    let length = length as u64;
-    let limit = u64::MAX - u64::MAX % length;
-
-    loop {
-        let mut bytes = [0; 8];
-        getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to select callee: {e}")))?;
-        let value = u64::from_le_bytes(bytes);
-
-        if value < limit {
-            return Ok((value % length) as usize);
-        }
+    if length == 1 {
+        return Ok(0);
     }
+
+    // Keep this non-cryptographic generator local to callee selection.
+    thread_local! {
+        static RNG: RefCell<Option<SmallRng>> = const { RefCell::new(None) };
+    }
+    RNG.with_borrow_mut(|slot| {
+        let rng = match slot {
+            Some(rng) => rng,
+            None => {
+                let seed = getrandom::u64().map_err(|e| Error::new(format!("failed to select callee: {e}")))?;
+                slot.insert(SmallRng::seed_from_u64(seed))
+            }
+        };
+        Ok(rng.random_range(0..length))
+    })
 }

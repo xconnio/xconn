@@ -761,20 +761,35 @@ fn caller_disconnect_and_invalid_replies_do_not_leak_pending_calls() {
 #[test]
 fn dealer_random_policy_always_routes_to_an_attached_registrant() {
     let mut d = Dealer::new();
-    for id in 1..=3 {
+    for id in 1..=4 {
         d.add_session(session(id)).unwrap();
     }
-    for id in [2, 3] {
+    for id in [2, 3, 4] {
         route(&mut d, id, json!([64,id,{"invoke":"random"},"add"]));
     }
-    for request in 10..40 {
+    let mut seen = [false; 3];
+    for request in 10..138 {
         let out = route(&mut d, 1, json!([48, request, {}, "add"]));
-        assert!([2, 3].contains(&out.recipient));
+        assert!((2..=4).contains(&out.recipient));
+        seen[(out.recipient - 2) as usize] = true;
         let inv = wire(out.message.as_ref())[1].as_i64().unwrap();
         route(&mut d, out.recipient, json!([70, inv, {}]));
     }
+    assert_eq!(seen, [true; 3]);
+
+    let reg_id = d.registrations().next().unwrap().id;
+    for id in [3, 4] {
+        let out = route(&mut d, id, json!([66, 5, reg_id]));
+        assert_eq!(wire(out.message.as_ref()), json!([67, 5]));
+    }
+    for request in 138..142 {
+        let out = route(&mut d, 1, json!([48, request, {}, "add"]));
+        assert_eq!(out.recipient, 2);
+        let inv = wire(out.message.as_ref())[1].as_i64().unwrap();
+        route(&mut d, 2, json!([70, inv, {}]));
+    }
     assert_eq!(d.pending_invocations().count(), 0);
-    let out = route(&mut d, 1, json!([66, 40, 999]));
+    let out = route(&mut d, 1, json!([66, 142, 999]));
     assert_eq!(wire(out.message.as_ref())[4], "wamp.error.no_such_registration");
 }
 

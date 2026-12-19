@@ -3689,6 +3689,7 @@ dependencies = [
  "hmac 0.13.0",
  "memchr",
  "pbkdf2",
+ "rand 0.10.3",
  "rmp",
  "rmp-serde",
  "serde",
