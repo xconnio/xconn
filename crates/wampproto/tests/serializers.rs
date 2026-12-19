@@ -291,6 +291,43 @@ fn codec_ids_names_and_subprotocols_round_trip() {
     assert_eq!(Codec::from_subprotocol("wamp.2.ubjson"), None);
 }
 
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_header_strings_leave_the_payload_intact() {
+    let options = std::collections::HashMap::from([("key", "value")]);
+    let args = ["x".repeat(300)];
+    for len in [31, 32, 255, 256, 65535, 65536] {
+        let procedure = format!("é{}", "p".repeat(len - 2));
+        let frame = rmp_serde::to_vec(&(48, 1, &options, &procedure, &args)).unwrap();
+        let message = Codec::MsgPack.deserialize(frame.clone()).unwrap();
+        assert_eq!(message.payload().unwrap().codec(), Some(Codec::MsgPack));
+        assert_eq!(Codec::MsgPack.serialize(message.as_ref()).unwrap(), frame);
+    }
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_rejects_malformed_procedure_fields_in_large_call_headers() {
+    // Pad the options so even a truncated procedure reaches the header decoder.
+    let options = std::collections::HashMap::from([("pad", "x".repeat(wampproto::serializers::frame::ENCODED_MIN))]);
+    let mut prefix = rmp_serde::to_vec(&(48, 1, options, "")).unwrap();
+    assert_eq!(prefix.pop(), Some(0xa0));
+
+    let cases: &[&[u8]] = &[
+        &[0xd9],             // Truncated str8 length
+        &[0xda, 0],          // Truncated str16 length
+        &[0xdb, 0, 0, 0],    // Truncated str32 length
+        &[0xda, 1, 0, b'a'], // Truncated string
+        &[0xa1, 0xff],       // Invalid UTF-8
+        &[0xc4, 1, b'a'],    // Binary instead of a string
+        &[0xa1, b'a', 0],    // Trailing data
+    ];
+    for &field in cases {
+        let frame = [prefix.as_slice(), field].concat();
+        assert!(Codec::MsgPack.deserialize(frame).is_err(), "{field:?}");
+    }
+}
+
 #[test]
 fn short_payload_messages_match_the_shared_parser() {
     use wampproto::{messages::schema::MAX_ID, serializers::helpers::to_message};

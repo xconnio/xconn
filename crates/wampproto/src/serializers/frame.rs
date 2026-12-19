@@ -126,7 +126,7 @@ pub(super) fn binary_header(
     frame: &[u8],
     len: usize,
     pos: &mut usize,
-    value: fn(&[u8], &mut usize) -> Result<Value, Error>,
+    mut value: impl FnMut(&[u8], &mut usize) -> Result<Value, Error>,
 ) -> Result<Option<Header>, Error> {
     if len == 0 {
         return Ok(None);
