@@ -6,9 +6,38 @@ use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+use tokio::{
+    net::{TcpListener, TcpSocket},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    task::JoinHandle,
+};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use wampproto::serializers::codec::Codec;
+
+pub const MAX_PENDING_HANDSHAKES: usize = 256;
+
+pub async fn bind_tcp(addr: impl tokio::net::ToSocketAddrs) -> std::io::Result<TcpListener> {
+    fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(4096)
+    }
+
+    let mut error = None;
+    for addr in tokio::net::lookup_host(addr).await? {
+        match bind(addr) {
+            Ok(listener) => return Ok(listener),
+            Err(err) => error = Some(err),
+        }
+    }
+    Err(error.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "address did not resolve")))
+}
 
 pub type WebSocketProtocols = Arc<dyn Fn() -> Result<Vec<String>, Error> + Send + Sync>;
 
@@ -82,11 +111,12 @@ impl Server {
         transport: Transport,
         protocols: Option<WebSocketProtocols>,
     ) -> Result<Self, Error> {
-        let listener = TcpListener::bind(addr).await.map_err(|e| Error::new(e.to_string()))?;
+        let listener = bind_tcp(addr).await.map_err(|e| Error::new(e.to_string()))?;
         let local_addr = listener.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
+            let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
 
             loop {
                 tokio::select! {
@@ -94,14 +124,17 @@ impl Server {
                         break;
                     }
                     Some(_) = connections.join_next(), if !connections.is_empty() => {}
-                    incoming = listener.accept() => {
+                    (permit, incoming) = async {
+                        let permit = handshakes.clone().acquire_owned().await.unwrap();
+                        (permit, listener.accept().await)
+                    } => {
                         let Ok((stream, _)) = incoming else { break };
                         let _ = stream.set_nodelay(true);
                         let router = router.clone();
                         let protocols = protocols.clone();
                         let transport = transport.clone();
                         connections.spawn(async move {
-                            serve_connection(router, stream, transport, protocols).await;
+                            serve_connection(router, stream, transport, protocols, Some(permit)).await;
                         });
                     }
                 }
@@ -116,8 +149,13 @@ impl Server {
 }
 
 #[allow(clippy::result_large_err)]
-async fn serve_connection<S>(router: Router, stream: S, transport: Transport, protocols: Option<WebSocketProtocols>)
-where
+async fn serve_connection<S>(
+    router: Router,
+    stream: S,
+    transport: Transport,
+    protocols: Option<WebSocketProtocols>,
+    permit: Option<OwnedSemaphorePermit>,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     #[cfg(feature = "yamux")]
@@ -134,6 +172,7 @@ where
             }
             None => Box::new(stream),
         };
+        drop(permit);
         let _ = super::yamux::serve(router, stream).await;
         return;
     }
@@ -190,7 +229,7 @@ where
     };
 
     if let Ok(Ok((peer, serializer))) = tokio::time::timeout(std::time::Duration::from_secs(10), session).await {
-        let _ = router.accept(peer, serializer).await;
+        let _ = router.accept_with_permit(peer, serializer, permit).await;
     }
 }
 
@@ -267,7 +306,7 @@ impl UnixServer {
                         let router = router.clone();
                         let transport = transport.clone();
                         connections.spawn(async move {
-                            serve_connection(router, stream, transport, None).await;
+                            serve_connection(router, stream, transport, None, None).await;
                         });
                     }
                 }

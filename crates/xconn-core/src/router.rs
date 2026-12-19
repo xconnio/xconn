@@ -1209,7 +1209,17 @@ impl Router {
     }
 
     pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
-        self.accept_transport(peer, serializer, SessionTransport::default())
+        self.accept_with_permit(peer, serializer, None).await
+    }
+
+    /// Release the listener's permit when authentication finishes or the handshake fails.
+    pub async fn accept_with_permit(
+        &self,
+        peer: Box<dyn Peer>,
+        serializer: Box<dyn Serializer>,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<(), Error> {
+        self.accept_transport(peer, serializer, SessionTransport::default(), permit)
             .await
     }
 
@@ -1227,6 +1237,7 @@ impl Router {
                 #[cfg(feature = "rpc-streams")]
                 streams: None,
             },
+            None,
         )
         .await
     }
@@ -1236,9 +1247,10 @@ impl Router {
         peer: Box<dyn Peer>,
         serializer: Box<dyn Serializer>,
         transport: SessionTransport,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
         let peer: Arc<dyn Peer> = peer.into();
-        let result = self.serve(peer.clone(), serializer, transport).await;
+        let result = self.serve(peer.clone(), serializer, transport, permit).await;
         let _ = peer.close().await;
         result
     }
@@ -1248,6 +1260,7 @@ impl Router {
         peer: Arc<dyn Peer>,
         serializer: Box<dyn Serializer>,
         transport: SessionTransport,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
             .await
@@ -1357,7 +1370,7 @@ impl Router {
             },
         };
         // This future lives as long as the session, so free what only the handshake needed.
-        drop((message, acceptor, policy, factory));
+        drop((message, acceptor, policy, factory, permit));
         self.run_established(realm, peer, serializer, details, transport, Some(welcome))
             .await
     }

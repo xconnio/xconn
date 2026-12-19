@@ -123,6 +123,26 @@ fn client(serializer: Box<dyn Serializer>) -> Client {
 }
 
 #[tokio::test]
+#[ignore = "requires more than 2,000 open file descriptors per process"]
+async fn router_keeps_two_thousand_sessions_open() {
+    let files = Files::new();
+    let (mut child, address) = start(&files.config("rawsocket", "json")).await;
+    let uri = format!("rs://{address}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut sessions = Vec::new();
+        for _ in 0..2000 {
+            sessions.push(client(Box::new(Codec::Json)).connect(&uri, "realm").await.unwrap());
+        }
+        for session in &sessions {
+            session.ping(Duration::from_secs(1)).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn executable_routes_and_enforces_serializer_policy() {
     tokio::time::timeout(Duration::from_secs(20), async {
         for kind in ["websocket", "rawsocket", "universal", "yamux", "shared"] {
