@@ -664,9 +664,9 @@ impl Broker {
             .ok_or_else(|| Error::new("broker: unknown publisher"))?;
         let publication = self.ids.next_id();
         let opts = &publish.options;
-        let mut matched = Vec::new();
         // Read the filters once: a publication can reach many subscribers.
         let exclude_me = opts.get("exclude_me") != Some(&Value::Bool(false));
+        let disclosed = self.disclose || routing::flag(opts, "disclose_me");
         let list = |key: &str| match opts.get(key) {
             Some(Value::List(values)) => Some(values.as_slice()),
             _ => None,
@@ -687,49 +687,7 @@ impl Broker {
         let by_identity = identities
             .iter()
             .any(|(excluded, eligible)| excluded.is_some() || eligible.is_some());
-
-        for s in self.matching(&publish.topic) {
-            let recipients = s
-                .subscribers
-                .iter()
-                .copied()
-                .filter(|id| {
-                    if exclude_me && *id == session {
-                        return false;
-                    }
-                    if exclude.as_ref().is_some_and(|ids| ids.contains(id)) {
-                        return false;
-                    }
-                    if eligible.as_ref().is_some_and(|ids| !ids.contains(id)) {
-                        return false;
-                    }
-                    if !by_identity {
-                        return true;
-                    }
-
-                    self.sessions
-                        .get(id)
-                        .is_some_and(|subscriber| identity_allowed(&identities, subscriber))
-                })
-                .collect::<Vec<_>>();
-            if recipients.is_empty() {
-                continue;
-            }
-
-            let mut details = HashMap::new();
-
-            if s.match_policy != MatchPolicy::Exact || self.disclose {
-                details.insert("topic".into(), Value::Str(publish.topic.clone()));
-            }
-
-            if self.disclose || routing::flag(opts, "disclose_me") {
-                details.insert("publisher".into(), Value::UInt(session as u64));
-                details.insert("publisher_authid".into(), Value::Str(sender.authid.clone()));
-                details.insert("publisher_authrole".into(), Value::Str(sender.auth_role.clone()));
-            }
-
-            matched.push((s.id, details, recipients));
-        }
+        let narrowed = exclude.is_some() || eligible.is_some() || by_identity;
 
         // Events for chosen sessions are not kept: those sessions do not outlive the router.
         if exclude.is_none()
@@ -740,7 +698,6 @@ impl Broker {
                 .iter()
                 .position(|rule| rule.match_policy.matches(&rule.uri, &publish.topic))
         {
-            let disclosed = self.disclose || routing::flag(opts, "disclose_me");
             self.history
                 .insert(rule, publication, &publish, disclosed.then_some(sender), identities);
         }
@@ -754,29 +711,73 @@ impl Broker {
                 }) as Box<dyn Message>,
             )
         });
-        // Every event but the last gets a copy of the payload; the last takes it.
-        let mut payload = publish.payload;
-        let last = matched.len().saturating_sub(1);
-        let events = matched
-            .into_iter()
-            .enumerate()
-            .map(|(i, (subscription_id, details, recipients))| {
-                let payload = if i == last {
-                    std::mem::take(&mut payload)
-                } else {
-                    payload.clone()
-                };
-                EventDelivery {
-                    event: Box::new(Event {
-                        subscription_id,
-                        publication_id: publication,
-                        details,
-                        payload,
-                    }),
-                    recipients,
-                }
+
+        let mut events = Vec::new();
+        // Each matched subscription waits here until the next one is found, so every event but
+        // the last gets a copy of the payload and the last takes it.
+        let mut pending: Option<(i64, HashMap<String, Value>, Vec<i64>)> = None;
+        let mut deliver = |(subscription_id, details, recipients), payload| {
+            events.push(EventDelivery {
+                event: Box::new(Event {
+                    subscription_id,
+                    publication_id: publication,
+                    details,
+                    payload,
+                }),
+                recipients,
             })
-            .collect();
+        };
+        for s in self.matching(&publish.topic) {
+            let mut allowed = s.subscribers.iter().copied().filter(|id| {
+                if exclude_me && *id == session {
+                    return false;
+                }
+                if exclude.as_ref().is_some_and(|ids| ids.contains(id)) {
+                    return false;
+                }
+                if eligible.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                    return false;
+                }
+                if !by_identity {
+                    return true;
+                }
+
+                self.sessions
+                    .get(id)
+                    .is_some_and(|subscriber| identity_allowed(&identities, subscriber))
+            });
+            let Some(first) = allowed.next() else {
+                continue;
+            };
+            // Without filters, at most the publisher is left out, so size the recipients once.
+            let mut recipients = if narrowed {
+                Vec::new()
+            } else {
+                Vec::with_capacity(s.subscribers.len())
+            };
+            recipients.push(first);
+            recipients.extend(allowed);
+
+            let with_topic = s.match_policy != MatchPolicy::Exact || self.disclose;
+            let mut details = HashMap::with_capacity(usize::from(with_topic) + if disclosed { 3 } else { 0 });
+
+            if with_topic {
+                details.insert("topic".into(), Value::Str(publish.topic.clone()));
+            }
+
+            if disclosed {
+                details.insert("publisher".into(), Value::UInt(session as u64));
+                details.insert("publisher_authid".into(), Value::Str(sender.authid.clone()));
+                details.insert("publisher_authrole".into(), Value::Str(sender.auth_role.clone()));
+            }
+
+            if let Some(previous) = pending.replace((s.id, details, recipients)) {
+                deliver(previous, publish.payload.clone());
+            }
+        }
+        if let Some(last) = pending {
+            deliver(last, publish.payload);
+        }
         Ok(Publication { events, ack })
     }
 }
