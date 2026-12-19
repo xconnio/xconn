@@ -1,4 +1,4 @@
-use futures_util::{StreamExt, poll};
+use futures_util::{FutureExt, SinkExt, StreamExt, poll};
 use std::time::Duration;
 use tokio::io::DuplexStream;
 use tokio_tungstenite::WebSocketStream;
@@ -72,4 +72,60 @@ async fn closing_a_peer_wakes_pings_blocked_on_send() {
             .unwrap_err();
         assert_eq!(error.message, "connection closed");
     }
+}
+
+#[tokio::test]
+async fn websocket_flushes_held_frames_in_order() {
+    let (stream, remote) = tokio::io::duplex(1024);
+    let peer = peer("websocket", stream).await;
+    let mut socket = WebSocketStream::from_raw_socket(remote, Role::Client, None).await;
+
+    peer.hold_writes();
+    peer.write(vec![1]).await.unwrap();
+    peer.write(vec![2]).await.unwrap();
+    assert!(poll!(socket.next()).is_pending());
+    peer.flush().await.unwrap();
+
+    for expected in [1, 2] {
+        let frame = socket
+            .next()
+            .now_or_never()
+            .expect("frame was not flushed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.into_data().as_ref(), &[expected]);
+    }
+
+    peer.write(vec![3]).await.unwrap();
+    assert!(poll!(socket.next()).is_ready());
+}
+
+#[tokio::test]
+async fn websocket_drains_only_ready_frames() {
+    let (stream, remote) = tokio::io::duplex(1024);
+    let peer = peer("websocket", stream).await;
+    let mut socket = WebSocketStream::from_raw_socket(remote, Role::Client, None).await;
+
+    peer.hold_writes();
+    assert!(peer.try_read().is_none());
+    socket.send(tungstenite::Message::Binary(vec![1].into())).await.unwrap();
+    assert_eq!(peer.try_read().unwrap().unwrap(), [1]);
+    assert!(peer.try_read().is_none());
+    peer.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn websocket_stops_draining_after_eight_writes() {
+    let (stream, remote) = tokio::io::duplex(1024);
+    let peer = peer("websocket", stream).await;
+    let mut socket = WebSocketStream::from_raw_socket(remote, Role::Client, None).await;
+
+    peer.hold_writes();
+    for i in 0..8 {
+        peer.write(vec![i]).await.unwrap();
+    }
+    socket.send(tungstenite::Message::Binary(vec![9].into())).await.unwrap();
+    assert!(peer.try_read().is_none());
+    peer.flush().await.unwrap();
+    assert_eq!(peer.read().await.unwrap(), [9]);
 }
