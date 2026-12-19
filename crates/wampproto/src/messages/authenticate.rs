@@ -2,7 +2,7 @@ use crate::messages;
 use std::any::Any;
 use std::collections::HashMap;
 
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 
@@ -28,8 +28,8 @@ impl Message for Authenticate {
         MESSAGE_TYPE_AUTHENTICATE
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        vec![Field::Int(5), Field::Str(&self.signature), Field::Dict(&self.extra)]
+    fn wire(&self) -> Wire<'_> {
+        smallvec::smallvec![Field::Int(5), Field::Str(&self.signature), Field::Dict(&self.extra)]
     }
 
     fn parse(data: Vec<Value>) -> Result<Box<dyn Message>, Error> {

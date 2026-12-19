@@ -1,6 +1,6 @@
 //! Message args and kwargs.
 use super::{
-    message::Field,
+    message::{Field, Wire},
     types::{ByteArray, Error, Value},
 };
 use crate::serializers::{NONE_SERIALIZER_ID, codec::Codec, frame, payload};
@@ -287,7 +287,7 @@ impl Payload {
         Ok(usize::from(args.is_some() || kwargs.is_some()) + usize::from(kwargs.is_some()))
     }
 
-    pub(crate) fn push_wire<'a>(&'a self, wire: &mut Vec<Field<'a>>) {
+    pub(crate) fn push_wire<'a>(&'a self, wire: &mut Wire<'a>) {
         match &self.repr {
             Repr::Values { args, kwargs } => super::message::push_payload(wire, args, kwargs),
             Repr::Encoded(_) => wire.push(Field::Payload(self)),

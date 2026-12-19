@@ -20,6 +20,7 @@ wampcra = ["dep:base64", "dep:getrandom", "dep:hex", "dep:hmac", "dep:pbkdf2", "
 [dependencies]
 # serialization deps
 serde = { version = "1.0", features = ["derive"] }
+smallvec = "1"
 serde_bytes = "0.11"
 ciborium = { version = "0.2.2", optional = true }
 serde_json = { version = "1.0.140", optional = true }

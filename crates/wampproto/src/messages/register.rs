@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
 use std::any::Any;
@@ -28,8 +28,8 @@ impl Message for Register {
         MESSAGE_TYPE_REGISTER
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        vec![
+    fn wire(&self) -> Wire<'_> {
+        smallvec::smallvec![
             Field::Int(64),
             Field::Int(self.request_id),
             Field::Dict(&self.options),

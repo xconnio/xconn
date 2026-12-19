@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::Fields;
@@ -38,8 +38,8 @@ impl Message for Event {
         Some(&mut self.payload)
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        let mut wire = vec![
+    fn wire(&self) -> Wire<'_> {
+        let mut wire = smallvec::smallvec![
             Field::Int(36),
             Field::Int(self.subscription_id),
             Field::Int(self.publication_id),

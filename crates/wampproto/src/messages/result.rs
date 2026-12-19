@@ -1,5 +1,5 @@
 use crate::messages;
-use messages::message::{Field, Message};
+use messages::message::{Field, Message, Wire};
 use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::Fields;
@@ -37,8 +37,8 @@ impl Message for Result_ {
         Some(&mut self.payload)
     }
 
-    fn wire(&self) -> Vec<Field<'_>> {
-        let mut wire = vec![Field::Int(50), Field::Int(self.request_id), Field::Dict(&self.details)];
+    fn wire(&self) -> Wire<'_> {
+        let mut wire = smallvec::smallvec![Field::Int(50), Field::Int(self.request_id), Field::Dict(&self.details)];
         self.payload.push_wire(&mut wire);
         wire
     }
