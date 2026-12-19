@@ -1,4 +1,7 @@
 //! Sans-I/O RPC registration, dispatch, progress, and cancellation.
+//!
+//! Hosts must assign session IDs themselves. Both dealers use a fast hash
+//! for session and invocation IDs and the standard hash for client request IDs.
 use crate::messages::payload::Payload;
 use crate::{
     idgen::SessionScopeIDGenerator,
@@ -30,6 +33,8 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+type IdMap<V> = foldhash::HashMap<i64, V>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvocationPolicy {
@@ -90,7 +95,7 @@ struct CallerRequests {
 
 #[derive(Default)]
 struct Registry {
-    sessions: HashMap<i64, Arc<SessionDetails>>,
+    sessions: IdMap<Arc<SessionDetails>>,
     registrations: BTreeMap<i64, Registration>,
     /// Exact registrations by procedure, so most calls skip the scan in `matching`.
     exact: HashMap<String, i64>,
@@ -102,11 +107,11 @@ struct Registry {
 struct Calls {
     // Zero selects the standalone dealer's existing session counter.
     next_invocation: i64,
-    pending: HashMap<i64, PendingInvocation>,
+    pending: IdMap<PendingInvocation>,
     calls: HashMap<(i64, i64), i64>,
     // Once a caller uses progressive input, older inactive IDs are continuations.
     // One watermark per session avoids unbounded or expiring call tombstones.
-    caller_requests: HashMap<i64, CallerRequests>,
+    caller_requests: IdMap<CallerRequests>,
 }
 
 #[derive(Default)]
