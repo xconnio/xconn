@@ -282,6 +282,52 @@ async fn calls_to_a_full_callee_are_refused_and_time_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn calls_skip_a_full_callee_of_a_shared_registration() {
+    let (router, server) = router(MIB, Duration::from_secs(60)).await;
+    let _stalled = stalled(&server, r#"[64,1,{"invoke":"roundrobin"},"shared.echo"]"#).await;
+    // An in-process callee has no queue limit, so only the stalled callee can be full.
+    let healthy = router
+        .connect_internal("realm", "healthy", "trusted", Box::new(Codec::Json))
+        .await
+        .unwrap();
+    healthy
+        .register("shared.echo", |inv| async move {
+            xconn_core::Result::new(inv.args, inv.kwargs)
+        })
+        .option("invoke", "roundrobin")
+        .send()
+        .await
+        .unwrap();
+    let caller = session(&server).await;
+
+    // Round-robin sends half of these to the stalled callee until its queue is full.
+    let filler = Value::Str("x".repeat(64 * 1024));
+    let pending: Vec<_> = (0..600)
+        .map(|_| {
+            let (caller, filler) = (caller.clone(), filler.clone());
+            tokio::spawn(async move {
+                let call = caller.call("shared.echo").arg(filler).option("timeout", 2000).send();
+                timeout(Duration::from_secs(10), call).await
+            })
+        })
+        .collect();
+    let mut errors = Vec::new();
+    for call in pending {
+        let result = call.await.unwrap().expect("a call never ended").unwrap();
+        errors.extend(result.error.map(|e| e.uri));
+    }
+    assert!(errors.iter().all(|e| e == "wamp.error.canceled"), "{errors:?}");
+    assert!(!errors.is_empty(), "the stalled callee received no call");
+
+    // The stalled callee's queue is full, so every call goes to the healthy one.
+    for _ in 0..10 {
+        let result = caller.call("shared.echo").arg(1).send().await.unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+    }
+    router.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_to_a_stalled_callee_end_at_the_write_deadline() {
     let (router, server) = router(64 * MIB, Duration::from_secs(1)).await;
     let stalled = stalled(&server, r#"[64,1,{},"stalled.echo"]"#).await;

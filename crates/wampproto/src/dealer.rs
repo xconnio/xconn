@@ -148,7 +148,7 @@ impl Dealer {
         if matches!(message.message_type(), Value::Int(64 | 66)) {
             return self.registry.registration(session, message).map(Some);
         }
-        self.calls.receive_message(&self.registry, session, message)
+        self.calls.receive_message(&self.registry, session, message, &|_| true)
     }
 
     pub fn receive_cancel(&mut self, session: i64, cancel: &Cancel) -> Result<Vec<RoutedMessage>, Error> {
@@ -239,6 +239,18 @@ impl ConcurrentDealer {
 
     /// Routes CALL, YIELD and invocation ERROR messages.
     pub fn receive_message(&self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
+        self.receive_message_with(session, message, &|_| true)
+    }
+
+    /// Routes messages as `receive_message` does, but sends a new call to the first callee of a
+    /// shared registration that is `ready`, in the order of its invocation policy. If no callee is
+    /// ready, the call goes to the callee the policy picks.
+    pub fn receive_message_with(
+        &self,
+        session: i64,
+        message: Box<dyn Message>,
+        ready: &dyn Fn(i64) -> bool,
+    ) -> Result<Option<RoutedMessage>, Error> {
         let key = if let Some(reply) = message.as_any().downcast_ref::<Yield>() {
             reply.request_id
         } else if let Some(error) = message.as_any().downcast_ref::<ProtocolError>() {
@@ -249,7 +261,7 @@ impl ConcurrentDealer {
         self.shard(key)
             .lock()
             .unwrap()
-            .receive_message(&self.registry, session, message)
+            .receive_message(&self.registry, session, message, ready)
     }
 
     /// Routes `call` to the registration `id`, whichever registration its procedure matches.
@@ -260,7 +272,7 @@ impl ConcurrentDealer {
         self.shard(session)
             .lock()
             .unwrap()
-            .receive_call(&self.registry, session, call, Some(id))
+            .receive_call(&self.registry, session, call, Some(id), &|_| true)
     }
 
     /// Ends the call without waiting for its callee's reply, and returns the callee's interrupt.
@@ -499,13 +511,14 @@ impl Calls {
         registry: &Registry,
         session: i64,
         message: Box<dyn Message>,
+        ready: &dyn Fn(i64) -> bool,
     ) -> Result<Option<RoutedMessage>, Error> {
         if !registry.sessions.contains_key(&session) {
             return Err(Error::new("dealer: unknown session"));
         }
 
         let message = match message.into_any().downcast::<Call>() {
-            Ok(call) => return self.receive_call(registry, session, *call, None),
+            Ok(call) => return self.receive_call(registry, session, *call, None, ready),
             Err(message) => message,
         };
         let message = match message.downcast::<Yield>() {
@@ -544,6 +557,7 @@ impl Calls {
         session: i64,
         mut call: Call,
         target: Option<i64>,
+        ready: &dyn Fn(i64) -> bool,
     ) -> Result<Option<RoutedMessage>, Error> {
         let (request, procedure, opts) = (call.request_id, call.procedure.as_str(), &call.options);
         let progress = routing::flag(opts, "progress");
@@ -576,6 +590,21 @@ impl Calls {
                 InvocationPolicy::RoundRobin => r.next.fetch_add(1, Ordering::Relaxed) % r.callees.len(),
                 InvocationPolicy::Random => random_index(r.callees.len())?,
             };
+            // Try the other callees in policy order: backward from the last, forward otherwise.
+            let len = r.callees.len();
+            let step = if r.invocation_policy == InvocationPolicy::Last {
+                len - 1
+            } else {
+                1
+            };
+            let callee = if len == 1 {
+                r.callees[0]
+            } else {
+                (0..len)
+                    .map(|k| r.callees[(index + k * step) % len])
+                    .find(|&callee| ready(callee))
+                    .unwrap_or(r.callees[index])
+            };
             let invocation = if self.next_invocation == 0 {
                 registry.ids.next_id()
             } else {
@@ -589,7 +618,7 @@ impl Calls {
             let p = PendingInvocation {
                 request_id: request,
                 caller_id: session,
-                callee_id: r.callees[index],
+                callee_id: callee,
                 registration_id: r.id,
                 progress,
                 receive_progress: routing::flag(opts, "receive_progress"),

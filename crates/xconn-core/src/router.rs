@@ -261,6 +261,8 @@ struct Client {
     details: SessionDetails,
     codec: Codec,
     outgoing: Arc<Mutex<Queue>>,
+    /// The state of `outgoing`, readable without its lock.
+    queue: Arc<QueueState>,
     /// Timeouts of pending calls, by request ID.
     timeouts: Mutex<HashMap<i64, CallTimer>>,
 }
@@ -1001,7 +1003,9 @@ impl Realm {
             }
         }
 
-        if let Some(out) = self.dealer.receive_message(id, msg)? {
+        // Skip callees with a full queue while another callee of the registration has room.
+        let ready = |callee| self.clients.get(&callee).is_none_or(|c| !c.queue.full());
+        if let Some(out) = self.dealer.receive_message_with(id, msg, &ready)? {
             if out.recipient == ROUTER_SESSION {
                 return Ok(Dispatch::Deliver(out));
             }
@@ -1455,6 +1459,7 @@ impl Router {
                         attachment: attachment.clone(),
                         details,
                         codec: serializer.codec(),
+                        queue: outgoing.state.clone(),
                         outgoing: Arc::new(Mutex::new(outgoing)),
                         timeouts: Mutex::default(),
                     },
