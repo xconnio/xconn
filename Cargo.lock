@@ -3685,7 +3685,7 @@ dependencies = [
 
 [[package]]
 name = "wampproto"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
@@ -4088,7 +4088,7 @@ dependencies = [
 
 [[package]]
 name = "xconn"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4157,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-core"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4184,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-crypto"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.3",
@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-ffi"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "mimalloc",
  "xconn-binding-runtime",
@@ -4206,14 +4206,14 @@ dependencies = [
 
 [[package]]
 name = "xconn-framing"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "bytes",
 ]
 
 [[package]]
 name = "xconn-iam"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4239,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "xconn-webrtc"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "bytes",
