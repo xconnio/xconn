@@ -325,3 +325,15 @@ Membership changes can advance the runtime revision independently of
 the operator's pool revision. A running agent rejects older pool documents
 and edits to the same pool revision. Changing cluster identity or enabling
 clustering on a running standalone replica requires restarting the replica.
+
+A successful assignment request renews a ten-second membership lease.
+Only replicas reporting an applied assignment appear in dial lists.
+Each reconciliation discards expired entries before generating peers.
+The controller keeps this membership in memory. Reconnecting processes
+request their previous node IDs. A duplicate live address or node ID
+blocks assignment until the conflict clears. If a disconnected replica's
+slot has been reused, restart that replica to request a new identity.
+
+Expiry affects the desired dial list. It does not fence a partitioned
+process or revoke its existing XCL links. Restrict cluster network access
+to trusted replicas. Use one controller per pool.
