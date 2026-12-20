@@ -2459,6 +2459,52 @@ async fn reload_preserves_unmodified_sessions_and_rejects_a_busy_listener() {
     child.kill().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_logs_listeners_it_starts_and_stops() {
+    let files = Files::new();
+    let path = files.config("rawsocket", "json");
+    let initial = std::fs::read_to_string(&path).unwrap();
+    let (mut child, mut lines) = spawn_router(&path);
+    let mut old = None;
+    loop {
+        let line = next_router_log(&mut lines).await;
+        if let Some((_, address)) = listener_address(&line) {
+            old = Some(address.to_owned());
+        }
+        if line.contains("Router ready") {
+            break;
+        }
+    }
+    let old = old.unwrap();
+    std::fs::write(&path, initial.replace("  rawsocket:", "  websocket:")).unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-HUP", &child.id().unwrap().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (mut new, mut stopped) = (None, false);
+    loop {
+        let line = next_router_log(&mut lines).await;
+        if let Some((_, address)) = listener_address(&line) {
+            new = Some(address.to_owned());
+        }
+        stopped |= line.contains(&format!("Stopped listening on {old}"));
+        if line.contains("Applied router revision 2") {
+            break;
+        }
+    }
+    assert!(stopped);
+    let session = client(Box::new(Codec::Json))
+        .connect(&new.unwrap(), "realm")
+        .await
+        .unwrap();
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    child.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn management_config_calls_require_permission_and_a_new_revision() {
     use wampproto::authenticators::ticket::TicketAuthenticator;

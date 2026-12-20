@@ -154,7 +154,9 @@ A reload can add and remove listeners, change cluster dial targets, and add,
 replace or remove standalone realms. A changed realm disconnects its clients
 so they authenticate against the new rules. Unchanged realms keep their
 sessions. Removing a TCP listener stops accepts. Existing sessions on that
-listener can continue until they leave or their realm closes.
+listener can continue until they leave or their realm closes. The log
+shows each listener a reload starts or stops, including the port chosen
+for a `:0` address.
 
 The router validates the configuration and binds new sockets before it
 switches realms. Staged listeners wait to admit WAMP sessions. A failed bind
