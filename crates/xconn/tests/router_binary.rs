@@ -2571,8 +2571,9 @@ fn managed_bootstrap_requires_verified_tls_and_exclusive_configuration() {
             .status
             .success()
     };
-    let config = "version: '1'\ncontroller:\n  url: wss://localhost:8000/ws\n  realm: infra\n  key: agent.key\n";
+    let config = "version: '1'\nagent:\n  url: wss://localhost:8000/ws\n  realm: infra\n  key: agent.key\n";
     assert!(validate(config));
+    assert!(!validate(&config.replace("agent:", "controller:")));
     assert!(!validate(&config.replace("wss:", "ws:")));
     assert!(!validate(&format!("{config}listen: {{}}\n")));
     assert!(!validate(&format!("{config}  id: other.router\n")));
@@ -2637,7 +2638,7 @@ realms:
         &bootstrap,
         format!(
             "version: '1'
-controller:
+agent:
   id: edge
   url: {}
   realm: infra
@@ -2712,14 +2713,15 @@ async fn controller_reconciles_after_restart_while_xcl_keeps_routing() {
             &path,
             format!(
                 "version: '1'
-listen: {addr}
-realm: infra
-tls: {{cert: tls-cert.pem, key: tls-key.pem}}
-clusters:
-  workers: {{desired: first.yaml}}
-routers:
-  first: {{public_key: '{}', cluster: workers}}
-  second: {{public_key: '{second_key}', desired: second.yaml}}
+controller:
+  listen: {addr}
+  realm: infra
+  tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+  clusters:
+    workers: {{desired: first.yaml}}
+  routers:
+    first: {{public_key: '{}', cluster: workers}}
+    second: {{public_key: '{second_key}', desired: second.yaml}}
 ",
                 first_key.trim()
             ),
@@ -2734,7 +2736,7 @@ routers:
                 &file,
                 format!(
                     "version: '1'
-controller:
+agent:
   url: wss://{addr}/ws
   realm: infra
   id: {id}

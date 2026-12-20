@@ -33,7 +33,6 @@ pub(super) async fn stop(control: Control) {
 #[serde(deny_unknown_fields)]
 struct Bootstrap {
     version: String,
-    #[serde(alias = "controller")]
     agent: Settings,
 }
 
