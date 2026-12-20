@@ -2455,3 +2455,185 @@ async fn reload_preserves_unmodified_sessions_and_rejects_a_busy_listener() {
     session.ping(Duration::from_secs(2)).await.unwrap();
     child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn management_config_calls_require_permission_and_a_new_revision() {
+    use wampproto::authenticators::ticket::TicketAuthenticator;
+    let files = Files::new();
+    let path = management_config(&files);
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("management:\n", "management:\n  runtime_config: true\n");
+    std::fs::write(&path, &text).unwrap();
+    let (mut child, address) = start(&path).await;
+    let url = format!("ws://{address}");
+    let login = |id: &str| {
+        Client::new(
+            Box::new(Codec::Json),
+            Box::new(TicketAuthenticator::new(
+                id,
+                &format!("{id}-secret"),
+                Default::default(),
+            )),
+        )
+    };
+    let viewer = login("viewer").connect(&url, management::REALM).await.unwrap();
+    let admin = login("admin").connect(&url, management::REALM).await.unwrap();
+    let apply = "io.xconn.mgmt.config.apply";
+    let next = text.replace("  realm:\n", "  newrealm:\n");
+    let denied = viewer.call(apply).arg(2).arg(next.clone()).send().await.unwrap();
+    assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
+    let status = admin.call("io.xconn.mgmt.config.status").send().await.unwrap();
+    assert!(!format!("{status:?}").contains("secret"));
+    let diff = admin
+        .call("io.xconn.mgmt.config.diff")
+        .arg(2)
+        .arg(next.clone())
+        .send()
+        .await
+        .unwrap();
+    assert!(diff.error.is_none());
+    assert!(client(Box::new(Codec::Json)).connect(&url, "realm").await.is_ok());
+    for _ in 0..2 {
+        let reply = admin.call(apply).arg(2).arg(next.clone()).send().await.unwrap();
+        assert!(reply.error.is_none(), "{reply:?}");
+    }
+    assert!(client(Box::new(Codec::Json)).connect(&url, "newrealm").await.is_ok());
+    for n in [1, 2] {
+        let response = admin.call(apply).arg(n).arg(text.clone()).send().await.unwrap();
+        assert_eq!(response.error.unwrap().uri, "io.xconn.error.config_rejected");
+    }
+    child.kill().await.unwrap();
+}
+
+#[test]
+fn managed_bootstrap_requires_verified_tls_and_exclusive_configuration() {
+    let files = Files::new();
+    let path = files.0.join("agent.yaml");
+    let (_, private) = wampproto::authenticators::cryptosign::generate_cryptosign_keypair().unwrap();
+    std::fs::write(files.0.join("agent.key"), private).unwrap();
+    let validate = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(["validate", "-c"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let config = "version: '1'\ncontroller:\n  url: wss://localhost:8000/ws\n  realm: infra\n  key: agent.key\n";
+    assert!(validate(config));
+    assert!(!validate(&config.replace("wss:", "ws:")));
+    assert!(!validate(&format!("{config}listen: {{}}\n")));
+    assert!(!validate(&format!("{config}  id: other.router\n")));
+}
+
+#[tokio::test]
+async fn outbound_agent_checks_the_disclosed_role_and_survives_disconnect() {
+    use wampproto::authenticators::ticket::TicketAuthenticator;
+    let files = Files::new();
+    let dir = &files.0;
+    let path = dir.join("infra.yaml");
+    assert!(
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(["init", "-c"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let public = std::fs::read_to_string(dir.join("router.pub")).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "version: '1'
+listen:
+  websocket:
+    address: 127.0.0.1:0
+    cert: tls-cert.pem
+    key: tls-key.pem
+  rawsocket: 127.0.0.1:0
+realms:
+  infra:
+    disclose_caller: true
+    roles:
+      agent:
+        - {{uri: io.xconn.router.edge., allow: [register]}}
+      xconn.controller:
+        - {{uri: io.xconn.router., allow: [call]}}
+      guest:
+        - {{uri: io.xconn.router., allow: [call]}}
+    users:
+      - {{authid: edge, role: agent, authorized_keys: ['{}']}}
+      - {{authid: ops, role: xconn.controller, ticket: ops}}
+      - {{authid: guest, role: guest, ticket: guest}}
+",
+            public.trim()
+        ),
+    )
+    .unwrap();
+    let (mut infra, listeners) = start_listeners(&path).await;
+    let find = |scheme: &str| {
+        listeners
+            .iter()
+            .find(|(_, url)| url.starts_with(scheme))
+            .unwrap()
+            .1
+            .clone()
+    };
+    let bootstrap = dir.join("agent.yaml");
+    std::fs::write(
+        &bootstrap,
+        format!(
+            "version: '1'
+controller:
+  id: edge
+  url: {}
+  realm: infra
+  key: router.key
+  ca_cert: tls-cert.pem
+",
+            find("wss:")
+        ),
+    )
+    .unwrap();
+    let (mut agent, mut logs) = spawn_router(&bootstrap);
+    while !next_router_log(&mut logs).await.contains("Router agent registered") {}
+    let login = |id: &str| {
+        Client::new(
+            Box::new(Codec::Json),
+            Box::new(TicketAuthenticator::new(id, id, Default::default())),
+        )
+    };
+    let caller = login("ops").connect(&find("rs:"), "infra").await.unwrap();
+    let guest = login("guest").connect(&find("rs:"), "infra").await.unwrap();
+    let apply = "io.xconn.router.edge.config.apply";
+    let text = format!("version: '1'\nlisten:\n  rawsocket: 127.0.0.1:0\n{REALM}");
+    assert_eq!(
+        guest
+            .call(apply)
+            .arg(1)
+            .arg(text.clone())
+            .send()
+            .await
+            .unwrap()
+            .error
+            .unwrap()
+            .uri,
+        "wamp.error.authorization_failed"
+    );
+    let reply = caller.call(apply).arg(1).arg(text).send().await.unwrap();
+    assert!(reply.error.is_none(), "{reply:?}");
+    let endpoint = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = listener_address(&line) {
+            break url.to_owned();
+        }
+    };
+    infra.kill().await.unwrap();
+    let session = client(Box::new(Codec::Json)).connect(&endpoint, "realm").await.unwrap();
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    agent.kill().await.unwrap();
+}

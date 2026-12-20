@@ -18,7 +18,7 @@ pub(super) struct Runtime {
     pub(super) snapshot: Snapshot,
     cluster: Option<Cluster>,
     listeners: Vec<Bound>,
-    _management: Option<Management>,
+    management: Option<Management>,
     _iam: Option<iam::IamRouter>,
 }
 
@@ -33,7 +33,7 @@ impl Runtime {
             (xconn::Router::new(), None)
         };
         let (router, management_config) = config.router(router)?;
-        let _management = match management_config {
+        let management = match management_config {
             Some(config) => {
                 Some(Management::start_with_provisioning(router.clone(), Some(config), config::provision_realm).await?)
             }
@@ -52,7 +52,7 @@ impl Runtime {
             router,
             cluster,
             listeners: Vec::new(),
-            _management,
+            management,
             _iam,
         };
         match runtime.listen(config).await {
@@ -178,6 +178,30 @@ impl Runtime {
 
         Ok(connect)
     }
+    pub(super) fn management_session(&self) -> Option<xconn::Session> {
+        self.management.as_ref().map(|m| m.session.clone())
+    }
+
+    pub(super) fn status(&self) -> xconn::Value {
+        use xconn::Value;
+        let mut realms = self.router.realm_names();
+        realms.sort();
+        let listeners = self
+            .listeners
+            .iter()
+            .map(|b| Value::Str(b.listener.endpoints(&b.transport).0))
+            .collect();
+        Value::Dict(std::collections::HashMap::from([
+            ("revision".into(), Value::UInt(self.snapshot.revision)),
+            (
+                "realms".into(),
+                Value::List(realms.into_iter().map(Value::Str).collect()),
+            ),
+            ("listeners".into(), Value::List(listeners)),
+            ("slow_consumers".into(), Value::UInt(self.router.slow_consumer_count())),
+        ]))
+    }
+
     pub(super) async fn apply(&mut self, mut desired: Desired) -> Result<()> {
         let change = self.snapshot.diff(&desired.snapshot)?;
         if self.snapshot.revision == desired.snapshot.revision {

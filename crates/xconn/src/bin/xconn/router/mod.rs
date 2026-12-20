@@ -1,3 +1,4 @@
+mod agent;
 mod attempts;
 mod cert_hash;
 mod config;
@@ -52,7 +53,17 @@ pub async fn run(command: Command) -> Result<()> {
         return init::run(file);
     }
 
-    let mut desired = Desired::load(file, 1)?;
+    let text = std::fs::read_to_string(file)?;
+    let base = file.parent().unwrap_or(Path::new("."));
+    if let Some(agent) = agent::Agent::parse(&text, base)? {
+        if let Command::Serve { log_level, .. } = &command {
+            logging::init(log_level.as_deref().unwrap_or("info").parse()?)?;
+            return agent.run(base, shutdown_signal()?).await;
+        }
+        println!("Configuration valid");
+        return Ok(());
+    }
+    let mut desired = Desired::parse(&text, base, 1)?;
     let config = &mut desired.config;
     let Command::Serve { log_level, .. } = &command else {
         if let Some(cluster) = config.cluster.take() {
@@ -69,7 +80,14 @@ pub async fn run(command: Command) -> Result<()> {
     logging::init(level)?;
 
     let config_path = std::path::absolute(file)?;
-    let (mut runtime, connect) = Runtime::start(&mut desired).await?;
+    let (runtime, connect) = Runtime::start(&mut desired).await?;
+    let session = runtime.management_session();
+    let control = agent::control(Some(runtime));
+    if desired.config.runtime_config
+        && let Some(session) = session
+    {
+        agent::register(&session, "io.xconn.mgmt", &control, base, false).await?;
+    }
     let shutdown = shutdown_signal()?;
     desired.config.log_realms();
     let path = config_path.display();
@@ -79,15 +97,15 @@ pub async fn run(command: Command) -> Result<()> {
         tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
     }
     drop(desired);
-    let result = serve(&mut runtime, &config_path, shutdown).await;
+    let result = serve(&control, &config_path, shutdown).await;
 
-    runtime.shutdown().await;
+    agent::stop(control).await;
 
     tracing::info!(target: logging::LIFECYCLE, "Router stopped");
     result
 }
 
-async fn serve(runtime: &mut Runtime, path: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
+async fn serve(control: &agent::Control, path: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
     #[cfg(unix)]
     {
         let mut reload = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
@@ -97,6 +115,8 @@ async fn serve(runtime: &mut Runtime, path: &Path, shutdown: impl Future<Output 
                 result = &mut shutdown => return result,
                 _ = reload.recv() => {}
             }
+            let mut guard = control.lock().await;
+            let runtime = guard.as_mut().unwrap();
             let next = runtime.snapshot.revision + 1;
             let result = async { runtime.apply(Desired::load(path, next)?).await }.await;
             match result {
@@ -107,7 +127,7 @@ async fn serve(runtime: &mut Runtime, path: &Path, shutdown: impl Future<Output 
     }
     #[cfg(not(unix))]
     {
-        let _ = (runtime, path);
+        let _ = (control, path);
         shutdown.await
     }
 }
