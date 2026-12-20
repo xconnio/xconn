@@ -241,7 +241,11 @@ fn other_frames_are_not_state() {
 fn leaving_takes_the_session_registrations_with_it() {
     let mut state = PeerState::new();
     apply(&mut state, &[join(1), register(10, 1), register(11, 1)]);
-    assert_eq!(apply(&mut state, &[Frame::SessionLeave { session: 1 }]), [left(1)]);
+    let mut changes = apply(&mut state, &[Frame::SessionLeave { session: 1 }]);
+    // Each registration is reported before the session itself.
+    assert_eq!(changes.pop(), Some(left(1)));
+    changes.sort();
+    assert_eq!(changes, [unregistered(10, 1), unregistered(11, 1)]);
     let unregister = Frame::Unregister {
         registration: 10,
         callee: 1,
@@ -343,7 +347,7 @@ fn deltas_during_a_sync_are_not_reported_twice() {
             Frame::SyncEnd,
         ],
     );
-    assert_eq!(changes, [left(2)]);
+    assert_eq!(changes, [unregistered(10, 2), left(2)]);
 }
 
 #[test]
@@ -376,8 +380,10 @@ fn clearing_reports_everything_gone() {
     apply(&mut state, &[join(1), join(2), register(10, 1), subscribe(9)]);
     let mut changes = Vec::new();
     state.clear(|change| changes.push(format!("{change:?}")));
+    let at = |change: &String| changes.iter().position(|c| c == change).unwrap();
+    assert!(at(&unregistered(10, 1)) < at(&left(1)));
     changes.sort();
-    assert_eq!(changes, [left(1), left(2), unsubscribed(9)]);
+    assert_eq!(changes, [left(1), left(2), unregistered(10, 1), unsubscribed(9)]);
     assert!(!state.has_session(1));
     assert_eq!(apply(&mut state, &[join(1)]).len(), 1);
 }
@@ -483,4 +489,13 @@ fn a_session_sent_again_in_another_realm_is_refused() {
         authextra: None,
     };
     assert_eq!(state.apply(&moved, |_| panic!("no change")), Err(Error::Realm));
+}
+
+#[test]
+fn a_stale_session_removed_at_sync_end_reports_its_registrations() {
+    let mut state = PeerState::new();
+    apply(&mut state, &[join(1), join(2), register(10, 2)]);
+    state.reconnected();
+    let changes = apply(&mut state, &[Frame::SyncStart, join(1), Frame::SyncEnd]);
+    assert_eq!(changes, [unregistered(10, 2), left(2)]);
 }
