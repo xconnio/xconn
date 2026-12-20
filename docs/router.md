@@ -409,7 +409,7 @@ Cluster agents can call only `assign` and `release`. Administrators have access 
 | `apply` | name, expected revision, YAML text | New revision |
 | `status` | name | Desired revision and live members with applied cluster revisions |
 | `history` | name | Newest first, with author, Unix timestamp and rollback source |
-| `rollback` | name, expected revision, source revision | New revision containing the source document |
+| `rollback` | name, expected revision, revision to copy | New revision containing the source document |
 
 Supply the inner router YAML document directly, without a revision wrapper.
 The controller runs the router configuration checks before committing a
@@ -447,7 +447,7 @@ xconn cluster get workers
 xconn cluster status workers
 xconn cluster apply workers --expected 1 -c updated.yaml
 xconn cluster history workers
-xconn cluster rollback workers --expected 2 --revision 1
+xconn cluster rollback workers --expected 2 --from 1
 xconn cluster status workers
 ```
 

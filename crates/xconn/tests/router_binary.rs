@@ -3223,7 +3223,7 @@ async fn cluster_commands_manage_a_live_deployment() {
     let apply = ["apply", "workers", "-c", "demo.yaml", "--expected", "1"];
     assert_eq!(run(&apply), 2);
     assert!(!cluster(&apply).status.success());
-    assert_eq!(run(&["rollback", "workers", "--expected", "2", "--revision", "1"]), 3);
+    assert_eq!(run(&["rollback", "workers", "--expected", "2", "--from", "1"]), 3);
     assert_eq!(run(&["history", "workers"])[0]["restored_from"], 1);
     for _ in 0..20 {
         let status = run(&["status", "workers"]);
