@@ -4159,6 +4159,7 @@ dependencies = [
 name = "xconn-cluster"
 version = "0.10.0"
 dependencies = [
+ "foldhash",
  "hmac 0.13.0",
  "sha2 0.11.3",
  "zeroize",
