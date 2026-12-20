@@ -205,13 +205,18 @@ fn init_never_overwrites_and_validate_rejects_unknown_settings() {
     let bin = env!("CARGO_BIN_EXE_xconn");
     let run = |command: &str| {
         std::process::Command::new(bin)
-            .arg(command)
+            .args(command.split(' '))
             .current_dir(&files.0)
             .output()
             .unwrap()
     };
-    assert!(run("init").status.success());
-    assert!(!run("init").status.success());
+    let help = run("init");
+    assert!(!help.status.success());
+    assert!(String::from_utf8_lossy(&help.stderr).contains("xconn init agent"));
+    assert!(run("init router").status.success());
+    let again = run("init router");
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("Pass --force to replace it."));
     assert!(run("validate").status.success());
     let path = files.0.join("xconn/xconn.yaml");
     let instance = path.parent().unwrap();
@@ -248,14 +253,19 @@ fn init_never_overwrites_and_validate_rejects_unknown_settings() {
     for name in ["xconn.yaml", "router.key", "router.pub", "tls-key.pem"] {
         std::fs::remove_file(instance.join(name)).unwrap();
     }
-    assert!(!run("init").status.success());
+    assert!(!run("init router").status.success());
     assert!(!path.exists());
     assert!(!instance.join("router.key").exists());
     assert!(!instance.join("router.pub").exists());
     assert!(!tls_key.exists());
     assert_eq!(std::fs::read_to_string(&certificate).unwrap(), original_certificate);
     std::fs::remove_file(certificate).unwrap();
-    assert!(run("init").status.success());
+    assert!(run("init router").status.success());
+    assert!(run("init router --force").status.success());
+    assert_ne!(
+        std::fs::read_to_string(instance.join("tls-cert.pem")).unwrap(),
+        original_certificate
+    );
 
     std::fs::write(instance.join("xconn"), "").unwrap();
     let inside = std::process::Command::new(bin)
@@ -295,8 +305,8 @@ async fn xconn_router_initializes_validates_and_starts() {
             .output()
             .unwrap()
     };
-    assert!(run(&["init"]).status.success());
-    assert!(!run(&["init"]).status.success());
+    assert!(run(&["init", "router"]).status.success());
+    assert!(!run(&["init", "router"]).status.success());
     assert!(run(&["validate"]).status.success());
 
     let path = files.0.join("xconn/xconn.yaml");
@@ -2598,8 +2608,8 @@ async fn outbound_agent_checks_the_disclosed_role_and_survives_disconnect() {
     let path = dir.join("infra.yaml");
     assert!(
         std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
-            .args(["init", "-c"])
-            .arg(&path)
+            .args(["init", "router", "-d"])
+            .arg(dir)
             .output()
             .unwrap()
             .status
@@ -2707,8 +2717,8 @@ async fn controller_reconciles_after_restart_while_xcl_keeps_routing() {
         let path = dir.join("controller.yaml");
         assert!(
             std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
-                .args(["init", "-c"])
-                .arg(&path)
+                .args(["init", "router", "-d"])
+                .arg(dir)
                 .output()
                 .unwrap()
                 .status
@@ -2849,8 +2859,8 @@ async fn cluster_fixture(settings: &str) -> (Files, tokio::process::Child, Route
     let path = dir.join("controller.yaml");
     assert!(
         std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
-            .args(["init", "-c"])
-            .arg(&path)
+            .args(["init", "router", "-d"])
+            .arg(dir)
             .output()
             .unwrap()
             .status
@@ -3126,13 +3136,25 @@ async fn generated_controller_and_agent_share_the_serve_lifecycle() {
             .output()
             .unwrap()
     };
-    assert!(!cli(&["init", "--controller", "--agent"]).status.success());
     assert!(!cli(&["controller", "--help"]).status.success());
-    for (flag, file) in [("--controller", "control.yaml"), ("--agent", "agent.yaml")] {
-        let args = ["init", flag, "-c", file];
-        let init = cli(&args);
-        assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
-        assert!(!cli(&args).status.success());
+    let missing = cli(&["init", "agent", "-d", "agent"]);
+    assert!(missing.status.success());
+    let validate = cli(&["validate", "-c", "agent/xconn.yaml"]);
+    assert!(!validate.status.success());
+    assert!(
+        String::from_utf8_lossy(&validate.stderr).contains("cannot read CA certificate agent/controller-ca.pem"),
+        "{}",
+        String::from_utf8_lossy(&validate.stderr)
+    );
+    let init = cli(&["init", "controller", "-d", "ctl"]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    std::fs::copy(dir.join("ctl/tls-cert.pem"), dir.join("agent/controller-ca.pem")).unwrap();
+    let validate = cli(&["validate", "-c", "agent/xconn.yaml"]);
+    assert!(String::from_utf8_lossy(&validate.stderr).contains("cannot read enrollment token agent/workers.token"));
+    for file in ["workers.token", "cluster.key"] {
+        std::fs::copy(dir.join("ctl").join(file), dir.join("agent").join(file)).unwrap();
+    }
+    for file in ["ctl/xconn.yaml", "agent/xconn.yaml"] {
         let validate = cli(&["validate", "-c", file]);
         assert!(
             validate.status.success(),
@@ -3146,17 +3168,17 @@ async fn generated_controller_and_agent_share_the_serve_lifecycle() {
         assert!(text.contains(from));
         std::fs::write(path, text.replace(from, to)).unwrap();
     };
-    change("control.yaml", "127.0.0.1:8443", "127.0.0.1:0");
-    change("workers.yaml", "127.0.0.1:8080", "127.0.0.1:0");
-    let (_controller, mut logs) = spawn_router(&dir.join("control.yaml"));
+    change("ctl/xconn.yaml", "127.0.0.1:8443", "127.0.0.1:0");
+    change("ctl/workers.yaml", "127.0.0.1:8080", "127.0.0.1:0");
+    let (_controller, mut logs) = spawn_router(&dir.join("ctl/xconn.yaml"));
     let url = loop {
         let line = next_router_log(&mut logs).await;
         if let Some((_, url)) = line.split_once("Controller ready at ") {
             break url.to_string();
         }
     };
-    change("agent.yaml", "wss://127.0.0.1:8443", &url);
-    let (_agent, mut logs) = spawn_router(&dir.join("agent.yaml"));
+    change("agent/xconn.yaml", "wss://127.0.0.1:8443", &url);
+    let (_agent, mut logs) = spawn_router(&dir.join("agent/xconn.yaml"));
     let url = loop {
         let line = next_router_log(&mut logs).await;
         if let Some((_, url)) = listener_address(&line) {
@@ -3166,8 +3188,8 @@ async fn generated_controller_and_agent_share_the_serve_lifecycle() {
     };
     let session = client(Box::new(Codec::Json)).connect(&url, "realm1").await.unwrap();
     session.ping(Duration::from_secs(2)).await.unwrap();
-    change("control.yaml", "controller:", "agent: {}\ncontroller:");
-    assert!(!cli(&["validate", "-c", "control.yaml"]).status.success());
+    change("ctl/xconn.yaml", "controller:", "agent: {}\ncontroller:");
+    assert!(!cli(&["validate", "-c", "ctl/xconn.yaml"]).status.success());
 }
 
 #[tokio::test]

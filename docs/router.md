@@ -20,11 +20,12 @@ cargo install xconn --features cli
 ## Start
 
 ```sh
-xconn init
+xconn init router
 xconn serve
 ```
 
-`init` writes `xconn/xconn.yaml`, with keys and a local TLS certificate beside it.
+`init router` writes `xconn/xconn.yaml`, with keys and a local TLS certificate beside it.
+Run `xconn init` to see the other modes.
 With the snap, run these commands from a non-hidden directory inside your home directory.
 
 The starter config listens on `ws://localhost:8080` and has one realm, `realm1`. A realm
@@ -38,20 +39,27 @@ For a local demo run these commands in one directory. Start the last command
 in a second terminal while the controller is running.
 
 ```sh
-xconn init --controller -c controller.yaml
-xconn init --agent -c agent.yaml
-xconn validate -c controller.yaml
-xconn validate -c agent.yaml
-xconn serve -c controller.yaml
-xconn serve -c agent.yaml
+xconn init controller
+xconn init agent
+cp controller/workers.token controller/cluster.key agent/
+cp controller/tls-cert.pem agent/controller-ca.pem
+xconn serve -c controller/xconn.yaml
+xconn serve -c agent/xconn.yaml
 ```
 
-The controller starter creates a loopback TLS identity, a random
-`workers.token` and a versioned `workers.yaml` with one demo listener.
-The agent starter references that token and `tls-cert.pem`. For separate
-hosts install these two files beside the agent bootstrap, change the URL
-and use a certificate valid for the controller host. Keep the TLS private
-key on the controller. Add [cluster link](cluster.md) settings as described below for peer routing.
+`init controller` writes to `controller/`: a TLS identity, a random
+`workers.token`, a random `cluster.key` and a versioned `workers.yaml` with
+one demo listener and [cluster link](cluster.md) settings. `--listen ADDR`
+sets the controller address, `--host NAME` adds a name or IP address to the
+certificate for agents on other hosts, and `--cluster NAME` renames `workers`.
+
+`init agent` writes a bootstrap to `agent/` that enrolls in the `workers`
+cluster at `wss://127.0.0.1:8443`. Change them with `--url` and `--cluster`.
+It needs the token, the cluster secret and the controller certificate as
+`controller-ca.pem` beside it. Keep the TLS private key on the controller.
+With a loopback URL, the bootstrap gets a free local `cluster_address`; on
+other hosts pass `--cluster-address` or set `XCONN_CLUSTER_ADDRESS`. Each
+mode takes `-d DIR` and `--force`.
 
 `serve` and `validate` select the mode from the top-level `controller` or
 `agent` section, or run a standalone router.

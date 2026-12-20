@@ -27,16 +27,11 @@ pub struct ConfigArgs {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Create a starter configuration. Defaults to a standalone router.
+    /// Create a starter router, controller or agent.
+    #[command(help_template = init::HELP, disable_help_subcommand = true, subcommand_value_name = "MODE")]
     Init {
-        #[command(flatten)]
-        args: ConfigArgs,
-        /// Create a local controller, enrollment token and cluster configuration.
-        #[arg(long, conflicts_with = "agent")]
-        controller: bool,
-        /// Create an agent bootstrap referencing the controller token and CA.
-        #[arg(long)]
-        agent: bool,
+        #[command(subcommand)]
+        mode: init::Mode,
     },
     /// Validate the configuration without opening listeners.
     Validate(ConfigArgs),
@@ -59,18 +54,17 @@ struct Header {
 
 #[tokio::main]
 pub async fn run(command: Command) -> Result<()> {
-    let initializing = matches!(command, Command::Init { .. });
-    let args = match &command {
-        Command::Init { args, .. } | Command::Validate(args) | Command::Serve { args, .. } => args,
+    let command = match command {
+        Command::Init { mode } => return init::run(mode),
+        command => command,
+    };
+    let (Command::Validate(args) | Command::Serve { args, .. }) = &command else {
+        unreachable!("init returned above");
     };
     let file = match &args.config {
         Some(path) => path.as_path(),
-        None => default_config(initializing)?,
+        None => default_config()?,
     };
-
-    if let Command::Init { controller, agent, .. } = command {
-        return init::run(file, controller, agent);
-    }
 
     let text = std::fs::read_to_string(file)?;
     let base = file.parent().unwrap_or(Path::new("."));
@@ -160,7 +154,7 @@ async fn serve(control: &agent::Control, path: &Path, shutdown: impl Future<Outp
     }
 }
 
-fn default_config(initializing: bool) -> Result<&'static Path> {
+fn default_config() -> Result<&'static Path> {
     let nested = Path::new("xconn/xconn.yaml");
     let local = Path::new("xconn.yaml");
 
@@ -172,10 +166,9 @@ fn default_config(initializing: bool) -> Result<&'static Path> {
         (true, true) => Err("Both xconn/xconn.yaml and xconn.yaml exist. Use --config to choose one.".into()),
         (true, false) => Ok(nested),
         (false, true) => Ok(local),
-        (false, false) if initializing => Ok(nested),
-        (false, false) => {
-            Err("No configuration found at xconn/xconn.yaml or xconn.yaml. Run xconn init or pass --config.".into())
-        }
+        (false, false) => Err(
+            "No configuration found at xconn/xconn.yaml or xconn.yaml. Run xconn init router or pass --config.".into(),
+        ),
     }
 }
 

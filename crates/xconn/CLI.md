@@ -123,19 +123,23 @@ To install the CLI on your PATH:
 ```sh
 cargo install xconn --features cli
 
-xconn init
+xconn init router
 xconn validate
 xconn serve
 ```
 
-`init` creates `xconn/xconn.yaml`, the hex-encoded cryptosign keys
+`xconn init` with no mode lists the modes: `router`, `controller` and
+`agent`. `init router` creates `xconn/xconn.yaml`, the hex-encoded cryptosign keys
 `router.key` and `router.pub`, and a local TLS certificate and key
 (`tls-cert.pem` and `tls-key.pem`). The starter config serves WebSocket and
 RawSocket on TCP port 8080 and Yamux on 8081 in plaintext, and QUIC on UDP port
 8080 with the generated certificate. Uncomment the `tls:` block to serve every
 listener over TLS.
-The certificate is valid for one year and covers `localhost`, `127.0.0.1`, and
-`::1`. `init` refuses to overwrite existing files.
+The certificate is valid for one year and covers `localhost`, `127.0.0.1`,
+`::1` and the `--listen` address. `--listen ADDR` moves the starter listeners,
+with Yamux on the next port, and `--realm NAME` renames `realm1`. `-d DIR`
+writes the files to another directory. `init` refuses to overwrite existing
+files unless you pass `--force`, and lists the files it created.
 
 The configuration names each transport under `listen:` and each realm under
 `realms:`:

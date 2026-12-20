@@ -14,7 +14,7 @@ On Linux:
 ```sh
 sudo snap install xconn
 
-xconn init
+xconn init router
 xconn serve
 ```
 

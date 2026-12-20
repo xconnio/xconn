@@ -585,7 +585,7 @@ impl Config {
         ] {
             if keys.contains_key(key) {
                 return Err(format!(
-                    "`{key}:` is replaced by {new}; `xconn init` writes a sample of the current format"
+                    "`{key}:` is replaced by {new}; `xconn init router` writes a sample of the current format"
                 )
                 .into());
             }
