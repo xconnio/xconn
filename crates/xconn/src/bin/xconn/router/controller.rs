@@ -170,7 +170,7 @@ pub(super) async fn run(text: &str, base: &Path, serve: bool) -> Result<()> {
         auth.pinned.add_identity(&cfg.realm, id, role.clone(), key);
         roles.insert(
             role,
-            ["status", "get", "diff", "apply"]
+            ["status", "diff", "apply"]
                 .map(|action| {
                     Permission::new(format!("io.xconn.router.{id}.config.{action}"), MatchPolicy::Exact)
                         .allow([Action::Register])
