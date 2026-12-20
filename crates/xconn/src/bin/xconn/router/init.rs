@@ -22,7 +22,7 @@ Modes:
 Examples:
   xconn init router
   xconn init controller --host controller.example.com
-  xconn init agent
+  xconn init agent --from controller
 
 Options:
 {options}";
@@ -58,12 +58,16 @@ pub enum Mode {
     Agent {
         #[command(flatten)]
         output: Output,
-        /// Controller URL.
-        #[arg(long, value_name = "URL", default_value = "wss://127.0.0.1:8443")]
-        url: String,
-        /// Name of the cluster to enroll in.
-        #[arg(long, value_name = "NAME", default_value = "workers")]
-        cluster: String,
+        /// Controller directory to copy the enrollment token, cluster secret and certificate
+        /// from, and to read the URL, realm and cluster name from.
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+        /// Controller URL [default: from --from, or wss://127.0.0.1:8443]
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// Name of the cluster to enroll in [default: from --from, or workers]
+        #[arg(long, value_name = "NAME")]
+        cluster: Option<String>,
         /// Address other routers reach this one on for cluster links. With a loopback
         /// controller URL, a free local port is picked.
         #[arg(long, value_name = "ADDR")]
@@ -119,10 +123,11 @@ pub(super) fn run(mode: Mode) -> Result<()> {
         } => (output, "controller", controller(listen, host, &cluster)?),
         Mode::Agent {
             output,
+            from,
             url,
             cluster,
             cluster_address,
-        } => (output, "agent", agent(&url, &cluster, cluster_address)?),
+        } => (output, "agent", agent(from, url, cluster, cluster_address)?),
     };
     let dir = output.dir.unwrap_or_else(|| default_dir.into());
     let paths = write(&dir, &files, output.force)?;
@@ -246,7 +251,82 @@ controller:
     Ok((files, vec!["xconn serve -c CONFIG".into()]))
 }
 
-fn agent(url: &str, cluster: &str, cluster_address: Option<SocketAddr>) -> Result<Starter> {
+/// What an agent takes from its controller's directory.
+struct Source {
+    url: String,
+    realm: String,
+    cluster: String,
+    files: Vec<File>,
+}
+
+/// Read a controller configuration in `dir` and the files its agents need.
+fn source(dir: &Path, cluster: Option<String>) -> Result<Source> {
+    let path = dir.join("xconn.yaml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let root: serde_json::Value = super::config::yaml(&text)?;
+    let controller = &root["controller"];
+    let not_controller = || format!("{} is not a controller configuration", path.display());
+    let listen: SocketAddr = controller["listen"].as_str().ok_or_else(not_controller)?.parse()?;
+    let realm = controller["realm"].as_str().ok_or_else(not_controller)?.to_owned();
+    let cert = controller["tls"]["cert"].as_str().ok_or_else(not_controller)?;
+    let clusters = controller["clusters"].as_object().filter(|map| !map.is_empty());
+    let clusters = clusters.ok_or_else(|| format!("{} has no clusters to enroll in", path.display()))?;
+    let cluster = match cluster {
+        Some(name) => name,
+        None if clusters.len() == 1 => clusters.keys().next().unwrap().clone(),
+        None => return Err("the controller has several clusters. Choose one with --cluster.".into()),
+    };
+    let token = clusters
+        .get(&cluster)
+        .ok_or_else(|| format!("the controller has no cluster {cluster}"))?["enrollment_token_file"]
+        .as_str()
+        .ok_or_else(|| format!("cluster {cluster} has no enrollment token"))?;
+    let read = |name: &str| {
+        let path = dir.join(name);
+        std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+    };
+    let mut files = vec![
+        File::private(format!("{cluster}.token"), read(token)?),
+        File::public("controller-ca.pem", read(cert)?),
+    ];
+    if dir.join("cluster.key").exists() {
+        files.push(File::private("cluster.key", read("cluster.key")?));
+    }
+    let mut host = listen;
+    if host.ip().is_unspecified() {
+        host.set_ip(if host.is_ipv6() {
+            IpAddr::from(std::net::Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::from([127, 0, 0, 1])
+        });
+    }
+    Ok(Source {
+        url: format!("wss://{host}"),
+        realm,
+        cluster,
+        files,
+    })
+}
+
+fn agent(
+    from: Option<PathBuf>,
+    url: Option<String>,
+    cluster: Option<String>,
+    cluster_address: Option<SocketAddr>,
+) -> Result<Starter> {
+    let source = match from {
+        Some(dir) => source(&dir, cluster)?,
+        None => Source {
+            url: "wss://127.0.0.1:8443".into(),
+            realm: "infrastructure".into(),
+            cluster: cluster.unwrap_or_else(|| "workers".into()),
+            files: Vec::new(),
+        },
+    };
+    let Source {
+        realm, cluster, files, ..
+    } = &source;
+    let url = url.as_deref().unwrap_or(&source.url);
     check_cluster(cluster)?;
     let parsed = url::Url::parse(url)?;
     if parsed.scheme() != "wss" {
@@ -267,7 +347,7 @@ fn agent(url: &str, cluster: &str, cluster_address: Option<SocketAddr>) -> Resul
         "version: '1'
 agent:
   url: {url}
-  realm: infrastructure
+  realm: {realm}
   cluster: {cluster}
   enrollment_token_file: {cluster}.token
   ca_cert: controller-ca.pem
@@ -276,11 +356,16 @@ agent:
     if let Some(addr) = cluster_address {
         writeln!(config, "  cluster_address: {}", yaml_address(addr))?;
     }
-    let next = vec![
-        format!("Copy {cluster}.token and cluster.key from the controller, and its tls-cert.pem as controller-ca.pem"),
-        "xconn serve -c CONFIG".into(),
-    ];
-    Ok((vec![File::private("xconn.yaml", config)], next))
+    let mut next = Vec::new();
+    if files.is_empty() {
+        next.push(format!(
+            "Copy {cluster}.token and cluster.key from the controller, and its tls-cert.pem as controller-ca.pem"
+        ));
+    }
+    next.push("xconn serve -c CONFIG".into());
+    let mut all = vec![File::private("xconn.yaml", config)];
+    all.extend(source.files);
+    Ok((all, next))
 }
 
 /// An address as a YAML scalar: IPv6 addresses start with `[`, so they are quoted.

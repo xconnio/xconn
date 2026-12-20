@@ -3137,22 +3137,30 @@ async fn generated_controller_and_agent_share_the_serve_lifecycle() {
             .unwrap()
     };
     assert!(!cli(&["controller", "--help"]).status.success());
-    let missing = cli(&["init", "agent", "-d", "agent"]);
+    let missing = cli(&["init", "agent", "-d", "bare"]);
     assert!(missing.status.success());
-    let validate = cli(&["validate", "-c", "agent/xconn.yaml"]);
-    assert!(!validate.status.success());
+    let validate = cli(&["validate", "-c", "bare/xconn.yaml"]);
     assert!(
-        String::from_utf8_lossy(&validate.stderr).contains("cannot read CA certificate agent/controller-ca.pem"),
+        String::from_utf8_lossy(&validate.stderr).contains("cannot read CA certificate bare/controller-ca.pem"),
         "{}",
         String::from_utf8_lossy(&validate.stderr)
     );
+    std::fs::write(dir.join("bare/controller-ca.pem"), "").unwrap();
+    let validate = cli(&["validate", "-c", "bare/xconn.yaml"]);
+    assert!(String::from_utf8_lossy(&validate.stderr).contains("No PEM certificates found in bare/controller-ca.pem"));
+    assert!(!cli(&["init", "agent", "--from", "ctl"]).status.success());
     let init = cli(&["init", "controller", "-d", "ctl"]);
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
-    std::fs::copy(dir.join("ctl/tls-cert.pem"), dir.join("agent/controller-ca.pem")).unwrap();
-    let validate = cli(&["validate", "-c", "agent/xconn.yaml"]);
-    assert!(String::from_utf8_lossy(&validate.stderr).contains("cannot read enrollment token agent/workers.token"));
+    std::fs::copy(dir.join("ctl/tls-cert.pem"), dir.join("bare/controller-ca.pem")).unwrap();
+    let validate = cli(&["validate", "-c", "bare/xconn.yaml"]);
+    assert!(String::from_utf8_lossy(&validate.stderr).contains("cannot read enrollment token bare/workers.token"));
+    let init = cli(&["init", "agent", "-d", "agent", "--from", "ctl"]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     for file in ["workers.token", "cluster.key"] {
-        std::fs::copy(dir.join("ctl").join(file), dir.join("agent").join(file)).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("ctl").join(file)).unwrap(),
+            std::fs::read(dir.join("agent").join(file)).unwrap()
+        );
     }
     for file in ["ctl/xconn.yaml", "agent/xconn.yaml"] {
         let validate = cli(&["validate", "-c", file]);

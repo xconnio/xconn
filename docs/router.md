@@ -40,9 +40,7 @@ in a second terminal while the controller is running.
 
 ```sh
 xconn init controller
-xconn init agent
-cp controller/workers.token controller/cluster.key agent/
-cp controller/tls-cert.pem agent/controller-ca.pem
+xconn init agent --from controller
 xconn serve -c controller/xconn.yaml
 xconn serve -c agent/xconn.yaml
 ```
@@ -53,10 +51,12 @@ one demo listener and [cluster link](cluster.md) settings. `--listen ADDR`
 sets the controller address, `--host NAME` adds a name or IP address to the
 certificate for agents on other hosts, and `--cluster NAME` renames `workers`.
 
-`init agent` writes a bootstrap to `agent/` that enrolls in the `workers`
-cluster at `wss://127.0.0.1:8443`. Change them with `--url` and `--cluster`.
-It needs the token, the cluster secret and the controller certificate as
-`controller-ca.pem` beside it. Keep the TLS private key on the controller.
+`init agent --from controller` writes a bootstrap to `agent/` and copies the
+token, the cluster secret and the controller certificate as
+`controller-ca.pem` beside it. It takes the URL, realm and cluster name from
+the controller configuration; `--url` and `--cluster` override them. Without
+`--from`, the bootstrap enrolls in `workers` at `wss://127.0.0.1:8443`, and
+you copy those three files yourself. Keep the TLS private key on the controller.
 With a loopback URL, the bootstrap gets a free local `cluster_address`; on
 other hosts pass `--cluster-address` or set `XCONN_CLUSTER_ADDRESS`. Each
 mode takes `-d DIR` and `--force`.
