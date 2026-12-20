@@ -108,7 +108,8 @@ impl Replication {
         let State { peers, registry, .. } = &mut *state;
         for (&node, remote) in peers.iter() {
             for (&(registration, callee), entry) in &remote.state.registrations {
-                if entry.realm == name && registry.lookup(name, &entry.procedure, entry.matching) == Some(registration)
+                if entry.realm == name
+                    && registry.lookup(name, &entry.procedure, wire_match(entry.matching)) == Some(registration)
                 {
                     guard.remote_change(node, Update::Add(registration, callee, entry.clone()));
                 }
@@ -138,14 +139,8 @@ impl LocalRealm {
         let policy = MatchPolicy::parse(option(&register.options, "match"));
         let invoke = InvocationPolicy::parse(option(&register.options, "invoke"));
         if let (Ok(policy), Ok(invoke)) = (policy, invoke) {
-            let matching = matching(policy);
-            let invoke = match invoke {
-                InvocationPolicy::Single => Invoke::Single,
-                InvocationPolicy::First => Invoke::First,
-                InvocationPolicy::Last => Invoke::Last,
-                InvocationPolicy::RoundRobin => Invoke::RoundRobin,
-                InvocationPolicy::Random => Invoke::Random,
-            };
+            let matching = wire_match(policy);
+            let invoke = wire_invoke(invoke);
             if owner == state.members.local() {
                 let now = Instant::now();
                 state.registry.expire(now);
