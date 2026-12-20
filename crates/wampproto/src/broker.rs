@@ -728,15 +728,47 @@ impl Broker {
     }
 
     pub fn receive_publish(&mut self, session: i64, publish: Publish) -> Result<Publication, Error> {
+        self.receive_publish_with(session, publish, |_, _| None)
+    }
+
+    /// Forward the publication before local fan-out. Return a shared publication ID or
+    /// `None` to let the broker assign it.
+    pub fn receive_publish_with(
+        &mut self,
+        session: i64,
+        publish: Publish,
+        forward: impl FnOnce(&Publish, bool) -> Option<i64>,
+    ) -> Result<Publication, Error> {
         let sender = self
             .sessions
             .get(&session)
             .ok_or_else(|| Error::new("broker: unknown publisher"))?;
-        let publication = self.ids.next_id();
+        let disclosed = self.disclose || routing::flag(&publish.options, "disclose_me");
+        let publication = forward(&publish, disclosed).unwrap_or_else(|| self.ids.next_id());
+        let publisher = disclosed.then(|| sender.clone());
+        Ok(self.publish(session, publish, publication, publisher.as_deref(), true))
+    }
+
+    /// Deliver an event forwarded by the publisher's broker. The origin handles history and acknowledgements.
+    pub fn receive_event(
+        &mut self,
+        publish: Publish,
+        publication: i64,
+        publisher: Option<&SessionDetails>,
+    ) -> Vec<EventDelivery> {
+        self.publish(0, publish, publication, publisher, false).events
+    }
+
+    fn publish(
+        &mut self,
+        session: i64,
+        publish: Publish,
+        publication: i64,
+        publisher: Option<&SessionDetails>,
+        local: bool,
+    ) -> Publication {
         let opts = &publish.options;
-        // Read the filters once: a publication can reach many subscribers.
-        let exclude_me = opts.get("exclude_me") != Some(&Value::Bool(false));
-        let disclosed = self.disclose || routing::flag(opts, "disclose_me");
+        let exclude_me = local && opts.get("exclude_me") != Some(&Value::Bool(false));
         let list = |key: &str| match opts.get(key) {
             Some(Value::List(values)) => Some(values.as_slice()),
             _ => None,
@@ -760,7 +792,8 @@ impl Broker {
         let narrowed = exclude.is_some() || eligible.is_some() || by_identity;
 
         // Events for chosen sessions are not kept: those sessions do not outlive the router.
-        if exclude.is_none()
+        if local
+            && exclude.is_none()
             && eligible.is_none()
             && let Some(rule) = self
                 .history
@@ -768,11 +801,10 @@ impl Broker {
                 .iter()
                 .position(|rule| rule.match_policy.matches(&rule.uri, &publish.topic))
         {
-            self.history
-                .insert(rule, publication, &publish, disclosed.then_some(sender), identities);
+            self.history.insert(rule, publication, &publish, publisher, identities);
         }
 
-        let ack = routing::flag(opts, "acknowledge").then(|| {
+        let ack = (local && routing::flag(opts, "acknowledge")).then(|| {
             RoutedMessage::new(
                 session,
                 Box::new(Published {
@@ -833,14 +865,14 @@ impl Broker {
             }
 
             let with_topic = s.match_policy != MatchPolicy::Exact || self.disclose;
-            let mut details = HashMap::with_capacity(usize::from(with_topic) + if disclosed { 3 } else { 0 });
+            let mut details = HashMap::with_capacity(usize::from(with_topic) + if publisher.is_some() { 3 } else { 0 });
 
             if with_topic {
                 details.insert("topic".into(), Value::Str(publish.topic.clone()));
             }
 
-            if disclosed {
-                details.insert("publisher".into(), Value::UInt(session as u64));
+            if let Some(sender) = publisher {
+                details.insert("publisher".into(), Value::UInt(sender.id as u64));
                 details.insert("publisher_authid".into(), Value::Str(sender.authid.clone()));
                 details.insert("publisher_authrole".into(), Value::Str(sender.auth_role.clone()));
             }
@@ -852,6 +884,6 @@ impl Broker {
         if let Some(last) = pending {
             deliver(last, publish.payload);
         }
-        Ok(Publication { events, ack })
+        Publication { events, ack }
     }
 }

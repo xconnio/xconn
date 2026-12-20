@@ -393,6 +393,13 @@ impl Realm {
         }
     }
 
+    #[cfg(feature = "cluster")]
+    pub(crate) fn remote_event(&mut self, message: Publish, publication: i64, publisher: Option<&SessionDetails>) {
+        for delivery in self.broker.receive_event(message, publication, publisher) {
+            self.deliver_event(delivery, false);
+        }
+    }
+
     fn deliver(&self, recipient: i64, message: impl Message + 'static) -> Result<(), Error> {
         self.deliver_shared(recipient, Arc::new(message))
     }
@@ -747,6 +754,15 @@ impl Realm {
                     .into_any()
                     .downcast::<Publish>()
                     .map_err(|_| Error::new("invalid PUBLISH"))?;
+                #[cfg(feature = "cluster")]
+                let publication = if let Some(cluster) = &self.cluster {
+                    self.broker.receive_publish_with(id, *publish, |message, disclose| {
+                        Some(cluster.publish(id, message, disclose))
+                    })?
+                } else {
+                    self.broker.receive_publish(id, *publish)?
+                };
+                #[cfg(not(feature = "cluster"))]
                 let publication = self.broker.receive_publish(id, *publish)?;
 
                 for delivery in publication.events {
