@@ -45,7 +45,8 @@ Keep the existing `listen` and `realms` sections on each router. Run
 `xconn validate --config xconn.yaml` to check the settings and read the
 secret without opening sockets. Start each router with
 `xconn serve --config xconn.yaml`. For larger clusters, list every higher
-node ID and its address on each node. The optional `max_frame` and
+node ID and its address on each node. A peer's `node` is optional: without it
+the node ID is learned from the handshake. The optional `max_frame` and
 `max_queued_bytes` settings take byte counts.
 
 ## Rust configuration
