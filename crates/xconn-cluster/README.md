@@ -18,3 +18,8 @@ link sends `Ping` and when a silent one is dead.
 them for what this side sends, and `Strings` resolves what the peer defined.
 `peer` checks a peer's state frames and turns them into changes for the router,
 keeping only IDs; a full sync after each connect reports only what changed.
+
+`members` tracks the live nodes and picks the owner of each procedure by
+rendezvous hashing, so a node joining or leaving moves only its own URIs.
+`registry` keeps every registration in the cluster and lets the owner grant or
+deny registers; after a split heals, the lowest registration ID wins.

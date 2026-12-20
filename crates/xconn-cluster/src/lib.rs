@@ -3,5 +3,7 @@
 pub mod handshake;
 pub mod intern;
 pub mod liveness;
+pub mod members;
 pub mod peer;
+pub mod registry;
 pub mod wire;
