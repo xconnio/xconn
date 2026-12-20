@@ -260,9 +260,17 @@ fn self_signed_webtransport_identity() -> Result<TlsIdentity> {
     Ok((vec![cert.der().clone()], key.into()))
 }
 
-pub(super) fn generate_loopback_tls_identity(validity: time::Duration) -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
+fn generate_loopback_tls_identity(validity: time::Duration) -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
+    generate_tls_identity(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()], validity)
+}
+
+/// A self-signed server certificate for `names`, which may be host names or IP addresses.
+pub(super) fn generate_tls_identity(
+    names: Vec<String>,
+    validity: time::Duration,
+) -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-    let mut params = rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])?;
+    let mut params = rcgen::CertificateParams::new(names)?;
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::minutes(1);
     params.not_after = now + validity;

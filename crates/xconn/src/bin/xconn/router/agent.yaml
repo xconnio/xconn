@@ -1,7 +1,0 @@
-version: '1'
-agent:
-  url: wss://127.0.0.1:8443
-  realm: infrastructure
-  cluster: workers
-  enrollment_token_file: workers.token
-  ca_cert: tls-cert.pem

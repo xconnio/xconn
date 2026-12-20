@@ -3,6 +3,8 @@ config:
   version: '1'
   listen:
     websocket: 127.0.0.1:8080
+  cluster:
+    secret_file: cluster.key
   realms:
     realm1:
       anonymous_role: guest

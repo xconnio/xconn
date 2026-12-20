@@ -1,53 +1,298 @@
+//! Starter configurations for a router, a controller and its agents.
 use std::{
+    fmt::Write as _,
     io::{self, Write},
-    path::Path,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
 };
-use xconn::wampproto::authenticators::cryptosign::generate_cryptosign_keypair;
+use xconn::wampproto::authenticators::cryptosign::{generate_cryptosign_challenge, generate_cryptosign_keypair};
 
-use super::{config::Result, listener::generate_loopback_tls_identity};
+use super::{agent::valid_id, config::Result, listener::generate_tls_identity};
 use crate::keygen::write_file;
 
-pub(super) fn run(config: &Path, controller: bool, agent: bool) -> Result<()> {
-    if let Some(parent) = config.parent().filter(|path| !path.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
+pub const HELP: &str = "{about}
+
+{usage-heading} {usage}
+
+Modes:
+  router      A standalone router
+  controller  A controller that provisions agents
+  agent       A router that takes its settings from a controller
+
+Examples:
+  xconn init router
+  xconn init controller --host controller.example.com
+  xconn init agent
+
+Options:
+{options}";
+
+#[derive(clap::Subcommand)]
+pub enum Mode {
+    /// A standalone router with a TLS identity and a cryptosign key pair.
+    Router {
+        #[command(flatten)]
+        output: Output,
+        /// Address of the starter listeners. Yamux uses the next port.
+        #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8080")]
+        listen: SocketAddr,
+        /// Name of the starter realm.
+        #[arg(long, value_name = "NAME", default_value = "realm1")]
+        realm: String,
+    },
+    /// A controller with a TLS identity, an enrollment token and a cluster document.
+    Controller {
+        #[command(flatten)]
+        output: Output,
+        /// Address agents connect to.
+        #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8443")]
+        listen: SocketAddr,
+        /// Host name or IP address agents use to reach the controller. Repeat for more names.
+        #[arg(long, value_name = "NAME")]
+        host: Vec<String>,
+        /// Name of the cluster agents enroll in.
+        #[arg(long, value_name = "NAME", default_value = "workers")]
+        cluster: String,
+    },
+    /// An agent bootstrap that enrolls in a controller's cluster.
+    Agent {
+        #[command(flatten)]
+        output: Output,
+        /// Controller URL.
+        #[arg(long, value_name = "URL", default_value = "wss://127.0.0.1:8443")]
+        url: String,
+        /// Name of the cluster to enroll in.
+        #[arg(long, value_name = "NAME", default_value = "workers")]
+        cluster: String,
+        /// Address other routers reach this one on for cluster links. With a loopback
+        /// controller URL, a free local port is picked.
+        #[arg(long, value_name = "ADDR")]
+        cluster_address: Option<SocketAddr>,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct Output {
+    /// Directory for the configuration and its files [default: the mode name, or xconn for a router]
+    #[arg(short, long, value_name = "DIR")]
+    dir: Option<PathBuf>,
+    /// Replace existing files.
+    #[arg(long)]
+    force: bool,
+}
+
+/// A file to create, with its contents and Unix permissions.
+struct File {
+    name: String,
+    contents: Vec<u8>,
+    mode: u32,
+}
+
+impl File {
+    fn private(name: impl Into<String>, contents: impl Into<Vec<u8>>) -> Self {
+        Self {
+            name: name.into(),
+            contents: contents.into(),
+            mode: 0o600,
+        }
     }
 
-    let mut files = Vec::new();
-    let mode = if agent {
-        files.push((config.to_owned(), include_str!("agent.yaml").to_owned(), 0o600));
-        "Agent"
-    } else {
-        let (tls_cert, tls_key) = generate_loopback_tls_identity(time::Duration::days(365))?;
-        files.push((config.with_file_name("tls-key.pem"), tls_key.serialize_pem(), 0o600));
-        files.push((config.with_file_name("tls-cert.pem"), tls_cert.pem(), 0o644));
-        if controller {
-            let token = wampproto::authenticators::cryptosign::generate_cryptosign_challenge()?;
-            files.push((config.to_owned(), include_str!("controller.yaml").to_owned(), 0o600));
-            files.push((config.with_file_name("workers.token"), format!("{token}\n"), 0o600));
-            files.push((
-                config.with_file_name("workers.yaml"),
-                include_str!("workers.yaml").to_owned(),
-                0o600,
-            ));
-            "Controller"
-        } else {
-            let (public_key, private_key) = generate_cryptosign_keypair()?;
-            files.push((config.to_owned(), include_str!("config.yaml").to_owned(), 0o600));
-            files.push((config.with_file_name("router.key"), format!("{private_key}\n"), 0o600));
-            files.push((config.with_file_name("router.pub"), format!("{public_key}\n"), 0o644));
-            "Router"
+    fn public(name: impl Into<String>, contents: impl Into<Vec<u8>>) -> Self {
+        Self {
+            mode: 0o644,
+            ..Self::private(name, contents)
         }
-    };
+    }
+}
 
-    for (index, (path, contents, mode)) in files.iter().enumerate() {
-        if let Err(error) = write_file(path, contents.as_bytes(), *mode) {
-            for (created, _, _) in &files[..index] {
+/// The files of a starter and the commands to run next. `CONFIG` stands for its configuration path.
+type Starter = (Vec<File>, Vec<String>);
+
+pub(super) fn run(mode: Mode) -> Result<()> {
+    let (output, default_dir, (files, next)) = match mode {
+        Mode::Router { output, listen, realm } => (output, "xconn", router(listen, &realm)?),
+        Mode::Controller {
+            output,
+            listen,
+            host,
+            cluster,
+        } => (output, "controller", controller(listen, host, &cluster)?),
+        Mode::Agent {
+            output,
+            url,
+            cluster,
+            cluster_address,
+        } => (output, "agent", agent(&url, &cluster, cluster_address)?),
+    };
+    let dir = output.dir.unwrap_or_else(|| default_dir.into());
+    let paths = write(&dir, &files, output.force)?;
+
+    let config = dir.join("xconn.yaml").display().to_string();
+    let mut summary = String::from("Created\n");
+    for path in &paths {
+        writeln!(summary, "  {}", path.display())?;
+    }
+    summary.push_str("Next\n");
+    for line in next {
+        writeln!(summary, "  {}", line.replace("CONFIG", &config))?;
+    }
+    io::stdout().lock().write_all(summary.as_bytes())?;
+    Ok(())
+}
+
+/// Write every file or none of them, and return their paths.
+fn write(dir: &Path, files: &[File], force: bool) -> Result<Vec<PathBuf>> {
+    let paths: Vec<_> = files.iter().map(|file| dir.join(&file.name)).collect();
+    if !force && let Some(path) = paths.iter().find(|path| path.exists()) {
+        return Err(format!("{} already exists. Pass --force to replace it.", path.display()).into());
+    }
+    std::fs::create_dir_all(dir)?;
+    for (index, (path, file)) in paths.iter().zip(files).enumerate() {
+        let result = match std::fs::remove_file(path) {
+            Err(error) if force && error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => write_file(path, &file.contents, file.mode),
+        };
+        if let Err(error) = result {
+            for created in &paths[..index] {
                 let _ = std::fs::remove_file(created);
             }
             return Err(format!("Could not create {}: {error}", path.display()).into());
         }
     }
+    Ok(paths)
+}
 
-    writeln!(io::stdout().lock(), "{mode} config initialized at {}", config.display())?;
+/// Certificate names: local names, the address when it is specific, and any extra host names.
+fn tls_names(addr: SocketAddr, hosts: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    let ip = (!addr.ip().is_unspecified()).then(|| addr.ip().to_string());
+    for host in ip.into_iter().chain(hosts) {
+        if !names.contains(&host) {
+            names.push(host);
+        }
+    }
+    names
+}
+
+fn tls_files(names: Vec<String>) -> Result<[File; 2]> {
+    let (cert, key) = generate_tls_identity(names, time::Duration::days(365))?;
+    Ok([
+        File::private("tls-key.pem", key.serialize_pem()),
+        File::public("tls-cert.pem", cert.pem()),
+    ])
+}
+
+fn router(listen: SocketAddr, realm: &str) -> Result<Starter> {
+    if realm.is_empty() {
+        return Err("the realm name must not be empty".into());
+    }
+    let mut yamux = listen;
+    yamux.set_port(
+        listen
+            .port()
+            .checked_add(1)
+            .ok_or("the listen port must be below 65535")?,
+    );
+    let (port, next) = (listen.port().to_string(), yamux.port().to_string());
+    let config = include_str!("config.yaml")
+        .replace("127.0.0.1:8080", &yaml_address(listen))
+        .replace("127.0.0.1:8081", &yaml_address(yamux))
+        .replace("TCP 8080", &format!("TCP {port}"))
+        .replace("UDP 8080", &format!("UDP {port}"))
+        .replace("TCP 8081", &format!("TCP {next}"))
+        .replace("UDP 8081", &format!("UDP {next}"))
+        .replace("  realm1:\n", &format!("  {realm}:\n"));
+    let (public_key, private_key) = generate_cryptosign_keypair()?;
+    let mut files = vec![File::private("xconn.yaml", config)];
+    files.extend(tls_files(tls_names(listen, Vec::new()))?);
+    files.push(File::private("router.key", format!("{private_key}\n")));
+    files.push(File::public("router.pub", format!("{public_key}\n")));
+    Ok((files, vec!["xconn serve -c CONFIG".into()]))
+}
+
+fn check_cluster(name: &str) -> Result<()> {
+    if !valid_id(name) {
+        return Err("use up to 64 ASCII letters, digits or underscores for the cluster name".into());
+    }
     Ok(())
+}
+
+fn controller(listen: SocketAddr, hosts: Vec<String>, cluster: &str) -> Result<Starter> {
+    check_cluster(cluster)?;
+    let config = format!(
+        "version: '1'
+controller:
+  listen: {}
+  realm: infrastructure
+  tls:
+    cert: tls-cert.pem
+    key: tls-key.pem
+  clusters:
+    {cluster}:
+      enrollment_token_file: {cluster}.token
+      desired: {cluster}.yaml
+",
+        yaml_address(listen)
+    );
+    let mut files = vec![File::private("xconn.yaml", config)];
+    files.extend(tls_files(tls_names(listen, hosts))?);
+    files.push(File::private(
+        format!("{cluster}.token"),
+        format!("{}\n", generate_cryptosign_challenge()?),
+    ));
+    files.push(File::private(format!("{cluster}.yaml"), include_str!("workers.yaml")));
+    // Agents read the cluster secret as raw bytes: 64 random hex digits hold 256 bits.
+    files.push(File::private("cluster.key", generate_cryptosign_challenge()?));
+    Ok((files, vec!["xconn serve -c CONFIG".into()]))
+}
+
+fn agent(url: &str, cluster: &str, cluster_address: Option<SocketAddr>) -> Result<Starter> {
+    check_cluster(cluster)?;
+    let parsed = url::Url::parse(url)?;
+    if parsed.scheme() != "wss" {
+        return Err("the controller URL must use wss".into());
+    }
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    let cluster_address = match cluster_address {
+        Some(addr) => Some(addr),
+        None if loopback => Some(free_local_address()?),
+        None => None,
+    };
+    let mut config = format!(
+        "version: '1'
+agent:
+  url: {url}
+  realm: infrastructure
+  cluster: {cluster}
+  enrollment_token_file: {cluster}.token
+  ca_cert: controller-ca.pem
+"
+    );
+    if let Some(addr) = cluster_address {
+        writeln!(config, "  cluster_address: {}", yaml_address(addr))?;
+    }
+    let next = vec![
+        format!("Copy {cluster}.token and cluster.key from the controller, and its tls-cert.pem as controller-ca.pem"),
+        "xconn serve -c CONFIG".into(),
+    ];
+    Ok((vec![File::private("xconn.yaml", config)], next))
+}
+
+/// An address as a YAML scalar: IPv6 addresses start with `[`, so they are quoted.
+fn yaml_address(addr: SocketAddr) -> String {
+    if addr.is_ipv6() {
+        format!("'{addr}'")
+    } else {
+        addr.to_string()
+    }
+}
+
+/// A loopback address with a port that was free when the agent was created.
+fn free_local_address() -> Result<SocketAddr> {
+    Ok(std::net::TcpListener::bind((IpAddr::from([127, 0, 0, 1]), 0))?.local_addr()?)
 }
