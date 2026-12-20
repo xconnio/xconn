@@ -22,4 +22,7 @@ keeping only IDs; a full sync after each connect reports only what changed.
 `members` tracks the live nodes and picks the owner of each procedure by
 rendezvous hashing, so a node joining or leaving moves only its own URIs.
 `registry` keeps every registration in the cluster and lets the owner grant or
-deny registers; after a split heals, the lowest registration ID wins.
+deny registers; after a split heals, the lowest registration ID wins. `claims`
+tracks this node's registers until their owner answers and sends them again
+when the owner changes. `calls` maps link request numbers back to the callers
+of calls sent over a link.
