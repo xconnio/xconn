@@ -15,7 +15,7 @@ stun = []
 yamux = ["dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
 sync = ["dep:mio", "tokio/rt-multi-thread"]
-cluster = ["dep:xconn-cluster", "dep:bytes", "dep:getrandom"]
+cluster = ["dep:xconn-cluster", "dep:bytes", "dep:getrandom", "dep:zeroize"]
 
 quic = ["dep:quinn", "dep:rcgen", "dep:socket2"]
 webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
@@ -27,6 +27,7 @@ rustls-native-certs = { version = "0.8", optional = true }
 socket2 = { version = "0.6", optional = true }
 xconn-crypto = { version = "0.10.0", path = "../xconn-crypto", optional = true }
 xconn-cluster = { version = "0.10.0", path = "../xconn-cluster", optional = true }
+zeroize = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 getrandom = { version = "0.4", optional = true }
 # base dependencies
