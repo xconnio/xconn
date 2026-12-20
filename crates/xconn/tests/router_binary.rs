@@ -2299,3 +2299,105 @@ async fn idle_router_rss() {
         child.kill().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn two_router_processes_share_a_procedure() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let files = Files::new();
+        std::fs::write(files.0.join("cluster.key"), [17; 32]).unwrap();
+        let write = |node: u16, peers: &str| {
+            let path = files.0.join(format!("node-{node}.yaml"));
+            std::fs::write(
+                &path,
+                format!(
+                    "version: '1'
+listen:
+  rawsocket: 127.0.0.1:0
+cluster:
+  node: {node}
+  name: test
+  listen: 127.0.0.1:0
+  secret_file: cluster.key
+  peers: {peers}
+{REALM}"
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let (mut second, mut logs) = spawn_router(&write(2, "[]"));
+        let mut cluster = None;
+        let mut endpoint = None;
+        loop {
+            let line = next_router_log(&mut logs).await;
+            if let Some((_, address)) = line.split_once(" INFO Cluster listening on ") {
+                cluster = Some(address.to_owned());
+            }
+            if let Some((_, address)) = listener_address(&line) {
+                endpoint = Some(address.to_owned());
+            }
+            if line.contains(" INFO Router ready (config ") {
+                break;
+            }
+        }
+        let callee = client(Box::new(Codec::Json))
+            .connect(&endpoint.unwrap(), "realm")
+            .await
+            .unwrap();
+        let registration = callee
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
+            .await
+            .unwrap();
+        assert!(registration.error.is_none());
+        let file = write(1, &format!("[{{node: 2, address: '{}'}}]", cluster.unwrap()));
+        let (mut first, address) = start(&file).await;
+        let caller = client(Box::new(Codec::MsgPack))
+            .connect(&format!("rs://{address}"), "realm")
+            .await
+            .unwrap();
+        loop {
+            let reply = caller.call("echo").arg("hello").send().await.unwrap();
+            if let Some(error) = reply.error {
+                assert_eq!(error.uri, "wamp.error.no_such_procedure");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            assert_eq!(reply.args.unwrap(), [Value::Str("hello".into())]);
+            break;
+        }
+        first.kill().await.unwrap();
+        second.kill().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn validate_checks_cluster_settings_without_binding() {
+    let files = Files::new();
+    let file = files.config("rawsocket", "json");
+    let base = std::fs::read_to_string(&file).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let check = |node: u16| {
+        std::fs::write(
+            &file,
+            format!(
+                "{base}\ncluster:\n  node: {node}\n  name: test\n  listen: {address}\n  secret_file: cluster.key\n"
+            ),
+        )
+        .unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(["validate", "--config"])
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(files.0.join("cluster.key"), [1; 12]).unwrap();
+    assert!(!check(1).status.success());
+    std::fs::write(files.0.join("cluster.key"), [2; 32]).unwrap();
+    assert!(!check(0).status.success());
+    let result = check(1);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}

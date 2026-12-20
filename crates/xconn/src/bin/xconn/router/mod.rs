@@ -59,6 +59,9 @@ pub async fn run(command: Command) -> Result<()> {
     }
 
     let Command::Serve { log_level, .. } = &command else {
+        if let Some(cluster) = config.cluster.take() {
+            cluster.validate()?;
+        }
         println!("Configuration valid");
         return Ok(());
     };
@@ -70,7 +73,14 @@ pub async fn run(command: Command) -> Result<()> {
     logging::init(level)?;
 
     let config_path = std::path::absolute(file)?;
-    let (router, management_config) = config.router()?;
+    let (router, cluster) = if let Some(settings) = config.cluster.take() {
+        let (router, cluster) = xconn::Router::clustered(settings).await?;
+        tracing::info!(target: logging::LIFECYCLE, "Cluster listening on {}", cluster.local_addr);
+        (router, Some(cluster))
+    } else {
+        (xconn::Router::new(), None)
+    };
+    let (router, management_config) = config.router(router)?;
     let _management = match management_config {
         Some(config) => {
             Some(Management::start_with_provisioning(router.clone(), Some(config), config::provision_realm).await?)
@@ -173,6 +183,9 @@ pub async fn run(command: Command) -> Result<()> {
             }
             Err(error) => {
                 router.close();
+                if let Some(cluster) = cluster {
+                    cluster.shutdown().await;
+                }
                 let kind = match webtransport {
                     Some(_) => "quic and webtransport",
                     None => kind,
@@ -204,6 +217,9 @@ pub async fn run(command: Command) -> Result<()> {
         })
     });
     router.close();
+    if let Some(cluster) = cluster {
+        cluster.shutdown().await;
+    }
 
     futures_util::future::join_all(
         listeners

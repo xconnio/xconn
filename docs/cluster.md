@@ -1,11 +1,57 @@
 # Cluster links
 
-Routers can link with each other to form one cluster. Links are part of the Rust
-`xconn-core` crate behind the `cluster` feature, and are off unless a router starts
-them. The low-level link API carries frames for code
-built on top of them.
+Routers in a cluster share registrations and subscriptions. Clients can call a
+procedure or receive events from another node in the same realm. Clustering
+is off by default. Each router still authenticates and authorizes its own
+clients. Use consistent realm names and permissions across the cluster.
 
-## Configuration
+## Start two routers
+
+Generate a shared secret once and give both routers the same file. The file
+contains raw bytes, including any trailing newline. Restrict access to the
+router account.
+
+```sh
+umask 077
+openssl rand -out cluster.key 32
+```
+
+Add this top-level section to the first router's YAML file. Paths are
+relative to the configuration file. Use private addresses reachable by the
+other nodes and a dedicated TCP port for cluster traffic.
+
+```yaml
+cluster:
+  name: prod
+  node: 1
+  listen: 10.0.0.1:18090
+  secret_file: cluster.key
+  peers:
+    - node: 2
+      address: 10.0.0.2:18090
+```
+
+The second router accepts the connection from node 1.
+
+```yaml
+cluster:
+  name: prod
+  node: 2
+  listen: 10.0.0.2:18090
+  secret_file: cluster.key
+```
+
+Keep the existing `listen` and `realms` sections on each router. Run
+`xconn validate --config xconn.yaml` to check the settings and read the
+secret without opening sockets. Start each router with
+`xconn serve --config xconn.yaml`. For larger clusters, list every higher
+node ID and its address on each node. The optional `max_frame` and
+`max_queued_bytes` settings take byte counts.
+
+## Rust configuration
+
+Enable the `cluster` feature of `xconn` or `xconn-core`. The CLI enables it
+automatically.
 
 `ClusterConfig` holds:
 
@@ -20,15 +66,18 @@ built on top of them.
   `reconnect_min` and `reconnect_max`, with the defaults below.
 
 ```rust
-use std::sync::Arc;
-use xconn_core::cluster::{Cluster, ClusterConfig, ClusterPeer};
+use xconn::{Router, cluster::{ClusterConfig, ClusterPeer}};
+
+let secret = std::fs::read("cluster.key")?;
 
 let mut config = ClusterConfig::new(1, "prod", secret, "0.0.0.0:18090".parse()?);
 config.peers = vec![ClusterPeer::with_node("10.0.0.2:18090", 2)];
-let cluster = Cluster::start(config, Arc::new(handler)).await?;
+let (router, cluster) = Router::clustered(config).await?;
+router.add_realm("realm1", Default::default())?;
 ```
 
-The handler receives link up and link down events with the peer's node ID and
+For a custom protocol handler, use `Cluster::start`. The handler receives
+link up and link down events with the peer's node ID and
 incarnation, and every frame other than the link's own control frames. Each
 link has a handle that queues frames to send.
 
@@ -156,3 +205,28 @@ disconnect are not replayed. A node does not get an event while its
 link queue is at `max_queued_bytes` or when the event is larger than its frame
 limit, and an event that cannot be read is dropped. None of these close the
 link.
+
+## Measure a cross-node call
+
+From the repository root on Linux with `strace` installed, run
+
+```sh
+benchmarks/cluster-rpc.sh 20000
+```
+
+The release example runs two routers on one Tokio thread. An in-process
+MessagePack caller sends one integer to an echo callee on the other router
+over a loopback TCP link. After 100 warm-up calls it times one call at a
+time, checks every reply and reports throughput and p50 and p99 round-trip
+latency. One call carries two link messages. CPU time per message includes
+both clients and routers.
+
+The script estimates resident memory per idle link from the RSS increase
+when a router connects to 32 listening peers. This includes both endpoints,
+the dialing router and allocator overhead. It measures resident pages,
+so reserved buffer capacity can be larger. A separate traced run counts
+all process syscalls, subtracting a baseline run with the same warm-up.
+Tracing does not affect the latency run.
+
+For timing alone, run
+`cargo run --release --locked -p xconn --features cluster --example cluster_rpc -- 20000`.

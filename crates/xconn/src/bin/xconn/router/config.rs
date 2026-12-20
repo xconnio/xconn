@@ -41,6 +41,47 @@ struct File {
     management: Option<ManagementFile>,
     iam: Option<IamConfig>,
     clients: Option<ClientsFile>,
+    cluster: Option<ClusterFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClusterFile {
+    node: u16,
+    name: String,
+    listen: std::net::SocketAddr,
+    secret_file: PathBuf,
+    #[serde(default)]
+    peers: Vec<PeerFile>,
+    max_queued_bytes: Option<usize>,
+    max_frame: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerFile {
+    node: u16,
+    address: std::net::SocketAddr,
+}
+
+impl ClusterFile {
+    fn load(self, base: &Path) -> Result<xconn::cluster::ClusterConfig> {
+        let path = base.join(self.secret_file);
+        let secret = std::fs::read(&path).map_err(|e| format!("cannot read cluster secret {}: {e}", path.display()))?;
+        let mut config = xconn::cluster::ClusterConfig::new(self.node, self.name, secret, self.listen);
+        config.peers = self
+            .peers
+            .into_iter()
+            .map(|peer| xconn::cluster::ClusterPeer::with_node(peer.address.to_string(), peer.node))
+            .collect();
+        if let Some(limit) = self.max_queued_bytes {
+            config.max_queued_bytes = limit;
+        }
+        if let Some(limit) = self.max_frame {
+            config.max_frame = limit;
+        }
+        Ok(config)
+    }
 }
 
 #[derive(Deserialize)]
@@ -228,6 +269,7 @@ fn named_roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 }
 
 pub struct Config {
+    pub cluster: Option<xconn::cluster::ClusterConfig>,
     loglevel: String,
     /// The most bytes queued for a client, and the write deadline.
     client_limits: ClientLimits,
@@ -610,6 +652,7 @@ impl Config {
         }
         let client_limits = ClientLimits::from_file(file.clients)?;
         let config = Self {
+            cluster: file.cluster.map(|c| c.load(base)).transpose()?,
             loglevel: file.loglevel,
             client_limits,
             management,
@@ -850,9 +893,9 @@ impl Config {
         self.authenticators.for_realm(realm)
     }
 
-    pub fn router(&self) -> Result<(Router, Option<RealmConfig>)> {
+    pub fn router(&self, router: Router) -> Result<(Router, Option<RealmConfig>)> {
         let limits = &self.client_limits;
-        let mut router = Router::new()
+        let mut router = router
             .with_max_pending_handshakes(limits.max_pending_handshakes)?
             .with_slow_consumer_limits(limits.max_queued_bytes, limits.write_deadline)?;
         if !limits.ping_interval.is_zero() {
@@ -1417,7 +1460,7 @@ mod tests {
             "clients:\n  max_pending_handshakes: 32\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
         );
         let config = parse(&set).unwrap();
-        assert_eq!(config.router().unwrap().0.max_pending_handshakes(), 32);
+        assert_eq!(config.router(Router::new()).unwrap().0.max_pending_handshakes(), 32);
         assert_eq!(
             config.client_limits,
             ClientLimits {

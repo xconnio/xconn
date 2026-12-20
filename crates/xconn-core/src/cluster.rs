@@ -97,6 +97,45 @@ pub struct ClusterConfig {
 }
 
 impl ClusterConfig {
+    /// Check a configuration without opening any sockets.
+    pub fn validate(mut self) -> Result<(), Error> {
+        self.prepare(1).map(|_| ())
+    }
+
+    fn prepare(&mut self, incarnation: u64) -> Result<(Local, usize), Error> {
+        if Liveness::with_timing(Instant::now(), self.ping_interval, self.dead_after).is_none() {
+            return Err(Error::new("cluster ping interval must be shorter than the dead time"));
+        }
+        if self.reconnect_min.is_zero() || self.reconnect_min > self.reconnect_max {
+            return Err(Error::new("invalid cluster reconnect delays"));
+        }
+        if self.max_queued_bytes == 0 {
+            return Err(Error::new("cluster queue limit must be above zero"));
+        }
+        if self.peers.iter().any(|peer| peer.node == Some(self.node)) {
+            return Err(Error::new("a cluster peer has this node's ID"));
+        }
+        if self
+            .peers
+            .iter()
+            .any(|peer| peer.node.is_some_and(|id| !(1..=wire::MAX_NODE).contains(&id)))
+        {
+            return Err(Error::new("invalid cluster peer node ID"));
+        }
+        let max_frame = usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))?;
+
+        let local = Local::new(
+            self.node,
+            incarnation,
+            std::mem::take(&mut self.cluster),
+            std::mem::take(&mut self.secret),
+            0,
+            self.max_frame,
+        )
+        .map_err(|err| Error::new(format!("cluster: {err}")))?;
+        Ok((local, max_frame))
+    }
+
     pub fn new(node: u16, cluster: impl Into<String>, secret: Vec<u8>, listen: SocketAddr) -> Self {
         Self {
             node,
@@ -201,41 +240,11 @@ impl Cluster {
     }
 
     pub(crate) async fn start_with_incarnation(
-        config: ClusterConfig,
+        mut config: ClusterConfig,
         handler: Arc<dyn Handler>,
         incarnation: u64,
     ) -> Result<Self, Error> {
-        if Liveness::with_timing(Instant::now(), config.ping_interval, config.dead_after).is_none() {
-            return Err(Error::new("cluster ping interval must be shorter than the dead time"));
-        }
-        if config.reconnect_min.is_zero() || config.reconnect_min > config.reconnect_max {
-            return Err(Error::new("invalid cluster reconnect delays"));
-        }
-        if config.max_queued_bytes == 0 {
-            return Err(Error::new("cluster queue limit must be above zero"));
-        }
-        if config.peers.iter().any(|peer| peer.node == Some(config.node)) {
-            return Err(Error::new("a cluster peer has this node's ID"));
-        }
-        if config
-            .peers
-            .iter()
-            .any(|peer| peer.node.is_some_and(|id| !(1..=wire::MAX_NODE).contains(&id)))
-        {
-            return Err(Error::new("invalid cluster peer node ID"));
-        }
-        let max_frame =
-            usize::try_from(config.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))?;
-
-        let local = Local::new(
-            config.node,
-            incarnation,
-            config.cluster,
-            config.secret,
-            0,
-            config.max_frame,
-        )
-        .map_err(|err| Error::new(format!("cluster: {err}")))?;
+        let (local, max_frame) = config.prepare(incarnation)?;
         let listener = bind_tcp(config.listen).await.map_err(|e| Error::new(e.to_string()))?;
         let local_addr = listener.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (stop, stopped) = watch::channel(false);

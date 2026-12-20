@@ -91,6 +91,8 @@ include client work and exclude TLS, network latency and external credential loo
 
 ## Next steps
 
+To route calls and events across routers, configure [cluster links](cluster.md).
+
 - [Try the examples](rpc.md)
 - [Require clients to log in](authentication/README.md)
 

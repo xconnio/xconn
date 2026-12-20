@@ -16,6 +16,7 @@ required-features = ["cli"]
 
 [features]
 default = []
+cluster = ["xconn-core/cluster"]
 services = ["xconn-core/services", "xconn-webrtc?/services"]
 rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams"]
 stun = ["xconn-core/stun"]
@@ -27,6 +28,7 @@ webtransport = ["xconn-core/webtransport"]
 iam = ["dep:xconn-iam"]
 webrtc = ["dep:xconn-webrtc"]
 cli = [
+    "cluster",
     "quic", "webtransport", "yamux", "rpc-streams", "stun",
     "iam", "xconn-iam/sqlite", "xconn-iam/postgres",
     "dep:uuid",
@@ -105,6 +107,10 @@ tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "si
 [[example]]
 name = "discovery"
 required-features = ["services"]
+
+[[example]]
+name = "cluster_rpc"
+required-features = ["cluster"]
 
 [[example]]
 name = "rpc_throughput"
