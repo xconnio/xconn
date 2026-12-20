@@ -58,7 +58,8 @@ pub enum Change<'a> {
         pubkey: Option<&'a str>,
         authextra: Option<&'a [u8]>,
     },
-    /// The session left, and with it all its registrations.
+    /// The session left. Each of its registrations is reported as
+    /// [`Change::Unregistered`] first.
     Left {
         session: u64,
     },
@@ -152,7 +153,7 @@ impl PeerState {
                 for session in stale.sessions {
                     if let Some(entry) = self.sessions.remove(&session) {
                         self.realms.release(entry.realm);
-                        on(Change::Left { session });
+                        leave(session, entry, &mut on);
                     }
                 }
                 for (registration, callee) in stale.registrations {
@@ -209,7 +210,7 @@ impl PeerState {
             Frame::SessionLeave { session } => {
                 let entry = self.sessions.remove(&session).ok_or(Error::Unknown("session"))?;
                 self.realms.release(entry.realm);
-                on(Change::Left { session });
+                leave(session, entry, &mut on);
             }
             Frame::Register {
                 realm,
@@ -298,8 +299,8 @@ impl PeerState {
     /// The peer is gone: report every session as left and every subscription as removed, and
     /// start empty.
     pub fn clear(&mut self, mut on: impl FnMut(Change<'_>)) {
-        for (session, _) in self.sessions.drain() {
-            on(Change::Left { session });
+        for (session, entry) in self.sessions.drain() {
+            leave(session, entry, &mut on);
         }
         for subscription in self.subscriptions.drain() {
             on(Change::Unsubscribed { subscription });
@@ -308,6 +309,16 @@ impl PeerState {
         self.realms = Realms::default();
         self.stale = None;
     }
+}
+
+fn leave(session: u64, entry: Session, on: &mut impl FnMut(Change<'_>)) {
+    for registration in entry.registrations {
+        on(Change::Unregistered {
+            registration,
+            callee: session,
+        });
+    }
+    on(Change::Left { session });
 }
 
 /// The realms of the peer's live sessions, named by slot. A slot is freed when its last session
