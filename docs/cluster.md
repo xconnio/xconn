@@ -49,6 +49,11 @@ node ID and its address on each node. A peer's `node` is optional: without it
 the node ID is learned from the handshake. The optional `max_frame` and
 `max_queued_bytes` settings take byte counts.
 
+A router managed by a controller uses a shorter `cluster` section: set only
+`secret_file` and the optional limits. The controller fills in `name`, `node`,
+`listen` and `peers`, and refuses a document that sets them. See
+[clustered replicas](router.md#clustered-replicas).
+
 ## Rust configuration
 
 Enable the `cluster` feature of `xconn` or `xconn-core`. The CLI enables it
