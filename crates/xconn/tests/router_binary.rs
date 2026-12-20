@@ -2670,8 +2670,10 @@ async fn controller_reconciles_after_restart_while_xcl_keeps_routing() {
 listen: {addr}
 realm: infra
 tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+pools:
+  workers: {{desired: first.yaml}}
 routers:
-  first: {{public_key: '{}', desired: first.yaml}}
+  first: {{public_key: '{}', pool: workers}}
   second: {{public_key: '{second_key}', desired: second.yaml}}
 ",
                 first_key.trim()

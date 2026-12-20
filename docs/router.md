@@ -257,3 +257,20 @@ or persistent revision history. Keep backups and avoid reverting the files
 when restarting both sides. Application sessions and direct XCL links keep
 working while the controller is down. A newly started agent waits for the
 controller before opening application listeners.
+
+### Static pools
+
+A pool shares one versioned desired file across routers. Keep the same
+`revision` and `config` format as above. A pinned router selects exactly
+one of `desired` or `pool`. Use the same listener ports on separate hosts.
+
+```yaml
+pools:
+  workers:
+    desired: workers.yaml
+routers:
+  edge1: {public_key: '<edge1 public key>', pool: workers}
+  edge2: {public_key: '<edge2 public key>', pool: workers}
+```
+
+Pool names use the same characters and length limits as router IDs.

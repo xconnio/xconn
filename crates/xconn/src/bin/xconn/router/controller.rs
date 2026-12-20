@@ -26,6 +26,8 @@ struct Controller {
     realm: String,
     listen: std::net::SocketAddr,
     tls: config::Tls,
+    #[serde(default)]
+    pools: HashMap<String, Pool>,
     routers: HashMap<String, Node>,
 }
 
@@ -33,7 +35,27 @@ struct Controller {
 #[serde(deny_unknown_fields)]
 struct Node {
     public_key: String,
+    desired: Option<PathBuf>,
+    pool: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pool {
     desired: PathBuf,
+}
+
+impl Node {
+    fn source(&self, pools: &HashMap<String, Pool>) -> Result<PathBuf> {
+        match (&self.desired, &self.pool) {
+            (Some(path), None) => Ok(path.clone()),
+            (None, Some(name)) => pools
+                .get(name)
+                .map(|pool| pool.desired.clone())
+                .ok_or_else(|| format!("unknown pool {name}").into()),
+            _ => Err("specify exactly one of desired or pool for each router".into()),
+        }
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -48,6 +70,9 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     let cfg: Controller = config::yaml(&std::fs::read_to_string(file)?)?;
     if cfg.version != "1" || cfg.realm.is_empty() || cfg.routers.is_empty() {
         return Err("expected controller version 1, a realm and at least one router".into());
+    }
+    if cfg.pools.keys().any(|name| !agent::valid_id(name)) {
+        return Err("invalid pool name".into());
     }
     let mut auth = config::Authenticators::default();
     let mut keys = HashSet::new();
@@ -106,7 +131,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     let listener = Listener::bind(router, &transport, None).await?;
     let mut workers = tokio::task::JoinSet::new();
     for (id, node) in cfg.routers {
-        workers.spawn(reconcile(session.clone(), id, base.join(node.desired)));
+        workers.spawn(reconcile(session.clone(), id, base.join(node.source(&cfg.pools)?)));
     }
     tracing::info!(target: logging::LIFECYCLE, "Controller ready at {}",listener.endpoints(&transport).0);
     let result = tokio::select! {
