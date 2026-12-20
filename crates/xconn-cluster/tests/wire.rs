@@ -1,6 +1,6 @@
 use xconn_cluster::wire::{
     Call, CancelMode, Codec, DEFAULT_MAX_FRAME, Error, Event, FilterLists, Filters, Frame, GoodbyeReason, Invoke, List,
-    MAX_ID, Match, Payload, Sid, decode, encode, encode_header,
+    MAX_ID, Match, Payload, Sid, decode, encode, encode_header, frame_len,
 };
 
 const INLINE: Sid<'static> = Sid::Inline("com.example.inline");
@@ -262,6 +262,21 @@ fn every_prefix_is_incomplete() {
             );
         }
     }
+}
+
+#[test]
+fn frame_len_reads_only_the_length_prefix() {
+    for frame in samples() {
+        let bytes = encoded(&frame);
+        assert_eq!(frame_len(&bytes, DEFAULT_MAX_FRAME), Ok(Some(bytes.len())), "{frame:?}");
+        assert_eq!(
+            frame_len(&bytes[..1], DEFAULT_MAX_FRAME).unwrap().is_some(),
+            bytes[0] < 0x80
+        );
+    }
+    assert_eq!(frame_len(&[], DEFAULT_MAX_FRAME), Ok(None));
+    assert_eq!(frame_len(&[0x80, 0x01], 100), Err(Error::FrameSize(128)));
+    assert_eq!(frame_len(&[0], 100), Err(Error::FrameSize(0)));
 }
 
 #[test]
