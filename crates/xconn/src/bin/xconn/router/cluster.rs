@@ -23,7 +23,10 @@ pub const RELEASE: &str = "io.xconn.controller.cluster.release";
 pub const MEMBER: &str = "xconn.cluster.member";
 
 pub fn token(path: PathBuf) -> Result<String> {
-    let token = std::fs::read_to_string(path)?.trim().to_owned();
+    let token = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read enrollment token {}: {e}", path.display()))?
+        .trim()
+        .to_owned();
     if token.len() < 32 {
         return Err("use an enrollment token of at least 32 characters".into());
     }
