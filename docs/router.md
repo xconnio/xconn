@@ -53,10 +53,8 @@ hosts install these two files beside the agent bootstrap, change the URL
 and use a certificate valid for the controller host. Keep the TLS private
 key on the controller. Add XCL settings as described below for peer routing.
 
-`serve` and `validate` select the mode from `controller`, `agent` or the
-standalone router fields. Use `serve` in place of the former controller
-command. Existing flat controller inventories and agent files with
-`controller.url` are still accepted.
+`serve` and `validate` select the mode from the top-level `controller` or
+`agent` section, or run a standalone router.
 
 ## Try it
 

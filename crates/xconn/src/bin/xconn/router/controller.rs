@@ -76,21 +76,11 @@ pub(super) struct Record {
     pub config: String,
 }
 
-pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> Result<()> {
+pub(super) async fn run(text: &str, base: &Path, serve: bool) -> Result<()> {
     let Document {
         version,
         controller: cfg,
-    } = if legacy {
-        // Earlier controller files placed the inventory beside version.
-        let mut root: serde_json::Value = config::yaml(text)?;
-        let version = root
-            .as_object_mut()
-            .and_then(|map| map.remove("version"))
-            .ok_or("missing version")?;
-        serde_json::from_value(serde_json::json!({"version":version,"controller":root}))?
-    } else {
-        config::yaml(text)?
-    };
+    } = config::yaml(text)?;
     if version != "1"
         || cfg.realm.is_empty()
         || (cfg.database.is_none() && cfg.routers.is_empty() && cfg.clusters.is_empty())

@@ -50,12 +50,10 @@ pub enum Command {
     },
 }
 
-// Old agents use controller.url and old controllers have a top-level realm.
 // The selected parser checks all fields and rejects mixed configurations.
 #[derive(serde::Deserialize)]
 struct Header {
-    realm: Option<serde::de::IgnoredAny>,
-    controller: Option<std::collections::HashMap<String, serde::de::IgnoredAny>>,
+    controller: Option<serde::de::IgnoredAny>,
     agent: Option<serde::de::IgnoredAny>,
 }
 
@@ -77,19 +75,14 @@ pub async fn run(command: Command) -> Result<()> {
     let text = std::fs::read_to_string(file)?;
     let base = file.parent().unwrap_or(Path::new("."));
     let header: Header = config::yaml(&text)?;
-    let legacy = header.realm.is_some();
-    let is_controller = legacy
-        || header
-            .controller
-            .as_ref()
-            .is_some_and(|fields| !fields.contains_key("url"));
-    if is_controller || header.agent.is_some() || header.controller.is_some() {
+    let is_controller = header.controller.is_some();
+    if is_controller || header.agent.is_some() {
         let serving = matches!(command, Command::Serve { .. });
         if let Command::Serve { log_level, .. } = &command {
             logging::init(log_level.as_deref().unwrap_or("info").parse()?)?;
         }
         if is_controller {
-            return controller::run(&text, base, legacy, serving).await;
+            return controller::run(&text, base, serving).await;
         }
         let agent = agent::Agent::parse(&text, base)?;
         if serving {
