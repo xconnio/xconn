@@ -131,6 +131,7 @@ fn samples() -> Vec<Frame<'static>> {
             realm: Sid::Handle(1),
             registration: 12290,
             callee: BIG + 5,
+            claim: 300,
             procedure: Sid::Handle(2),
             matching: Match::Exact,
             invoke: Invoke::Single,
@@ -139,6 +140,7 @@ fn samples() -> Vec<Frame<'static>> {
             realm: INLINE,
             registration: 1,
             callee: 1,
+            claim: 0,
             procedure: INLINE,
             matching: Match::Wildcard,
             invoke: Invoke::Random,
@@ -459,7 +461,7 @@ fn malformed_frames() {
     assert_eq!(decoded(&hex("03 34 01 00")), Err(Error::Invalid("cancel mode")));
     assert_eq!(decoded(&hex("05 14 01 01 03 03")), Err(Error::Invalid("match policy")));
     assert_eq!(
-        decoded(&hex("07 12 01 01 01 02 00 05")),
+        decoded(&hex("08 12 01 01 01 00 02 00 05")),
         Err(Error::Invalid("invoke policy"))
     );
 }
