@@ -446,7 +446,10 @@ pub fn encode_header<'p>(frame: &Frame<'p>, out: &mut Vec<u8>) -> Result<&'p [u8
         out.resize(out.len() + width - 1, 0);
         out.copy_within(start + 1..start + 1 + header, start + width);
     }
-    out[start..start + width].copy_from_slice(&len[..width]);
+    // Byte by byte, for the same reason as in `put_vu`.
+    for (at, byte) in out[start..start + width].iter_mut().zip(len) {
+        *at = byte;
+    }
     Ok(data)
 }
 
@@ -1077,14 +1080,14 @@ fn varint(buf: &mut [u8; MAX_VARINT], mut value: u64) -> usize {
 }
 
 #[inline]
-fn put_vu(s: &mut Vec<u8>, value: u64) {
-    if value < 0x80 {
-        s.push(value as u8);
-    } else {
-        let mut buf = [0; MAX_VARINT];
-        let width = varint(&mut buf, value);
-        s.extend_from_slice(&buf[..width]);
+fn put_vu(s: &mut Vec<u8>, mut value: u64) {
+    // Byte by byte: copying a few bytes from a stack buffer becomes a `memcpy` call that costs
+    // more than the whole varint.
+    while value >= 0x80 {
+        s.push(value as u8 | 0x80);
+        value >>= 7;
     }
+    s.push(value as u8);
 }
 
 fn put_id(s: &mut Vec<u8>, id: u64) -> Result<(), Error> {
