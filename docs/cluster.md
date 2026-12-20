@@ -56,7 +56,7 @@ automatically.
 `ClusterConfig` holds:
 
 - `node`: this router's node ID, from 1 to 1023, unique in the cluster.
-- `cluster`: the cluster name. Nodes only link with nodes of the same name.
+- `name`: the cluster name. Nodes only link with nodes of the same name.
 - `secret`: at least 32 random bytes, shared by all nodes.
 - `listen`: the address for cluster links. It is separate from the client
   listeners.
