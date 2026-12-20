@@ -15,7 +15,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use xconn::{Invocation, Result as RpcResult, Session, Value};
 
 pub const PREFIX: &str = "io.xconn.controller.cluster.";
-pub const ADMIN: &str = "cluster_admin";
+pub const ADMIN: &str = "xconn.cluster.admin";
 const REJECTED: &str = "io.xconn.error.cluster_rejected";
 const CONFLICT: &str = "io.xconn.error.revision_conflict";
 const STALE: &str = "the expected revision is not the current revision";

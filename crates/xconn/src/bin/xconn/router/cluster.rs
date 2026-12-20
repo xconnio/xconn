@@ -20,7 +20,7 @@ use xconn::{Invocation, Result as RpcResult, Session, Value};
 
 pub const ASSIGN: &str = "io.xconn.controller.cluster.assign";
 pub const RELEASE: &str = "io.xconn.controller.cluster.release";
-pub const MEMBER: &str = "cluster_member";
+pub const MEMBER: &str = "xconn.cluster.member";
 
 pub fn token(path: PathBuf) -> Result<String> {
     let token = std::fs::read_to_string(path)?.trim().to_owned();
