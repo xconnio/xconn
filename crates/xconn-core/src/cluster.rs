@@ -7,6 +7,8 @@
 //! the lower node ID. A link from a newer incarnation of a node replaces the open one, because the
 //! node restarted; one from an older incarnation is refused.
 mod link;
+pub(crate) mod state;
+pub use state::{ClusterRegistration, ClusterSession, Interest, NodeState};
 
 pub use bytes::Bytes;
 pub use link::{Link, SendError};
@@ -195,6 +197,14 @@ impl Drop for Cluster {
 impl Cluster {
     /// Listen for links and dial the configured peers.
     pub async fn start(config: ClusterConfig, handler: Arc<dyn Handler>) -> Result<Self, Error> {
+        Self::start_with_incarnation(config, handler, new_incarnation()?).await
+    }
+
+    pub(crate) async fn start_with_incarnation(
+        config: ClusterConfig,
+        handler: Arc<dyn Handler>,
+        incarnation: u64,
+    ) -> Result<Self, Error> {
         if Liveness::with_timing(Instant::now(), config.ping_interval, config.dead_after).is_none() {
             return Err(Error::new("cluster ping interval must be shorter than the dead time"));
         }
@@ -216,7 +226,7 @@ impl Cluster {
         }
         let max_frame =
             usize::try_from(config.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))?;
-        let incarnation = new_incarnation()?;
+
         let local = Local::new(
             config.node,
             incarnation,
@@ -460,7 +470,7 @@ fn nonce() -> io::Result<[u8; NONCE_LEN]> {
 }
 
 /// Microseconds since the epoch with 12 random bits below, so it changes on every start.
-fn new_incarnation() -> Result<u64, Error> {
+pub(crate) fn new_incarnation() -> Result<u64, Error> {
     let micros = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::new(e.to_string()))?
