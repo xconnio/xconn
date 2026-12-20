@@ -129,8 +129,17 @@ buffer alive. Queued bytes include those being written. Once they reach
 the link stays open, while `Link::send` still queues frames that must arrive. A link whose queue grows past four times the
 limit is closed, because the peer has stopped reading. Frames are limited to `max_frame` (16 MiB).
 
-Each link reads into one reused buffer and decodes frames in place. Handlers can
-keep slices of it to send payloads on to other links.
+Each link reads into one reused 64 KiB buffer and decodes frames in place. A
+received call, result, error or event payload of at least a quarter of that
+buffer stays a slice of it all the way to the local session; smaller payloads are
+copied, so a slow session cannot keep many read buffers alive. A payload a client
+sent is sent on from the buffer it arrived in. Payloads from a peer are not checked again:
+the node that took them from a client already checked them.
+
+Calls, replies and events do not wait on the router state lock. Each link keeps
+its open calls under its own lock, and the route back for a call this node runs
+is found in a sharded map, so calls on different links, and callees replying at
+once, rarely wait for each other.
 
 ## Reconnecting
 

@@ -152,6 +152,13 @@ impl Realm {
         self.refuse_invocation(callee, invocation);
     }
 
+    /// Whether `callee` still answers `registration` here.
+    pub(crate) fn has_callee(&self, registration: i64, callee: i64) -> bool {
+        self.dealer
+            .find_registration(registration)
+            .is_some_and(|r| r.callees.contains(&callee))
+    }
+
     pub(crate) fn invocation_id(&self, callee: i64) -> i64 {
         self.dealer.reserve_invocation(callee)
     }

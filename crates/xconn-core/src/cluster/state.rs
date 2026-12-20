@@ -106,7 +106,7 @@ struct Remote {
     peer: PeerState,
     state: NodeState,
     ready: bool,
-    rpc: rpc::Calls,
+    claims: rpc::Claims,
     interests: HashMap<String, wampproto::routing::RouteIndex>,
 }
 
@@ -121,14 +121,22 @@ struct State {
     peers: HashMap<u16, Remote>,
 }
 
-pub(crate) struct Replication(Mutex<State>);
+/// Calls, replies and events do not take the `State` lock: calls are tracked per link, each with
+/// its own lock, and replies are found through a sharded map. `State` holds what changes rarely:
+/// membership, sync, registrations and claims. Locks are taken in this order: `State`, `lanes`,
+/// one lane's calls, one reply shard.
+pub(crate) struct Replication {
+    state: Mutex<State>,
+    lanes: RwLock<HashMap<u16, Arc<rpc::Lane>>>,
+    replies: rpc::Replies,
+}
 
 impl Replication {
     pub(crate) fn new(node: u16, incarnation: u64) -> Result<Self, Error> {
         if !(1..=MAX_NODE).contains(&node) {
             return Err(Error::new("invalid cluster node ID"));
         }
-        Ok(Self(Mutex::new(State {
+        let state = Mutex::new(State {
             members: Members::new(node),
             registry: Registry::new(node, incarnation),
             realms: HashMap::new(),
@@ -137,20 +145,26 @@ impl Replication {
             next_interest: 0,
             local: NodeState::default(),
             peers: HashMap::new(),
-        })))
+        });
+        Ok(Self {
+            state,
+            lanes: RwLock::default(),
+            replies: rpc::Replies::default(),
+        })
     }
 
     pub(crate) fn realm(self: &Arc<Self>, name: &str) -> LocalRealm {
         LocalRealm {
             cluster: self.clone(),
             name: name.into(),
+            handle: Weak::new(),
             remote: HashMap::new(),
             subscriptions: HashMap::new(),
         }
     }
 
     pub(crate) fn snapshot(&self, node: u16) -> Option<NodeState> {
-        let state = self.0.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let remote = state.peers.get(&node)?;
         remote.ready.then(|| remote.state.clone())
     }
@@ -165,7 +179,12 @@ fn fits(frame: &Frame<'_>) -> bool {
 
 /// Queue `frame`; a full or closed link is closed and dialed again, so the frame is not retried.
 fn send(link: &Link, frame: &Frame<'_>) -> Result<(), SendError> {
-    let result = link.send(frame, &Bytes::new());
+    send_from(link, frame, &Bytes::new())
+}
+
+/// Send a frame whose payload may lie in `source`, which the link then keeps instead of a copy.
+fn send_from(link: &Link, frame: &Frame<'_>, source: &Bytes) -> Result<(), SendError> {
+    let result = link.send(frame, source);
     if result.is_err() {
         link.close();
     }
@@ -182,7 +201,7 @@ impl State {
 
 impl Handler for Replication {
     fn up(&self, link: &Link) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let node = link.peer().node;
         state.members.add(node);
         let sessions = state.local.sessions.iter().map(|(&id, session)| session.frame(id));
@@ -214,14 +233,15 @@ impl Handler for Replication {
                 peer: PeerState::new(),
                 state: NodeState::default(),
                 ready: false,
-                rpc: Default::default(),
+                claims: Default::default(),
                 interests: HashMap::new(),
             },
         );
+        (self.lanes.write().unwrap()).insert(node, Arc::new(rpc::Lane::new(link.clone())));
     }
 
     fn down(&self, peer: Peer) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.members.remove(peer.node);
         state.registry.node_gone(peer.node);
         if let Some(remote) = state.peers.remove(&peer.node) {
@@ -229,19 +249,21 @@ impl Handler for Replication {
             for &(registration, _) in remote.state.registrations.keys() {
                 state.registry.unregistered(registration);
             }
+            let lane = self.lanes.write().unwrap().remove(&peer.node);
             drop(state);
             for realm in realms {
                 realm.write().unwrap().peer_gone(peer.node);
             }
-            remote.rpc.disconnect();
+            if let Some(lane) = lane {
+                lane.disconnect(&self.replies);
+            }
         }
     }
 
-    fn frame(&self, link: &Link, frame: Frame<'_>, _: &Bytes) {
+    fn frame(&self, link: &Link, frame: Frame<'_>, source: &Bytes) {
         let node = link.peer().node;
-        let mut state = self.0.lock().unwrap();
         if let Frame::Event(event) = frame {
-            if pubsub::receive(state, node, event).is_err() {
+            if pubsub::receive(self.state.lock().unwrap(), node, event, source).is_err() {
                 link.close();
             }
             return;
@@ -258,11 +280,12 @@ impl Handler for Replication {
                 | Frame::Subscribe { .. }
                 | Frame::Unsubscribe { .. }
         ) {
-            if rpc::receive(state, node, frame).is_err() {
+            if rpc::receive(self, node, frame, source).is_err() {
                 link.close();
             }
             return;
         }
+        let mut state = self.state.lock().unwrap();
         let mut updates = Vec::new();
         let State {
             registry,
@@ -402,6 +425,8 @@ impl Handler for Replication {
 pub(crate) struct LocalRealm {
     cluster: Arc<Replication>,
     name: String,
+    /// This realm, set when it is added to the router.
+    handle: Weak<RwLock<Realm>>,
     pub(crate) remote: HashMap<i64, u16>,
     subscriptions: HashMap<i64, u64>,
 }
@@ -438,7 +463,7 @@ impl LocalRealm {
             tracing::warn!("cluster: authextra of session {id} is too large to replicate; sending it without");
             session.authextra = None;
         }
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         if state.local.sessions.contains_key(&id) {
             return Err(Error::new("session ID already in use on this cluster node"));
         }
@@ -456,14 +481,14 @@ impl LocalRealm {
                 self.unsubscribe(sub);
             }
         }
-        let mut state = self.cluster.0.lock().unwrap();
-        state.callee_gone(id);
+        self.cluster.callee_gone(id);
+        let mut state = self.cluster.state.lock().unwrap();
         state.local.sessions.remove(&(id as u64));
         state.broadcast(Frame::SessionLeave { session: id as u64 });
     }
 
     pub(crate) fn register(&mut self, callee: i64, reg: &Registration, claim: u64) -> Result<(), Error> {
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         let id = reg.id as u64;
         let entry = ClusterRegistration {
             realm: self.name.clone(),
@@ -501,7 +526,7 @@ impl LocalRealm {
 
     pub(crate) fn unregister(&mut self, callee: i64, reg: i64) {
         let registration = reg as u64;
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         let callee = callee as u64;
         if state.local.registrations.remove(&(registration, callee)).is_none() {
             return;
@@ -514,7 +539,7 @@ impl LocalRealm {
         if self.subscriptions.contains_key(&sub.id) {
             return;
         }
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         state.next_interest += 1;
         let id = state.next_interest;
         self.subscriptions.insert(sub.id, id);
@@ -535,7 +560,7 @@ impl LocalRealm {
         let Some(subscription) = self.subscriptions.remove(&sub) else {
             return;
         };
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         if state.local.subscriptions.remove(&subscription).is_some() {
             state.broadcast(Frame::Unsubscribe { subscription });
         }
