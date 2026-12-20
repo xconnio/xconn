@@ -57,6 +57,41 @@ impl ServerAuthenticator for Policy {
     }
 }
 
+/// The keyword arguments of an assignment request.
+struct Request<'a> {
+    /// The tag of the last assignment this member applied, or empty.
+    applied: &'a str,
+    /// The member's cluster address, or empty when it has none.
+    address: &'a str,
+    /// The node ID the member holds, or 0.
+    node: u16,
+    /// Node IDs this member has open links to.
+    connected: std::collections::HashSet<u16>,
+}
+
+impl<'a> Request<'a> {
+    fn parse(kwargs: &'a HashMap<String, Value>) -> Result<Self> {
+        let text = |key: &str| match kwargs.get(key) {
+            Some(Value::Str(value)) => Ok(value.as_str()),
+            _ => Err(format!("missing {key}")),
+        };
+        let node = |value: &Value| match value {
+            Value::Int(n) => u16::try_from(*n).ok(),
+            Value::UInt(n) => u16::try_from(*n).ok(),
+            _ => None,
+        };
+        let Some(Value::List(connected)) = kwargs.get("connected") else {
+            return Err("missing connected".into());
+        };
+        Ok(Self {
+            applied: text("applied")?,
+            address: text("address")?,
+            node: kwargs.get("node").and_then(node).ok_or("missing node")?,
+            connected: connected.iter().filter_map(node).collect(),
+        })
+    }
+}
+
 const LEASE: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct Member {
@@ -157,18 +192,15 @@ impl Clusters {
         Ok(())
     }
 
-    fn render(&self, name: &str, key: &str, record: &Record, args: &[Value]) -> Result<(String, u16)> {
+    fn render(&self, name: &str, key: &str, record: &Record, request: &Request) -> Result<(String, u16)> {
         let mut doc: serde_json::Value = config::yaml(&record.config)?;
-        let [
-            Value::Str(applied),
-            Value::Str(address),
-            Value::Str(slot),
-            Value::List(connected),
-        ] = args
-        else {
-            return Err("invalid assignment request".into());
-        };
-        let requested = slot.parse::<u16>()?;
+        let Request {
+            applied,
+            address,
+            node: requested,
+            connected,
+        } = request;
+        let requested = *requested;
         if applied.len() > 128 {
             return Err("invalid tag".into());
         }
@@ -234,7 +266,7 @@ impl Clusters {
                 node,
                 address,
                 seen: Some(std::time::Instant::now()),
-                applied: applied.clone(),
+                applied: (*applied).to_owned(),
             },
         );
         let Some(settings) = doc.get_mut("cluster") else {
@@ -243,14 +275,6 @@ impl Clusters {
         // Each pair needs just one dialer. The link carries traffic both ways.
         // During controller recovery peers may still be serving traffic before
         // their next heartbeat. Preserve only links the requesting router owns.
-        let connected: std::collections::HashSet<u16> = connected
-            .iter()
-            .filter_map(|value| match value {
-                Value::Int(n) => u16::try_from(*n).ok(),
-                Value::UInt(n) => u16::try_from(*n).ok(),
-                _ => None,
-            })
-            .collect();
         let peers: Vec<_> = cluster
             .values()
             .filter(|m| m.node > node && ((m.live() && !m.applied.is_empty()) || connected.contains(&m.node)))
@@ -282,21 +306,21 @@ impl Clusters {
         if !(1..=1 << 53).contains(&record.revision) {
             return Err("invalid revision".into());
         }
-        let (document, node) = self.render(name, key, &record, &inv.args)?;
+        let request = Request::parse(&inv.kwargs)?;
+        let (document, node) = self.render(name, key, &record, &request)?;
         let tag = format!(
             "{}:{}:{}",
             record.revision,
             STANDARD.encode(Sha256::digest(&record.config)),
             STANDARD.encode(Sha256::digest(&document))
         );
-        if inv.args.first() == Some(&Value::Str(tag.clone())) {
-            return Ok(Value::Bool(true));
+        let changed = request.applied != tag;
+        let mut reply = HashMap::from([("tag".into(), Value::Str(tag))]);
+        if changed {
+            reply.insert("node".into(), Value::UInt(node.into()));
+            reply.insert("config".into(), Value::Str(document));
         }
-        Ok(Value::List(vec![
-            Value::Str(tag),
-            Value::Str(node.to_string()),
-            Value::Str(document),
-        ]))
+        Ok(Value::Dict(reply))
     }
 
     pub fn status(&self, name: &str) -> Value {
@@ -379,29 +403,30 @@ mod tests {
             revision: 1,
             config: "cluster: {secret_file: key}".into(),
         };
-        let render = |key: &str, port: u16, node: &str, tag: &str| {
-            let args = [
-                Value::Str(tag.into()),
-                Value::Str(format!("127.0.0.1:{port}")),
-                Value::Str(node.into()),
-                Value::List(vec![]),
-            ];
-            clusters.render("workers", key, &record, &args)
+        let request = |address: &'static str, node: u16, applied: &'static str, connected: &[u16]| Request {
+            applied,
+            address,
+            node,
+            connected: connected.iter().copied().collect(),
+        };
+        let render = |key: &str, port: u16, node: u16, tag: &'static str| {
+            let address = format!("127.0.0.1:{port}").leak();
+            clusters.render("workers", key, &record, &request(address, node, tag, &[]))
         };
         let count = || {
-            let (json, _) = render("aaaa", 8001, "1", "applied").unwrap();
+            let (json, _) = render("aaaa", 8001, 1, "applied").unwrap();
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["cluster"]["peers"]
                 .as_array()
                 .unwrap()
                 .len()
         };
         assert_eq!(count(), 0);
-        render("bbbb", 8002, "2", "").unwrap();
+        render("bbbb", 8002, 2, "").unwrap();
         assert_eq!(count(), 0);
-        render("bbbb", 8002, "2", "applied").unwrap();
+        render("bbbb", 8002, 2, "applied").unwrap();
         assert_eq!(count(), 1);
-        assert!(render("cccc", 8003, "2", "").is_err());
-        assert!(render("cccc", 8002, "3", "").is_err());
+        assert!(render("cccc", 8003, 2, "").is_err());
+        assert!(render("cccc", 8002, 3, "").is_err());
         clusters
             .members
             .lock()
@@ -412,24 +437,24 @@ mod tests {
             .unwrap()
             .seen = None;
         assert_eq!(count(), 0);
-        assert!(render("cccc", 8002, "2", "").is_err());
+        assert!(render("cccc", 8002, 2, "").is_err());
         let restarted = Clusters::new(dir.clone());
-        let mut args = [
-            Value::Str("applied".into()),
-            Value::Str("127.0.0.1:8001".into()),
-            Value::Str("1".into()),
-            Value::List(vec![Value::Int(2)]),
-        ];
-        let (json, _) = restarted.render("workers", "aaaa", &record, &args).unwrap();
+        let (json, _) = restarted
+            .render(
+                "workers",
+                "aaaa",
+                &record,
+                &request("127.0.0.1:8001", 1, "applied", &[2]),
+            )
+            .unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["cluster"]["peers"][0]["node"],
             2
         );
-        args[1] = Value::Str("127.0.0.1:8002".into());
-        args[2] = Value::Str("2".into());
-        assert!(restarted.render("workers", "cccc", &record, &args).is_err());
+        let moved = || request("127.0.0.1:8002", 2, "applied", &[2]);
+        assert!(restarted.render("workers", "cccc", &record, &moved()).is_err());
         restarted.release("workers", "bbbb").unwrap();
-        assert!(restarted.render("workers", "cccc", &record, &args).is_ok());
+        assert!(restarted.render("workers", "cccc", &record, &moved()).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
