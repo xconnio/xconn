@@ -282,11 +282,17 @@ struct Assignment {
 }
 
 impl Assignment {
-    async fn apply(&mut self, control: &Control, base: &Path, values: &[Value]) -> Result<()> {
-        let [Value::Str(tag), Value::Str(slot), Value::Str(document)] = values else {
+    async fn apply(&mut self, control: &Control, base: &Path, reply: &HashMap<String, Value>) -> Result<()> {
+        let (Some(Value::Str(tag)), Some(node), Some(Value::Str(document))) =
+            (reply.get("tag"), reply.get("node"), reply.get("config"))
+        else {
             return Err("invalid assignment".into());
         };
-        let node = slot.parse::<u16>()?;
+        let node = match node {
+            Value::Int(n) => u16::try_from(*n)?,
+            Value::UInt(n) => u16::try_from(*n)?,
+            _ => return Err("invalid node".into()),
+        };
         let version = |tag: &str| -> Result<u64> { Ok(tag.split(':').next().ok_or("missing revision")?.parse()?) };
         let source = version(tag)?;
         if !self.tag.is_empty() {
@@ -323,10 +329,10 @@ async fn follow(session: &Session, control: &Control, base: &Path, address: &str
             .unwrap_or_default();
         let Ok(reply) = session
             .call(super::cluster::ASSIGN)
-            .arg(assignment.tag.clone())
-            .arg(address.to_string())
-            .arg(assignment.node.to_string())
-            .arg(Value::List(connected))
+            .kwarg("applied", assignment.tag.clone())
+            .kwarg("address", address.to_string())
+            .kwarg("node", Value::UInt(assignment.node.into()))
+            .kwarg("connected", Value::List(connected))
             .option("timeout", 5000)
             .send()
             .await
@@ -334,9 +340,9 @@ async fn follow(session: &Session, control: &Control, base: &Path, address: &str
             return;
         };
         match reply.args.as_deref() {
-            Some([Value::Bool(true)]) => {}
-            Some([Value::List(values)]) if values.len() == 3 => {
-                if assignment.apply(control, base, values).await.is_err() {
+            Some([Value::Dict(reply)]) if !reply.contains_key("config") => {}
+            Some([Value::Dict(reply)]) => {
+                if assignment.apply(control, base, reply).await.is_err() {
                     tracing::warn!(target: logging::LIFECYCLE, "Cluster assignment rejected");
                 }
             }
