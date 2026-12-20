@@ -3106,3 +3106,70 @@ async fn generated_controller_and_agent_share_the_serve_lifecycle() {
     change("control.yaml", "controller:", "agent: {}\ncontroller:");
     assert!(!cli(&["validate", "-c", "control.yaml"]).status.success());
 }
+
+#[tokio::test]
+async fn cluster_commands_manage_a_live_deployment() {
+    use serde_json::json;
+    let (files, _controller, _logs) = cluster_fixture(DATABASE).await;
+    let dir = &files.0;
+    let bootstrap = dir.join("agent.yaml");
+    let agent = std::fs::read_to_string(&bootstrap).unwrap();
+    let url = agent.lines().find_map(|line| line.strip_prefix("  url: ")).unwrap();
+    let cluster = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .current_dir(dir)
+            .args([
+                "cluster",
+                "--url",
+                url,
+                "--realm",
+                "infra",
+                "--authid",
+                "ops",
+                "--private-key-file",
+                "router.key",
+                "--ca-cert",
+                "tls-cert.pem",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let reply = cluster(args);
+        assert!(
+            reply.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&reply.stdout).unwrap()
+    };
+    let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
+    std::fs::write(dir.join("demo.yaml"), &config).unwrap();
+    assert_eq!(
+        run(&["create", "workers", "--token-file", "token", "-c", "demo.yaml"]),
+        1
+    );
+    assert_eq!(run(&["list"]), json!(["workers"]));
+    assert_eq!(run(&["get", "workers"])["config"], config);
+    let (_member, mut logs) = spawn_router(&bootstrap);
+    for _ in 0..4 {
+        if next_router_log(&mut logs).await.contains("Applied router revision 1") {
+            break;
+        }
+    }
+    std::fs::write(dir.join("demo.yaml"), config.replace("realm:", "second:")).unwrap();
+    let apply = ["apply", "workers", "-c", "demo.yaml", "--expected", "1"];
+    assert_eq!(run(&apply), 2);
+    assert!(!cluster(&apply).status.success());
+    assert_eq!(run(&["rollback", "workers", "--expected", "2", "--revision", "1"]), 3);
+    assert_eq!(run(&["history", "workers"])[0]["restored_from"], 1);
+    for _ in 0..20 {
+        let status = run(&["status", "workers"]);
+        if status["members"][0]["applied"] == 3 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("replica never acknowledged rollback");
+}
