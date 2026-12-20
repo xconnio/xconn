@@ -13,3 +13,8 @@ incomplete frame as `Ok(None)`.
 secret with HMAC-SHA256 over a transcript of both nonces and both sides' node
 ID, incarnation, features and frame limit. `liveness` decides when an idle
 link sends `Ping` and when a silent one is dead.
+
+`intern` keeps the string handles of one link: `Interner` assigns and defines
+them for what this side sends, and `Strings` resolves what the peer defined.
+`peer` checks a peer's state frames and turns them into changes for the router,
+keeping only IDs; a full sync after each connect reports only what changed.

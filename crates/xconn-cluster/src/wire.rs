@@ -356,6 +356,8 @@ pub enum Frame<'a> {
         registration: u64,
         callee: u64,
     },
+    /// The sender has subscribers for `topic`. `subscription` is an interest ID the sender
+    /// assigns across all its realms, not a broker's per-realm subscription ID.
     Subscribe {
         realm: Sid<'a>,
         subscription: u64,
