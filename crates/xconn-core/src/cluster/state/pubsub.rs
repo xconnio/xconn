@@ -3,14 +3,6 @@ use std::sync::MutexGuard;
 use wampproto::messages::{publish::Publish, types::Value};
 use xconn_cluster::wire::{Event, FilterLists, Filters, List, Sid};
 
-pub(super) fn policy(matching: Match) -> MatchPolicy {
-    match matching {
-        Match::Exact => MatchPolicy::Exact,
-        Match::Prefix => MatchPolicy::Prefix,
-        Match::Wildcard => MatchPolicy::Wildcard,
-    }
-}
-
 impl LocalRealm {
     pub(crate) fn publish(&self, publisher: i64, message: &Publish, disclose: bool) -> i64 {
         let mut state = self.cluster.state.lock().unwrap();

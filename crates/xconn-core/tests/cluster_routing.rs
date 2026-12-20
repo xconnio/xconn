@@ -1,6 +1,6 @@
 #![cfg(feature = "cluster")]
 use std::time::Duration;
-use xconn_cluster::wire::{Invoke, Match};
+use wampproto::{dealer::InvocationPolicy, routing::MatchPolicy};
 use xconn_core::{
     Codec, Result as RpcResult, Router, Session,
     cluster::{Cluster, ClusterConfig, ClusterPeer, NodeState},
@@ -74,8 +74,8 @@ async fn snapshot_then_deltas_across_realms() {
     assert_eq!(state.sessions.len(), 1);
     assert_eq!(state.sessions.values().next().unwrap().authid, "alice");
     let entry = state.registrations.values().next().unwrap();
-    assert_eq!(entry.matching, Match::Prefix);
-    assert_eq!(entry.invoke, Invoke::RoundRobin);
+    assert_eq!(entry.matching, MatchPolicy::Prefix);
+    assert_eq!(entry.invoke, InvocationPolicy::RoundRobin);
     assert_eq!(state.subscriptions.len(), 1);
     let b = connect(&second, "b", "bob").await;
     register(&b).await;

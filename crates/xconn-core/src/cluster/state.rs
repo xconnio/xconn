@@ -50,15 +50,15 @@ pub struct ClusterSession {
 pub struct ClusterRegistration {
     pub realm: String,
     pub procedure: String,
-    pub matching: Match,
-    pub invoke: Invoke,
+    pub matching: MatchPolicy,
+    pub invoke: InvocationPolicy,
 }
 
 #[derive(Clone, Debug)]
 pub struct Interest {
     pub realm: String,
     pub topic: String,
-    pub matching: Match,
+    pub matching: MatchPolicy,
 }
 
 impl ClusterSession {
@@ -83,8 +83,8 @@ impl ClusterRegistration {
             callee,
             realm: Inline(&self.realm),
             procedure: Inline(&self.procedure),
-            matching: self.matching,
-            invoke: self.invoke,
+            matching: wire_match(self.matching),
+            invoke: wire_invoke(self.invoke),
             claim,
         }
     }
@@ -96,7 +96,7 @@ impl Interest {
             subscription,
             realm: Inline(&self.realm),
             topic: Inline(&self.topic),
-            matching: self.matching,
+            matching: wire_match(self.matching),
         }
     }
 }
@@ -349,8 +349,8 @@ impl Handler for Replication {
                     let entry = ClusterRegistration {
                         realm: realm.into(),
                         procedure: procedure.into(),
-                        matching,
-                        invoke,
+                        matching: policy(matching),
+                        invoke: invocation(invoke),
                     };
                     if !revoked {
                         updates.push((
@@ -376,12 +376,12 @@ impl Handler for Replication {
                     matching,
                 } => {
                     let index = remote.interests.entry(realm.into()).or_default();
-                    let policy = pubsub::policy(matching);
-                    if index.get(policy, topic).is_some() {
+                    let matching = policy(matching);
+                    if index.get(matching, topic).is_some() {
                         invalid = true;
                         return;
                     }
-                    index.insert(policy, topic, subscription as i64);
+                    index.insert(matching, topic, subscription as i64);
                     tables.subscriptions.insert(
                         subscription,
                         Interest {
@@ -395,7 +395,7 @@ impl Handler for Replication {
                     if let Some(entry) = tables.subscriptions.remove(&subscription)
                         && let Some(index) = remote.interests.get_mut(&entry.realm)
                     {
-                        index.remove(pubsub::policy(entry.matching), &entry.topic);
+                        index.remove(entry.matching, &entry.topic);
                         if index.is_empty() {
                             remote.interests.remove(&entry.realm);
                         }
@@ -431,11 +431,39 @@ pub(crate) struct LocalRealm {
     subscriptions: HashMap<i64, u64>,
 }
 
-fn matching(policy: MatchPolicy) -> Match {
+fn wire_match(policy: MatchPolicy) -> Match {
     match policy {
         MatchPolicy::Exact => Match::Exact,
         MatchPolicy::Prefix => Match::Prefix,
         MatchPolicy::Wildcard => Match::Wildcard,
+    }
+}
+
+fn policy(matching: Match) -> MatchPolicy {
+    match matching {
+        Match::Exact => MatchPolicy::Exact,
+        Match::Prefix => MatchPolicy::Prefix,
+        Match::Wildcard => MatchPolicy::Wildcard,
+    }
+}
+
+fn wire_invoke(policy: InvocationPolicy) -> Invoke {
+    match policy {
+        InvocationPolicy::Single => Invoke::Single,
+        InvocationPolicy::First => Invoke::First,
+        InvocationPolicy::Last => Invoke::Last,
+        InvocationPolicy::RoundRobin => Invoke::RoundRobin,
+        InvocationPolicy::Random => Invoke::Random,
+    }
+}
+
+fn invocation(invoke: Invoke) -> InvocationPolicy {
+    match invoke {
+        Invoke::Single => InvocationPolicy::Single,
+        Invoke::First => InvocationPolicy::First,
+        Invoke::Last => InvocationPolicy::Last,
+        Invoke::RoundRobin => InvocationPolicy::RoundRobin,
+        Invoke::Random => InvocationPolicy::Random,
     }
 }
 
@@ -493,14 +521,8 @@ impl LocalRealm {
         let entry = ClusterRegistration {
             realm: self.name.clone(),
             procedure: reg.procedure.clone(),
-            matching: matching(reg.match_policy),
-            invoke: match reg.invocation_policy {
-                InvocationPolicy::Single => Invoke::Single,
-                InvocationPolicy::First => Invoke::First,
-                InvocationPolicy::Last => Invoke::Last,
-                InvocationPolicy::Random => Invoke::Random,
-                InvocationPolicy::RoundRobin => Invoke::RoundRobin,
-            },
+            matching: reg.match_policy,
+            invoke: reg.invocation_policy,
         };
         if !fits(&entry.frame(id, callee as u64, claim)) {
             return Err(Error::new("registration is too large to replicate to the cluster"));
@@ -514,8 +536,8 @@ impl LocalRealm {
                 id,
                 &entry.realm,
                 &entry.procedure,
-                entry.matching,
-                entry.invoke,
+                wire_match(entry.matching),
+                wire_invoke(entry.invoke),
                 |_| {},
             )
             .map_err(|e| Error::new(e.to_string()))?;
@@ -546,7 +568,7 @@ impl LocalRealm {
         let entry = Interest {
             realm: self.name.clone(),
             topic: sub.topic.clone(),
-            matching: matching(sub.match_policy),
+            matching: sub.match_policy,
         };
         if !fits(&entry.frame(id)) {
             tracing::warn!("cluster: topic {} is too large to replicate", sub.topic);

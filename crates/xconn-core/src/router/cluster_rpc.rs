@@ -1,7 +1,7 @@
 use super::*;
 use crate::cluster::state::Update;
 use wampproto::messages::{interrupt::Interrupt, invocation::Invocation};
-use xconn_cluster::wire::{Invoke, Match};
+use wampproto::{dealer::InvocationPolicy, routing::MatchPolicy};
 
 pub(super) async fn register(
     realm: &Arc<RwLock<Realm>>,
@@ -66,16 +66,16 @@ impl Realm {
                     cluster.remote.insert(session, node);
                 }
                 let matching = match entry.matching {
-                    Match::Exact => "exact",
-                    Match::Prefix => "prefix",
-                    Match::Wildcard => "wildcard",
+                    MatchPolicy::Exact => "exact",
+                    MatchPolicy::Prefix => "prefix",
+                    MatchPolicy::Wildcard => "wildcard",
                 };
                 let invoke = match entry.invoke {
-                    Invoke::Single => "single",
-                    Invoke::First => "first",
-                    Invoke::Last => "last",
-                    Invoke::RoundRobin => "roundrobin",
-                    Invoke::Random => "random",
+                    InvocationPolicy::Single => "single",
+                    InvocationPolicy::First => "first",
+                    InvocationPolicy::Last => "last",
+                    InvocationPolicy::RoundRobin => "roundrobin",
+                    InvocationPolicy::Random => "random",
                 };
                 let register = Register {
                     request_id: 0,
