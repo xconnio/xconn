@@ -388,7 +388,7 @@ controller:
   tls: {cert: tls-cert.pem, key: tls-key.pem}
   database: controller.db
   administrators:
-    ops: '<64 hexadecimal digits from the administrator public key>'
+    ops: {public_key: '<64 hexadecimal digits from the administrator public key>'}
 ```
 
 Keep the node reservations in `state_dir` alongside the database on persistent storage.
