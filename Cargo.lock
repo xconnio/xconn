@@ -4158,6 +4158,11 @@ dependencies = [
 [[package]]
 name = "xconn-cluster"
 version = "0.10.0"
+dependencies = [
+ "hmac 0.13.0",
+ "sha2 0.11.3",
+ "zeroize",
+]
 
 [[package]]
 name = "xconn-core"
