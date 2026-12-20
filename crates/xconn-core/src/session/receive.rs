@@ -1,6 +1,6 @@
 use super::{
-    EventContext, Handler, InvocationContext, Pending, PendingAction, ReplySender, Session, State, SubscriptionHandler,
-    Task,
+    Cancellation, EventContext, Handler, InvocationContext, Pending, PendingAction, ReplySender, Session, State,
+    SubscriptionHandler, Task,
 };
 use crate::{Error, Event, Invocation, RpcResult, SessionDetails, peer::Peer};
 use futures_util::FutureExt;
@@ -51,6 +51,16 @@ fn spawn_callback(future: impl Future<Output = ()> + Send + 'static) {
 
     if future.as_mut().now_or_never().is_none() {
         tokio::spawn(future);
+    }
+}
+
+// Not `tokio::select!`: it returns `Pending` once the task's cooperative budget
+// is used up, before the handler starts, so a busy receive loop would start the
+// handler on a spawned task, possibly after later messages.
+async fn until_cancelled(invoke: impl Future<Output = RpcResult>, cancelled: &Cancellation) -> RpcResult {
+    match futures_util::future::select(std::pin::pin!(invoke), std::pin::pin!(cancelled.wait())).await {
+        futures_util::future::Either::Left((response, _)) => response,
+        futures_util::future::Either::Right(((), _)) => RpcResult::error("wamp.error.canceled"),
     }
 }
 
@@ -327,11 +337,7 @@ impl Session {
                         Handler::Context(handler) => handler(context).await,
                     }
                 };
-                let response = tokio::select! {
-                    biased;
-                    response = invoke => response,
-                    _ = cancelled.wait() => RpcResult::error("wamp.error.canceled"),
-                };
+                let response = until_cancelled(invoke, &cancelled).await;
 
                 if let Some(kill) = cancelled.get() {
                     // kill requires acknowledgement; killnowait and connection
@@ -402,5 +408,34 @@ impl Session {
         }
 
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cancellation, spawn_callback, until_cancelled};
+    use crate::RpcResult;
+    use futures_util::FutureExt;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[tokio::test]
+    async fn invocations_start_inline_after_the_budget_runs_out() {
+        while tokio::task::coop::consume_budget().now_or_never().is_some() {}
+        assert!(!tokio::task::coop::has_budget_remaining());
+
+        let started = Arc::new(AtomicBool::new(false));
+        let flag = started.clone();
+        let cancelled = Cancellation::default();
+        spawn_callback(async move {
+            let invoke = async {
+                flag.store(true, Ordering::SeqCst);
+                RpcResult::no_result()
+            };
+            until_cancelled(invoke, &cancelled).await;
+        });
+        assert!(started.load(Ordering::SeqCst), "the handler did not start inline");
     }
 }
