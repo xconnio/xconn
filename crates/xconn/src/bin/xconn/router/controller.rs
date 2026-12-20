@@ -34,11 +34,17 @@ struct Controller {
     state_dir: Option<PathBuf>,
     database: Option<PathBuf>,
     #[serde(default)]
-    administrators: HashMap<String, String>,
+    administrators: HashMap<String, Administrator>,
     #[serde(default)]
     clusters: HashMap<String, Cluster>,
     #[serde(default)]
     routers: HashMap<String, Node>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Administrator {
+    public_key: String,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +115,7 @@ pub(super) async fn run(text: &str, base: &Path, serve: bool) -> Result<()> {
         if !cfg.routers.is_empty() || !cfg.clusters.is_empty() || cfg.administrators.is_empty() {
             return Err("database mode needs administrators and excludes static inventory".into());
         }
-        for (id, key) in &cfg.administrators {
+        for (id, Administrator { public_key: key }) in &cfg.administrators {
             if !agent::valid_id(id)
                 || key.len() != 64
                 || !key.bytes().all(|b| b.is_ascii_hexdigit())

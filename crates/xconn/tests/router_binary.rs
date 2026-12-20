@@ -3012,7 +3012,8 @@ async fn identical_cluster_replicas_route_without_a_peer_list() {
 }
 
 const DATABASE: &str = "database: control.db
-administrators: {ops: 'ADMIN_KEY'}
+administrators:
+  ops: {public_key: 'ADMIN_KEY'}
 ";
 
 #[tokio::test]
