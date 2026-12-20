@@ -1,7 +1,7 @@
 //! Link handshake: both sides prove they know the cluster secret before any state is shared.
 //!
 //! ```text
-//! dialer (lower node ID)                  acceptor
+//! dialer                                  acceptor
 //!   MAGIC, Hello(nonce A)          →
 //!                                  ←      MAGIC, Welcome(nonce B, mac = HMAC(secret, "welcome" ‖ T))
 //!   Auth(mac = HMAC(secret, "auth" ‖ T)) →
@@ -44,7 +44,7 @@ pub enum Error {
     Cluster,
     /// The peer's MAC is wrong: it does not know the secret, or a field was changed in transit.
     Mac,
-    /// The peer has this node's ID, or broke the rule that the lower node ID dials.
+    /// The peer has this node's ID, or is not the node the dialer expected.
     Node(u16),
     /// The peer announced a frame limit below [`MIN_MAX_FRAME`].
     MaxFrame(u64),
@@ -286,7 +286,7 @@ impl<'a> Handshake<'a> {
                 if cluster != local.cluster {
                     return Err(Error::Cluster);
                 }
-                if node >= local.node {
+                if node == local.node {
                     return Err(Error::Node(node));
                 }
                 let dialer = peer(node, incarnation, features, max_frame)?;
@@ -322,7 +322,7 @@ impl<'a> Handshake<'a> {
                     max_frame,
                 },
             ) => {
-                if node <= local.node || expect.is_some_and(|expect| expect != node) {
+                if node == local.node || expect.is_some_and(|expect| expect != node) {
                     return Err(Error::Node(node));
                 }
                 let acceptor = peer(node, incarnation, features, max_frame)?;

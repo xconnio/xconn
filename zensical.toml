@@ -45,6 +45,7 @@ nav = [
     { "Probing" = "probe.md" },
     { "Service bridges" = "services.md" },
     { "Subscription guards" = "subscription-guards.md" },
+    { "Cluster links" = "cluster.md" },
   ] },
   { "Reference" = [
     { "Sending requests" = "fluent-api.md" },

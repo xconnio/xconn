@@ -2,8 +2,8 @@
 //!
 //! The async API lives at the crate root. Enable the `sync` feature for blocking
 //! APIs in the `sync` module. Optional features enable the
-//! QUIC, WebTransport and yamux transports, RPC byte streams, and connectivity
-//! services.
+//! QUIC, WebTransport and yamux transports, RPC byte streams, connectivity
+//! services, and links between the routers of a cluster.
 pub mod client;
 pub mod joiner;
 pub mod peer;
@@ -26,6 +26,9 @@ pub mod requests;
 
 #[cfg(feature = "services")]
 pub mod services;
+
+#[cfg(feature = "cluster")]
+pub mod cluster;
 
 #[cfg(feature = "rpc-streams")]
 mod rpc_streams;

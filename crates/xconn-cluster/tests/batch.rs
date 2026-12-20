@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use std::io::IoSlice;
-use xconn_cluster::batch::{Batch, INLINE_MAX};
+use xconn_cluster::batch::{Batch, INLINE_MAX, MAX_PINNED};
 use xconn_cluster::wire::{Call, Codec, Error, Frame, Payload, Sid, encode};
 
 fn payload(data: &[u8]) -> Payload<'_> {
@@ -132,6 +132,25 @@ fn a_payload_at_the_threshold_is_referenced() {
     let mut batch = Batch::new();
     batch.push(&result(&source[..INLINE_MAX - 1]), &source).unwrap();
     batch.push(&result(&source), &source).unwrap();
+    let mut slices = [IoSlice::new(&[]); 4];
+    assert_eq!(batch.slices(&mut slices), 2);
+    assert_eq!(slices[1].as_ptr(), source.as_ptr());
+}
+
+#[test]
+fn a_payload_much_smaller_than_its_source_is_copied() {
+    // A 300-byte payload must not keep a whole 64 KiB receive buffer alive.
+    let source = Bytes::from(vec![7u8; 64 * 1024]);
+    let mut batch = Batch::new();
+    batch.push(&result(&source[..300]), &source).unwrap();
+    {
+        let mut slices = [IoSlice::new(&[]); 4];
+        assert_eq!(batch.slices(&mut slices), 1);
+        assert_ne!(slices[0].as_ptr(), source.as_ptr());
+    }
+    // At 1/MAX_PINNED of the source it is kept by reference.
+    let quarter = source.len() / MAX_PINNED;
+    batch.push(&result(&source[..quarter]), &source).unwrap();
     let mut slices = [IoSlice::new(&[]); 4];
     assert_eq!(batch.slices(&mut slices), 2);
     assert_eq!(slices[1].as_ptr(), source.as_ptr());
