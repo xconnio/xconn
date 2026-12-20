@@ -469,7 +469,7 @@ pub struct Authenticators {
     cryptosign: Vec<Credential>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Credential {
     authid: String,
@@ -1311,6 +1311,16 @@ impl Credential {
 }
 
 impl Authenticators {
+    pub(super) fn add_agent(&mut self, realm: &str, id: &str, role: String, key: String) {
+        self.cryptosign.push(Credential {
+            authid: id.into(),
+            realm: realm.into(),
+            role,
+            authorized_keys: vec![key],
+            ..Default::default()
+        });
+    }
+
     fn extend(&mut self, other: Self) {
         self.anonymous.extend(other.anonymous);
         self.ticket.extend(other.ticket);

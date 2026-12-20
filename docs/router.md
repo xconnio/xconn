@@ -194,3 +194,66 @@ the application runtime. Controller disconnects leave that runtime and its
 direct cluster links running. The agent reconnects with backoff and registers
 again. Process restarts require fresh provisioning. A managed bootstrap
 cannot also contain local application settings.
+
+### Run the controller
+
+Run `xconn controller -c controller.yaml` with a TLS certificate valid for
+the host in the bootstrap URL. Put the public key corresponding to the
+agent's private key in the inventory. Each agent needs a unique key.
+
+```yaml
+version: '1'
+listen: 0.0.0.0:8443
+realm: infrastructure
+tls:
+  cert: controller-cert.pem
+  key: controller-key.pem
+routers:
+  edge1:
+    public_key: '<64 hexadecimal digits from router.pub>'
+    desired: edge1.yaml
+```
+
+The controller hosts an embedded WAMP realm over WSS with MessagePack.
+Cryptosign agents can register only their own four procedures. Only the
+local controller session can call them. Restart the controller to change
+the inventory, TLS files or listener. Paths in this inventory resolve
+relative to the controller file.
+
+Provision a router by writing its desired file, even while it is offline.
+For example, `edge1.yaml` can contain a loopback listener for testing.
+
+```yaml
+revision: 1
+config: |
+  version: '1'
+  listen:
+    rawsocket: 127.0.0.1:8081
+  realms:
+    demo:
+      anonymous_role: guest
+      roles:
+        guest:
+          - uri: ''
+            allow: [call, register]
+```
+
+The block scalar holds a complete standalone router document. Paths inside
+it refer to files on the agent host. Install private keys and cluster
+secrets there before provisioning. Protect desired files as credentials.
+Anyone who can edit them has administrative access to those routers.
+
+Use a single writer and persistent storage. Replace the whole file by
+atomic rename and increase the revision on each change, including rollback.
+The controller reads each file and checks the agent's revision once per
+second after the previous attempt completes. It retries failed applications
+and logs state changes. A missing file leaves a running router alone.
+A rejected revision leaves the previous runtime active. Correct the file
+with a higher revision. After a controller restart the service reads the
+same files and resubmits each revision for idempotent verification.
+
+The files are the only durable desired state. There is no replicated store
+or persistent revision history. Keep backups and avoid reverting the files
+when restarting both sides. Application sessions and direct XCL links keep
+working while the controller is down. A newly started agent waits for the
+controller before opening application listeners.

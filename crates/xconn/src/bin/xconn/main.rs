@@ -26,6 +26,7 @@ Router:
   init       Create a router configuration
   validate   Validate the router configuration
   serve      Run the router
+  controller Run the WAMP controller
 
 Utilities:
   keygen     Generate a cryptosign key pair

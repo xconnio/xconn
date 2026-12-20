@@ -73,8 +73,12 @@ async fn start(file: &std::path::Path) -> (tokio::process::Child, String) {
 type RouterLogs = tokio::io::Lines<BufReader<tokio::process::ChildStderr>>;
 
 fn spawn_router(file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
+    spawn_service("serve", file)
+}
+
+fn spawn_service(service: &str, file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
-    command.args(["serve", "--config"]).arg(file);
+    command.args([service, "--config"]).arg(file);
     let mut child = command
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -2636,4 +2640,149 @@ controller:
     let session = client(Box::new(Codec::Json)).connect(&endpoint, "realm").await.unwrap();
     session.ping(Duration::from_secs(2)).await.unwrap();
     agent.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn controller_reconciles_after_restart_while_xcl_keeps_routing() {
+    tokio::time::timeout(Duration::from_secs(40), async {
+        let files = Files::new();
+        let dir = &files.0;
+        let path = dir.join("controller.yaml");
+        assert!(
+            std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+                .args(["init", "-c"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let first_key = std::fs::read_to_string(dir.join("router.pub")).unwrap();
+        let (second_key, private) = wampproto::authenticators::cryptosign::generate_cryptosign_keypair().unwrap();
+        std::fs::write(dir.join("second.key"), private).unwrap();
+        std::fs::write(dir.join("cluster.key"), [17; 32]).unwrap();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "version: '1'
+listen: {addr}
+realm: infra
+tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+routers:
+  first: {{public_key: '{}', desired: first.yaml}}
+  second: {{public_key: '{second_key}', desired: second.yaml}}
+",
+                first_key.trim()
+            ),
+        )
+        .unwrap();
+        drop(socket);
+        let (mut controller, mut logs) = spawn_service("controller", &path);
+        while !next_router_log(&mut logs).await.contains("Controller ready") {}
+        let spawn = |id: &str, key: &str| {
+            let file = dir.join(format!("{id}-agent.yaml"));
+            std::fs::write(
+                &file,
+                format!(
+                    "version: '1'
+controller:
+  url: wss://{addr}/ws
+  realm: infra
+  id: {id}
+  key: {key}
+  ca_cert: tls-cert.pem
+"
+                ),
+            )
+            .unwrap();
+            spawn_router(&file)
+        };
+        let provision = |id: &str, node: u16, peers: &str, revision: u64| {
+            let yaml = format!(
+                "version: '1'
+listen:
+  rawsocket: 127.0.0.1:0
+cluster:
+  node: {node}
+  name: test
+  listen: 127.0.0.1:0
+  secret_file: cluster.key
+  peers: {peers}
+{REALM}"
+            );
+            std::fs::write(
+                dir.join(format!("{id}.yaml")),
+                serde_json::json!({"revision":revision,"config":yaml}).to_string(),
+            )
+            .unwrap();
+        };
+        provision("second", 2, "[]", 1);
+        let (mut impostor, mut denied) = spawn("second", "router.key");
+        let failure = next_router_log(&mut denied).await;
+        assert!(failure.contains("Controller connection failed"), "{failure}");
+        impostor.kill().await.unwrap();
+        let (mut second, mut logs) = spawn("second", "second.key");
+        let mut cluster = None;
+        let mut endpoint = None;
+        loop {
+            let line = next_router_log(&mut logs).await;
+            if let Some((_, address)) = line.split_once(" INFO Cluster listening on ") {
+                cluster = Some(address.to_owned());
+            }
+            if let Some((_, address)) = listener_address(&line) {
+                endpoint = Some(address.to_owned());
+            }
+            if line.contains("Applied router revision 1") {
+                break;
+            }
+        }
+        let callee = client(Box::new(Codec::Json))
+            .connect(&endpoint.unwrap(), "realm")
+            .await
+            .unwrap();
+        assert!(
+            callee
+                .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
+        let peers = format!("[{{node: 2, address: '{}'}}]", cluster.unwrap());
+        provision("first", 1, &peers, 1);
+        let (mut first, mut logs) = spawn("first", "router.key");
+        let url = loop {
+            let line = next_router_log(&mut logs).await;
+            if let Some((_, address)) = listener_address(&line) {
+                break address.to_owned();
+            }
+        };
+        let caller = client(Box::new(Codec::Json)).connect(&url, "realm").await.unwrap();
+        let echo = || async {
+            let reply = caller.call("echo").arg("hello").send().await.unwrap();
+            if let Some(error) = reply.error {
+                assert_eq!(error.uri, "wamp.error.no_such_procedure");
+                return false;
+            }
+            assert_eq!(reply.args.unwrap(), [Value::Str("hello".into())]);
+            true
+        };
+        while !echo().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        controller.kill().await.unwrap();
+        assert!(echo().await);
+        provision("first", 1, &peers, 2);
+        let (mut restarted, _controller_logs) = spawn_service("controller", &path);
+        while !next_router_log(&mut logs).await.contains("Applied router revision 2") {}
+        assert!(echo().await);
+        first.kill().await.unwrap();
+        second.kill().await.unwrap();
+        restarted.kill().await.unwrap();
+    })
+    .await
+    .unwrap();
 }
