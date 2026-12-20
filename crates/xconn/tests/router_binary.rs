@@ -2401,3 +2401,57 @@ fn validate_checks_cluster_settings_without_binding() {
     let result = check(1);
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_preserves_unmodified_sessions_and_rejects_a_busy_listener() {
+    let files = Files::new();
+    let path = files.config("rawsocket", "json");
+    let initial = std::fs::read_to_string(&path).unwrap();
+    let (mut child, mut lines) = spawn_router(&path);
+    let mut endpoint = None;
+    loop {
+        let line = next_router_log(&mut lines).await;
+        if let Some((_, address)) = listener_address(&line) {
+            endpoint = Some(address.to_owned());
+        }
+        if line.contains("Router ready") {
+            break;
+        }
+    }
+    let url = endpoint.unwrap();
+    let session = client(Box::new(Codec::Json)).connect(&url, "realm").await.unwrap();
+    let reload = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        assert!(
+            std::process::Command::new("kill")
+                .args(["-HUP", &child.id().unwrap().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    reload(
+        &initial
+            .replace(
+                "listen:",
+                &format!("listen:\n  websocket: {}", busy.local_addr().unwrap()),
+            )
+            .replace("  realm:", "  other:"),
+    );
+    while !next_router_log(&mut lines).await.contains("reload rejected") {}
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    let updated = initial.clone() + &REALM.replace("realms:\n", "").replace("  realm:", "  other:");
+    reload(&updated);
+    while !next_router_log(&mut lines).await.contains("Applied router revision 2") {}
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    let other = client(Box::new(Codec::Json)).connect(&url, "other").await.unwrap();
+    reload(&initial);
+    while !next_router_log(&mut lines).await.contains("Applied router revision 3") {}
+    tokio::time::timeout(Duration::from_secs(3), other.wait_disconnect())
+        .await
+        .unwrap();
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    child.kill().await.unwrap();
+}

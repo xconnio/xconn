@@ -1,6 +1,7 @@
 mod attempts;
 mod cert_hash;
 mod config;
+mod desired;
 mod iam;
 mod init;
 mod listener;
@@ -8,7 +9,8 @@ mod logging;
 mod runtime;
 
 use clap::Subcommand;
-use config::{Config, Result};
+use config::Result;
+use desired::Desired;
 use runtime::Runtime;
 use std::path::{Path, PathBuf};
 
@@ -50,14 +52,8 @@ pub async fn run(command: Command) -> Result<()> {
         return init::run(file);
     }
 
-    let mut config = Config::load(file)?;
-    // Check includes TLS parsing and key/certificate matching, without binding.
-    for transport in &config.transports {
-        if let Some(tls) = &transport.tls {
-            listener::tls_config(tls)?;
-        }
-    }
-
+    let mut desired = Desired::load(file, 1)?;
+    let config = &mut desired.config;
     let Command::Serve { log_level, .. } = &command else {
         if let Some(cluster) = config.cluster.take() {
             cluster.validate()?;
@@ -73,21 +69,47 @@ pub async fn run(command: Command) -> Result<()> {
     logging::init(level)?;
 
     let config_path = std::path::absolute(file)?;
-    let (runtime, connect) = Runtime::start(&mut config).await?;
+    let (mut runtime, connect) = Runtime::start(&mut desired).await?;
     let shutdown = shutdown_signal()?;
-    config.log_realms();
+    desired.config.log_realms();
     let path = config_path.display();
     tracing::info!(target: logging::LIFECYCLE, config = %path, "Router ready (config {path})");
     if let Some(connect) = &connect {
         tracing::info!(target: logging::LIFECYCLE, "Try it: xconn register example.echo {connect}");
         tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
     }
-    let result = shutdown.await;
+    drop(desired);
+    let result = serve(&mut runtime, &config_path, shutdown).await;
 
     runtime.shutdown().await;
 
     tracing::info!(target: logging::LIFECYCLE, "Router stopped");
     result
+}
+
+async fn serve(runtime: &mut Runtime, path: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut reload = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                result = &mut shutdown => return result,
+                _ = reload.recv() => {}
+            }
+            let next = runtime.snapshot.revision + 1;
+            let result = async { runtime.apply(Desired::load(path, next)?).await }.await;
+            match result {
+                Ok(()) => tracing::info!(target: logging::LIFECYCLE, "Applied router revision {next}"),
+                Err(err) => tracing::warn!(target: logging::LIFECYCLE, "Router reload rejected: {err}"),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (runtime, path);
+        shutdown.await
+    }
 }
 
 fn default_config(initializing: bool) -> Result<&'static Path> {

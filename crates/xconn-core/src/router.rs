@@ -1193,6 +1193,7 @@ pub const ROUTER_AUTH_METHOD: &str = "router";
 
 #[derive(Clone, Default)]
 pub struct Router {
+    admission: Option<tokio::sync::watch::Receiver<bool>>,
     #[cfg(feature = "cluster")]
     cluster: Option<Arc<crate::cluster::state::Replication>>,
     max_pending_handshakes: Option<usize>,
@@ -1472,6 +1473,15 @@ impl Router {
         Ok(Session::new(details, peer, serializer))
     }
 
+    /// Return a clone for staged listeners. New connections wait until the sender
+    /// publishes true. Dropping the sender first rejects all pending handshakes.
+    pub fn staged(&self) -> (Self, tokio::sync::watch::Sender<bool>) {
+        let (activate, gate) = tokio::sync::watch::channel(false);
+        let mut pending = self.clone();
+        pending.admission = Some(gate);
+        (pending, activate)
+    }
+
     pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
         self.accept_with_permit(peer, serializer, None).await
     }
@@ -1513,6 +1523,15 @@ impl Router {
         transport: SessionTransport,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
+        if let Some(gate) = &self.admission
+            && !*gate.borrow()
+        {
+            let mut gate = gate.clone();
+            if gate.wait_for(|active| *active).await.is_err() {
+                let _ = peer.close().await;
+                return Err(Error::new("listener activation cancelled"));
+            }
+        }
         let peer: Arc<dyn Peer> = peer.into();
         // Release the handshake future before parking the long-lived connection task.
         let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref())).await;

@@ -294,7 +294,8 @@ impl Cluster {
     /// it owns. Independently authenticated inbound links remain allowed.
     pub fn update_peers(&self, peers: Vec<ClusterPeer>) -> Result<(), Error> {
         validate_peers(self.shared.node, &peers)?;
-        self.peers.send(peers).map_err(|_| Error::new("cluster stopped"))
+        self.peers.send_replace(peers);
+        Ok(())
     }
 
     /// The open link to `node`.
