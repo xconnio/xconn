@@ -96,3 +96,18 @@ nodes do not dial again at the same moment.
 `Cluster::shutdown` sends the frames already queued on each link, then a
 `Goodbye`, and closes the links. Links that do not close within 2 seconds are
 closed at once. Dropping the `Cluster` closes the links without a goodbye.
+
+## Router state
+
+Use `Router::clustered(config).await?` to create a router and its cluster
+handle. Add realms as usual and keep the handle alive. Each link starts with
+a snapshot of local sessions, registrations and topic interests. Changes
+follow in order. Aliases use the realm's original name. Session IDs must be
+unique across the node. A shared registration has one entry per callee and
+a topic interest lasts until its last subscriber leaves.
+
+`router.peer_state(node)` copies a peer's state after its snapshot completes.
+A disconnect removes the state immediately and reconnecting starts a fresh
+snapshot. Only direct peers exchange state. Configure each pair of nodes.
+Size the link queue so four times `max_queued_bytes` holds the initial snapshot. Session metadata includes
+authentication extras, so use a trusted network or an encrypted tunnel.

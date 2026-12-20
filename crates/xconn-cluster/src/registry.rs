@@ -342,7 +342,8 @@ impl Registry {
         }
     }
 
-    fn next_id(&mut self) -> u64 {
+    /// Allocate a node-qualified ID for a local registration without a claim.
+    pub fn next_id(&mut self) -> u64 {
         loop {
             self.counter += 1;
             let mut id = self.counter << 10 | u64::from(self.node);

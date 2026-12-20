@@ -294,6 +294,8 @@ struct Client {
 }
 
 struct Realm {
+    #[cfg(feature = "cluster")]
+    cluster: Option<crate::cluster::state::LocalRealm>,
     #[cfg(feature = "rpc-streams")]
     rpc_streams: Arc<super::rpc_streams::Registry>,
     config: RealmConfig,
@@ -337,6 +339,8 @@ impl Realm {
         );
         dealer.add_session(router).expect("the dealer has no sessions yet");
         let mut realm = Self {
+            #[cfg(feature = "cluster")]
+            cluster: None,
             #[cfg(feature = "rpc-streams")]
             rpc_streams: Arc::new(super::rpc_streams::Registry::default()),
             config,
@@ -577,6 +581,10 @@ impl Realm {
         self.guards.remove(|guard| guard.session == id);
         let subscriptions = self.broker.remove_session(id).unwrap_or_default();
         let (messages, registrations) = self.dealer.remove_session(id).unwrap_or_default();
+        #[cfg(feature = "cluster")]
+        if let Some(cluster) = &mut self.cluster {
+            cluster.leave(id, &registrations, &subscriptions);
+        }
         let updates = self
             .probes
             .remove_session(id, registrations, subscriptions, &self.broker);
@@ -736,14 +744,32 @@ impl Realm {
                 Ok(Dispatch::Continue)
             }
             34 => {
+                // The last subscriber's topic interest, removed from the cluster once the broker
+                // has unsubscribed it.
+                #[cfg(feature = "cluster")]
+                let mut last_interest = None;
                 if let Some(unsubscribe) = msg.as_any().downcast_ref::<Unsubscribe>()
                     && let Some(subscription) = self.broker.subscription(unsubscribe.subscription_id)
                     && subscription.subscribers.contains(&id)
                 {
+                    #[cfg(feature = "cluster")]
+                    if subscription.subscribers.len() == 1 {
+                        last_interest = Some(subscription.id);
+                    }
                     let updates = self.probes.leave(id, subscription.into(), &self.broker);
                     self.notify_watches(updates);
                 }
                 let routed = self.broker.receive_message(id, msg.as_ref())?;
+                #[cfg(feature = "cluster")]
+                if let Some(subscription) = last_interest
+                    && let Some(cluster) = &mut self.cluster
+                    && routed
+                        .message
+                        .as_any()
+                        .is::<wampproto::messages::unsubscribed::Unsubscribed>()
+                {
+                    cluster.unsubscribe(subscription);
+                }
                 self.deliver_shared(routed.recipient, routed.message.into())?;
                 Ok(Dispatch::Continue)
             }
@@ -807,6 +833,10 @@ impl Realm {
         if let Some(registered) = routed.message.as_any().downcast_ref::<Registered>()
             && let Some(registration) = self.dealer.find_registration(registered.registration_id)
         {
+            #[cfg(feature = "cluster")]
+            if let Some(cluster) = &mut self.cluster {
+                cluster.register(id, registration);
+            }
             let updates = self.probes.join(registration.into(), &self.broker);
             self.notify_watches(updates);
             if let Some((uri, policy, _)) = pattern {
@@ -818,6 +848,12 @@ impl Realm {
                 });
             }
         } else if routed.message.as_any().is::<Unregistered>() {
+            #[cfg(feature = "cluster")]
+            if let Some(cluster) = &mut self.cluster
+                && let Some(reg) = unregister
+            {
+                cluster.unregister(id, reg, self.dealer.find_registration(reg).is_none());
+            }
             self.guards
                 .remove(|guard| guard.session == id && Some(guard.registration) == unregister);
         }
@@ -846,6 +882,10 @@ impl Realm {
         if let Some(subscribed) = routed.message.as_any().downcast_ref::<Subscribed>()
             && let Some(subscription) = self.broker.subscription(subscribed.subscription_id)
         {
+            #[cfg(feature = "cluster")]
+            if let Some(cluster) = &mut self.cluster {
+                cluster.subscribe(subscription);
+            }
             let updates = self.probes.join(subscription.into(), &self.broker);
             self.notify_watches(updates);
         }
@@ -1076,6 +1116,8 @@ pub const ROUTER_AUTH_METHOD: &str = "router";
 
 #[derive(Clone, Default)]
 pub struct Router {
+    #[cfg(feature = "cluster")]
+    cluster: Option<Arc<crate::cluster::state::Replication>>,
     max_pending_handshakes: Option<usize>,
     keepalive: Option<(Duration, Duration)>,
     slow_consumer_limits: SlowConsumerLimits,
@@ -1152,6 +1194,27 @@ impl Router {
         Self::default()
     }
 
+    #[cfg(feature = "cluster")]
+    /// Start a router with replicated state. Keep the returned cluster alive to run its links.
+    pub async fn clustered(config: crate::cluster::ClusterConfig) -> Result<(Self, crate::cluster::Cluster), Error> {
+        let incarnation = crate::cluster::new_incarnation()?;
+        let state = Arc::new(crate::cluster::state::Replication::new(config.node, incarnation)?);
+        let cluster = crate::cluster::Cluster::start_with_incarnation(config, state.clone(), incarnation).await?;
+        Ok((
+            Self {
+                cluster: Some(state),
+                ..Self::default()
+            },
+            cluster,
+        ))
+    }
+
+    #[cfg(feature = "cluster")]
+    /// Copy the last synchronized state of a connected peer for inspection.
+    pub fn peer_state(&self, node: u16) -> Option<crate::cluster::NodeState> {
+        self.cluster.as_ref()?.snapshot(node)
+    }
+
     pub fn add_realm(&self, name: impl Into<String>, config: RealmConfig) -> Result<(), Error> {
         self.insert_realm(name.into(), config, false, None)
     }
@@ -1206,6 +1269,10 @@ impl Router {
         }
         let managed_name = managed.then(|| name.clone());
         let mut realm = Realm::new(config, managed_name);
+        #[cfg(feature = "cluster")]
+        if let Some(cluster) = &self.cluster {
+            realm.cluster = Some(cluster.realm(&name));
+        }
         realm.async_authenticator = authenticator;
         realms.insert(name, Arc::new(RwLock::new(realm)));
         Ok(())
@@ -1522,6 +1589,14 @@ impl Router {
                     return Err(err.into());
                 }
 
+                #[cfg(feature = "cluster")]
+                if let Some(cluster) = &realm.cluster
+                    && let Err(error) = cluster.join(&details)
+                {
+                    let _ = realm.dealer.remove_session(id);
+                    let _ = realm.broker.remove_session(id);
+                    return Err(error);
+                }
                 #[cfg(feature = "rpc-streams")]
                 if let Some(streams) = transport.streams.or_else(|| peer.streams()) {
                     realm.rpc_streams.bind(id, streams);
