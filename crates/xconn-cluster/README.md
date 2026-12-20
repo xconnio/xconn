@@ -8,3 +8,8 @@ with LEB128 varint fields in a fixed order, string handles, flag bits for
 optional fields, and the client payload last, copied without being decoded.
 Decoding borrows strings and payload bytes from the input and reports an
 incomplete frame as `Ok(None)`.
+
+`handshake` authenticates a new link: both sides prove they know the cluster
+secret with HMAC-SHA256 over a transcript of both nonces and both sides' node
+ID, incarnation, features and frame limit. `liveness` decides when an idle
+link sends `Ping` and when a silent one is dead.
