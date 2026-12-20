@@ -53,23 +53,23 @@ const READ_BUFFER: usize = 64 * 1024;
 /// An address to dial, with the node ID expected there when it is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClusterPeer {
-    pub addr: String,
+    pub address: String,
     /// The handshake fails when another node answers.
     pub node: Option<u16>,
 }
 
 impl ClusterPeer {
     /// An address whose node ID is learned from the handshake.
-    pub fn new(addr: impl Into<String>) -> Self {
+    pub fn new(address: impl Into<String>) -> Self {
         Self {
-            addr: addr.into(),
+            address: address.into(),
             node: None,
         }
     }
 
-    pub fn with_node(addr: impl Into<String>, node: u16) -> Self {
+    pub fn with_node(address: impl Into<String>, node: u16) -> Self {
         Self {
-            addr: addr.into(),
+            address: address.into(),
             node: Some(node),
         }
     }
@@ -79,7 +79,7 @@ pub struct ClusterConfig {
     /// 1 to 1023, unique in the cluster.
     pub node: u16,
     /// Nodes only link with nodes of the same cluster name.
-    pub cluster: String,
+    pub name: String,
     /// Shared by all nodes, at least 32 random bytes.
     pub secret: Vec<u8>,
     /// The address cluster links are accepted on, separate from client listeners.
@@ -123,12 +123,12 @@ impl ClusterConfig {
     /// Check a configuration without opening any sockets.
     pub fn validate(&self) -> Result<(), Error> {
         self.check()?;
-        self.local(1, self.cluster.clone(), self.secret.clone()).map(|_| ())
+        self.local(1, self.name.clone(), self.secret.clone()).map(|_| ())
     }
 
     fn prepare(&mut self, incarnation: u64) -> Result<(Local, usize), Error> {
         let max_frame = self.check()?;
-        let cluster = std::mem::take(&mut self.cluster);
+        let cluster = std::mem::take(&mut self.name);
         let secret = std::mem::take(&mut self.secret);
         Ok((self.local(incarnation, cluster, secret)?, max_frame))
     }
@@ -152,10 +152,10 @@ impl ClusterConfig {
         usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))
     }
 
-    pub fn new(node: u16, cluster: impl Into<String>, secret: Vec<u8>, listen: SocketAddr) -> Self {
+    pub fn new(node: u16, name: impl Into<String>, secret: Vec<u8>, listen: SocketAddr) -> Self {
         Self {
             node,
-            cluster: cluster.into(),
+            name: name.into(),
             secret,
             listen,
             peers: Vec::new(),
@@ -306,8 +306,8 @@ impl Cluster {
         Ok(())
     }
 
-    /// Configured outbound node IDs with a live XCL link.
-    pub fn connected_targets(&self) -> Vec<u16> {
+    /// Node IDs of configured peers with an open link.
+    pub fn connected_peers(&self) -> Vec<u16> {
         self.peers
             .borrow()
             .iter()
@@ -393,7 +393,7 @@ async fn accept(shared: Arc<Shared>, mut stream: TcpStream, permit: OwnedSemapho
     }
 }
 
-/// Keep a link to the node at `peer.addr` while this node runs.
+/// Keep a link to the node at `peer.address` while this node runs.
 async fn dial_loop(shared: Arc<Shared>, peer: ClusterPeer) {
     let mut stop = shared.stop.clone();
     // The node at this address, once known: while it is linked, there is nothing to dial.
@@ -437,7 +437,7 @@ async fn dial_loop(shared: Arc<Shared>, peer: ClusterPeer) {
                     attempt = 0;
                 }
             }
-            Err(err) => tracing::debug!("cluster dial to {}: {err}", peer.addr),
+            Err(err) => tracing::debug!("cluster dial to {}: {err}", peer.address),
         }
         let delay = backoff(attempt, shared.reconnect);
         attempt = attempt.saturating_add(1);
@@ -450,7 +450,7 @@ async fn dial_loop(shared: Arc<Shared>, peer: ClusterPeer) {
 
 async fn dial(shared: &Shared, peer: &ClusterPeer) -> io::Result<(TcpStream, Peer, BytesMut)> {
     tokio::time::timeout(handshake::TIMEOUT, async {
-        let mut stream = TcpStream::connect(&peer.addr).await?;
+        let mut stream = TcpStream::connect(&peer.address).await?;
         stream.set_nodelay(true)?;
         let mut out = Vec::new();
         let handshake = Handshake::dial(&shared.local, peer.node, nonce()?, &mut out);

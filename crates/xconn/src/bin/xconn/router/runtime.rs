@@ -132,7 +132,7 @@ impl Runtime {
             .as_ref()
             .map(|cluster| {
                 cluster
-                    .connected_targets()
+                    .connected_peers()
                     .into_iter()
                     .map(|node| xconn::Value::UInt(node.into()))
                     .collect()
