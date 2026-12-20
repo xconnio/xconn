@@ -116,3 +116,25 @@ disconnects existing sessions in that realm. Other realms keep their sessions.
 Use the existing role, session and authentication methods for individual
 operations. Aliases and management-provisioned realms have their own lifecycle
 and cannot be replaced through the batch API.
+
+## Reload a running router
+
+On Unix, edit the configuration file passed to `xconn serve` and send the
+process `SIGHUP`. The router starts at revision 1. Each accepted reload
+advances its in-memory revision. Restore an earlier configuration and send
+the signal again to roll back the settings at a new revision.
+
+A reload can add and remove listeners, change cluster dial targets, and add,
+replace or remove standalone realms. A changed realm disconnects its clients
+so they authenticate against the new rules. Unchanged realms keep their
+sessions. Removing a TCP listener stops accepts. Existing sessions on that
+listener can continue until they leave or their realm closes.
+
+The router validates the configuration and binds new sockets before it
+switches realms. Staged listeners wait to admit WAMP sessions. A failed bind
+or rejected configuration leaves the previous revision active. Use a new
+address when changing a listener that cannot bind alongside the old one.
+
+Restart to change client limits, logging, management, IAM or its realm,
+cluster identity, cluster listener, secret or queue limits. Replacing TLS
+file contents at an unchanged path also requires a restart.

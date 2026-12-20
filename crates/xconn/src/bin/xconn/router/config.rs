@@ -227,7 +227,7 @@ struct User {
 }
 
 /// Parses YAML 1.2 (so `yes` is a string, not a boolean), with one-line errors.
-fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+pub(super) fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
     serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true }).map_err(|error| {
         error
             .render_with_options(serde_saphyr::render_options! {
@@ -524,11 +524,7 @@ pub fn valid_uri(value: &str) -> bool {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        Self::parse(&std::fs::read_to_string(path)?, path.parent().unwrap_or(Path::new(".")))
-    }
-
-    fn parse(text: &str, base: &Path) -> Result<Self> {
+    pub(super) fn parse(text: &str, base: &Path) -> Result<Self> {
         // Keys of the earlier format, even with no value, get an error naming what replaced them.
         let keys: HashMap<String, serde::de::IgnoredAny> = yaml(text)?;
         for (key, new) in [

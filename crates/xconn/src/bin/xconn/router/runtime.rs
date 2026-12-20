@@ -2,6 +2,7 @@
 //! with the CLI because it owns TLS, shared ports and platform-specific listener options.
 use super::{
     config::{self, Config, Result, Transport},
+    desired::{Desired, Snapshot},
     iam, listener, logging,
 };
 use xconn::{Router, cluster::Cluster, management::Management, router::ROUTER_AUTH_METHOD};
@@ -14,6 +15,7 @@ struct Bound {
 
 pub(super) struct Runtime {
     router: Router,
+    pub(super) snapshot: Snapshot,
     cluster: Option<Cluster>,
     listeners: Vec<Bound>,
     _management: Option<Management>,
@@ -21,7 +23,8 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub(super) async fn start(config: &mut Config) -> Result<(Self, Option<String>)> {
+    pub(super) async fn start(desired: &mut Desired) -> Result<(Self, Option<String>)> {
+        let config = &mut desired.config;
         let (router, cluster) = if let Some(settings) = config.cluster.take() {
             let (router, cluster) = xconn::Router::clustered(settings).await?;
             tracing::info!(target: logging::LIFECYCLE, "Cluster listening on {}", cluster.local_addr);
@@ -45,6 +48,7 @@ impl Runtime {
         };
 
         let mut runtime = Self {
+            snapshot: desired.snapshot.clone(),
             router,
             cluster,
             listeners: Vec::new(),
@@ -174,6 +178,69 @@ impl Runtime {
 
         Ok(connect)
     }
+    pub(super) async fn apply(&mut self, mut desired: Desired) -> Result<()> {
+        let change = self.snapshot.diff(&desired.snapshot)?;
+        if self.snapshot.revision == desired.snapshot.revision {
+            return Ok(());
+        }
+        let config = &mut desired.config;
+        let (mut add, _) = config.realm_configs()?;
+        add.retain(|name, _| change.install.contains(name));
+        let peers = if let Some(settings) = config.cluster.take() {
+            let peers = settings.peers.clone();
+            settings.validate()?;
+            Some(peers)
+        } else {
+            None
+        };
+
+        // All new listeners must bind before any current realm or listener changes.
+        let (staging, activate) = self.router.staged();
+        let mut staged = Vec::new();
+        let mut keep = vec![false; self.listeners.len()];
+        let shared = config.shared_udp_ports();
+        for (index, transport) in config.transports.iter().enumerate() {
+            if shared.values().any(|&i| i == index) {
+                continue;
+            }
+            let webtransport = shared.get(&index).map(|&i| &config.transports[i]);
+            if let Some((i, _)) = self
+                .listeners
+                .iter()
+                .enumerate()
+                .find(|(i, b)| !keep[*i] && b.transport == *transport && b.webtransport.as_ref() == webtransport)
+            {
+                keep[i] = true;
+            } else {
+                let listener = listener::Listener::bind(staging.clone(), transport, webtransport).await?;
+                staged.push(Bound {
+                    transport: transport.clone(),
+                    webtransport: webtransport.cloned(),
+                    listener,
+                });
+            }
+        }
+        self.router.configure_realms(&change.remove, add)?;
+        if let (Some(cluster), Some(peers)) = (&self.cluster, peers) {
+            cluster.update_peers(peers)?;
+        }
+        let mut retired = Vec::new();
+        for (i, retain) in keep.into_iter().enumerate().rev() {
+            if !retain {
+                let old = self.listeners.remove(i);
+                old.listener.stop();
+                retired.push(old.listener);
+            }
+        }
+        self.listeners.extend(staged);
+        self.snapshot = desired.snapshot;
+        activate.send_replace(true);
+        for listener in retired {
+            listener.finish(false).await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn shutdown(self) {
         let Self {
             router,
