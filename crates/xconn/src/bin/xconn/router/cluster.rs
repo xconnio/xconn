@@ -123,7 +123,7 @@ impl Clusters {
         }
     }
 
-    // A missed heartbeat is not proof that the XCL process has stopped.
+    // A missed heartbeat is not proof that the router process has stopped.
     // Keep one reservation per node until its owner explicitly releases it.
     fn load(&self, name: &str) -> Result<BTreeMap<String, Member>> {
         let mut members = BTreeMap::new();
