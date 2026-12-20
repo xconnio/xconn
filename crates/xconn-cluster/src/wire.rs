@@ -647,6 +647,28 @@ pub fn encode_header<'p>(frame: &Frame<'p>, out: &mut Vec<u8>) -> Result<&'p [u8
 /// `Ok(None)` means `buf` holds only part of a frame. A frame longer than `max_frame` is refused
 /// as soon as its length is read.
 pub fn decode(buf: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, usize)>, Error> {
+    let Some((start, end)) = bounds(buf, max_frame)? else {
+        return Ok(None);
+    };
+    if buf.len() < end {
+        return Ok(None);
+    }
+    let frame = Frame::read(Reader {
+        buf: &buf[start..end],
+        pos: 0,
+    })?;
+    Ok(Some((frame, end)))
+}
+
+/// The length of the frame at the start of `buf`, its length prefix included, without decoding
+/// it. `Ok(None)` means `buf` ends inside the length prefix. The frame itself may not have fully
+/// arrived yet. A frame longer than `max_frame` is refused, as in [`decode`].
+pub fn frame_len(buf: &[u8], max_frame: usize) -> Result<Option<usize>, Error> {
+    Ok(bounds(buf, max_frame)?.map(|(_, end)| end))
+}
+
+/// Where the body of the frame at the start of `buf` starts and ends.
+fn bounds(buf: &[u8], max_frame: usize) -> Result<Option<(usize, usize)>, Error> {
     let mut reader = Reader { buf, pos: 0 };
     let len = match reader.vu() {
         Ok(len) => len,
@@ -656,15 +678,7 @@ pub fn decode(buf: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, usize)>
     if len == 0 || len > max_frame as u64 {
         return Err(Error::FrameSize(len));
     }
-    let end = reader.pos.saturating_add(len as usize);
-    if buf.len() < end {
-        return Ok(None);
-    }
-    let frame = Frame::read(Reader {
-        buf: &buf[reader.pos..end],
-        pos: 0,
-    })?;
-    Ok(Some((frame, end)))
+    Ok(Some((reader.pos, reader.pos.saturating_add(len as usize))))
 }
 
 impl<'a> Frame<'a> {
