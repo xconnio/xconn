@@ -182,8 +182,8 @@ also covers these procedures. Grant exact procedure URIs to read-only roles.
 
 Send a complete router document. File startup begins at revision 1. Use a
 higher positive integer for each change. Repeating a revision with identical
-settings is safe. Stale or conflicting submissions return
-`io.xconn.error.config_rejected`. Diff checks configuration without binding
+settings is safe. Stale, conflicting or invalid submissions return
+`io.xconn.error.config_rejected` with the reason as its only argument. Diff checks configuration without binding
 ports. The same live-update restrictions as SIGHUP apply. A remote apply
 does not rewrite local YAML. Use one source of desired state per deployment.
 
@@ -422,8 +422,10 @@ member has yet to acknowledge an assignment. Live membership is rebuilt
 from heartbeats after a restart.
 
 Use the current revision from `get` as the expected revision. The controller
-rejects stale writes, duplicate tokens and malformed requests with
-`io.xconn.error.cluster_rejected`. Read the latest state before retrying.
+rejects a stale write with `io.xconn.error.revision_conflict`: read the latest
+state before retrying. It rejects duplicate names or tokens, unknown clusters
+and malformed requests with `io.xconn.error.cluster_rejected`. Both errors
+carry the reason as their only argument.
 Rollback appends a revision and preserves all prior entries.
 
 ### Manage a cluster from the CLI
