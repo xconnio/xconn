@@ -36,7 +36,7 @@ mod rpc_streams;
 mod stream_ids;
 
 pub use client::Client;
-pub use router::Router;
+pub use router::{Admission, Router};
 pub use session::Session;
 
 #[cfg(feature = "sync")]

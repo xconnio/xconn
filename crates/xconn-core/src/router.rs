@@ -1191,6 +1191,16 @@ enum Dispatch {
 /// The authentication method of the router's own sessions (`Router::connect_own`).
 pub const ROUTER_AUTH_METHOD: &str = "router";
 
+/// Holds back sessions on a router returned by [`Router::staged`].
+pub struct Admission(tokio::sync::watch::Sender<bool>);
+
+impl Admission {
+    /// Admit waiting and future sessions.
+    pub fn open(self) {
+        self.0.send_replace(true);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Router {
     admission: Option<tokio::sync::watch::Receiver<bool>>,
@@ -1473,13 +1483,13 @@ impl Router {
         Ok(Session::new(details, peer, serializer))
     }
 
-    /// Return a clone for staged listeners. New connections wait until the sender
-    /// publishes true. Dropping the sender first rejects all pending handshakes.
-    pub fn staged(&self) -> (Self, tokio::sync::watch::Sender<bool>) {
+    /// Return a clone for staged listeners. New connections wait until
+    /// [`Admission::open`] is called. Dropping the admission first rejects them.
+    pub fn staged(&self) -> (Self, Admission) {
         let (activate, gate) = tokio::sync::watch::channel(false);
         let mut pending = self.clone();
         pending.admission = Some(gate);
-        (pending, activate)
+        (pending, Admission(activate))
     }
 
     pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
