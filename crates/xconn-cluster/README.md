@@ -1,0 +1,10 @@
+# XConn cluster
+
+Protocol for the links between routers in one xconn cluster. It has no I/O
+dependency: callers own the sockets and pass bytes in and out.
+
+`wire` encodes and decodes link frames. Each frame is `len:vu type:u8 body`,
+with LEB128 varint fields in a fixed order, string handles, flag bits for
+optional fields, and the client payload last, copied without being decoded.
+Decoding borrows strings and payload bytes from the input and reports an
+incomplete frame as `Ok(None)`.
