@@ -89,54 +89,7 @@ impl Runtime {
 
             match self.bind(transport, webtransport).await {
                 Ok(listener) => {
-                    let (endpoint, rawsocket_endpoint) = listener.endpoints(transport);
-                    let transport_name = match kind.as_str() {
-                        "websocket" => "WebSocket",
-                        "rawsocket" => "RawSocket",
-                        "quic" => "QUIC",
-                        "webtransport" => "WebTransport",
-                        "yamux" => "Yamux",
-                        _ => "Universal",
-                    };
-                    let message = match &rawsocket_endpoint {
-                        Some(_) => format!("Listening on {endpoint} (WebSocket)"),
-                        None if transport.listener == "unix" && transport.tls.is_some() => {
-                            format!("Listening on {endpoint} ({transport_name} over TLS)")
-                        }
-                        None => format!("Listening on {endpoint} ({transport_name})"),
-                    };
-                    tracing::info!(
-                        target: logging::LIFECYCLE,
-                        transport = %kind,
-                        endpoint = %endpoint,
-                        "{message}"
-                    );
-                    if let Some(rawsocket) = &rawsocket_endpoint {
-                        tracing::info!(
-                            target: logging::LIFECYCLE,
-                            transport = %kind,
-                            endpoint = %rawsocket,
-                            "Listening on {rawsocket} (RawSocket)"
-                        );
-                    }
-                    if let Some(webtransport) = webtransport {
-                        let endpoint = listener.webtransport_endpoint(webtransport);
-                        tracing::info!(
-                            target: logging::LIFECYCLE,
-                            transport = "webtransport",
-                            endpoint = %endpoint,
-                            "Listening on {endpoint} (WebTransport)"
-                        );
-                    }
-                    if transport.yamux {
-                        let endpoint = listener.yamux_endpoint(transport);
-                        tracing::info!(
-                            target: logging::LIFECYCLE,
-                            transport = "yamux",
-                            endpoint = %endpoint,
-                            "Listening on {endpoint} (Yamux)"
-                        );
-                    }
+                    let endpoint = announce(transport, webtransport, &listener);
                     if connect.is_none()
                         && let Some(realm) = config.anonymous_realm()
                     {
@@ -151,14 +104,6 @@ impl Runtime {
                                 .replacen("://0.0.0.0:", "://127.0.0.1:", 1)
                                 .replacen("://[::]:", "://[::1]:", 1);
                         connect = Some(format!("--url {url}{trust} --realm {realm}"));
-                    }
-                    if let Some(address) = listener.cert_hash_address() {
-                        let endpoint = format_args!("http://{address}/wt-cert-hash");
-                        tracing::info!(
-                            target: logging::LIFECYCLE,
-                            endpoint = %endpoint,
-                            "Serving WebTransport certificate fingerprint at {endpoint}"
-                        );
                     }
                     self.listeners.push(Bound {
                         transport: transport.clone(),
@@ -253,8 +198,13 @@ impl Runtime {
             if !retain {
                 let old = self.listeners.remove(i);
                 old.listener.stop();
+                let (endpoint, _) = old.listener.endpoints(&old.transport);
+                tracing::info!(target: logging::LIFECYCLE, endpoint = %endpoint, "Stopped listening on {endpoint}");
                 retired.push(old.listener);
             }
+        }
+        for bound in &staged {
+            announce(&bound.transport, bound.webtransport.as_ref(), &bound.listener);
         }
         self.listeners.extend(staged);
         self.snapshot = desired.snapshot;
@@ -295,4 +245,66 @@ impl Runtime {
         )
         .await;
     }
+}
+
+/// Logs where a newly bound listener accepts connections and returns its main endpoint.
+fn announce(transport: &Transport, webtransport: Option<&Transport>, listener: &listener::Listener) -> String {
+    let kind = &transport.kind;
+    let (endpoint, rawsocket_endpoint) = listener.endpoints(transport);
+    let transport_name = match kind.as_str() {
+        "websocket" => "WebSocket",
+        "rawsocket" => "RawSocket",
+        "quic" => "QUIC",
+        "webtransport" => "WebTransport",
+        "yamux" => "Yamux",
+        _ => "Universal",
+    };
+    let message = match &rawsocket_endpoint {
+        Some(_) => format!("Listening on {endpoint} (WebSocket)"),
+        None if transport.listener == "unix" && transport.tls.is_some() => {
+            format!("Listening on {endpoint} ({transport_name} over TLS)")
+        }
+        None => format!("Listening on {endpoint} ({transport_name})"),
+    };
+    tracing::info!(
+        target: logging::LIFECYCLE,
+        transport = %kind,
+        endpoint = %endpoint,
+        "{message}"
+    );
+    if let Some(rawsocket) = &rawsocket_endpoint {
+        tracing::info!(
+            target: logging::LIFECYCLE,
+            transport = %kind,
+            endpoint = %rawsocket,
+            "Listening on {rawsocket} (RawSocket)"
+        );
+    }
+    if let Some(webtransport) = webtransport {
+        let endpoint = listener.webtransport_endpoint(webtransport);
+        tracing::info!(
+            target: logging::LIFECYCLE,
+            transport = "webtransport",
+            endpoint = %endpoint,
+            "Listening on {endpoint} (WebTransport)"
+        );
+    }
+    if transport.yamux {
+        let endpoint = listener.yamux_endpoint(transport);
+        tracing::info!(
+            target: logging::LIFECYCLE,
+            transport = "yamux",
+            endpoint = %endpoint,
+            "Listening on {endpoint} (Yamux)"
+        );
+    }
+    if let Some(address) = listener.cert_hash_address() {
+        let endpoint = format_args!("http://{address}/wt-cert-hash");
+        tracing::info!(
+            target: logging::LIFECYCLE,
+            endpoint = %endpoint,
+            "Serving WebTransport certificate fingerprint at {endpoint}"
+        );
+    }
+    endpoint
 }
