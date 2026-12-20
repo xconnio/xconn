@@ -222,7 +222,7 @@ async fn handle(control: &Control, base: &Path, action: &str, args: &[Value]) ->
     if matches!(action, "status" | "get") {
         return Ok(match guard.as_ref() {
             Some(runtime) => runtime.status(),
-            None => Value::Dict(HashMap::from([("revision".into(), Value::Int(0))])),
+            None => Value::Dict(HashMap::from([("revision".into(), Value::UInt(0))])),
         });
     }
     let [version, Value::Str(text)] = args else {

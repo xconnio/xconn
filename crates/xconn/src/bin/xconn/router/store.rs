@@ -133,7 +133,7 @@ impl Store {
         if let Some(hash) = token {
             self.tokens.write().unwrap().insert(name.into(), hash);
         }
-        Ok(Value::Int(revision))
+        Ok(Value::UInt(revision as u64))
     }
 
     async fn manage(&self, clusters: &Clusters, operation: &str, inv: Invocation) -> Result<Value> {
@@ -177,10 +177,13 @@ impl Store {
                     rows.into_iter()
                         .map(|(rev, user, time, source)| {
                             Value::Dict(HashMap::from([
-                                ("revision".into(), Value::Int(rev)),
+                                ("revision".into(), Value::UInt(rev as u64)),
                                 ("author".into(), Value::Str(user)),
                                 ("created".into(), Value::Int(time)),
-                                ("restored_from".into(), source.map_or(Value::Null, Value::Int)),
+                                (
+                                    "restored_from".into(),
+                                    source.map_or(Value::Null, |rev| Value::UInt(rev as u64)),
+                                ),
                             ]))
                         })
                         .collect(),
