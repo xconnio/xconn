@@ -478,3 +478,175 @@ async fn a_burst_of_calls_fails_only_the_calls_that_do_not_fit() {
     })
     .await;
 }
+
+async fn listen(
+    session: &Session,
+    topic: &str,
+    policy: &str,
+) -> (i64, tokio::sync::mpsc::UnboundedReceiver<xconn_core::Event>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let sub = session
+        .subscribe(topic, move |event| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(event);
+            }
+        })
+        .option("match", policy)
+        .send()
+        .await
+        .unwrap();
+    assert!(sub.error.is_none());
+    (sub.subscription_id, rx)
+}
+
+#[tokio::test]
+async fn remote_events_match_once_per_subscription_and_preserve_disclosure() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let publisher = connect(&a, "realm", "alice").await;
+        let subscriber = b
+            .connect_internal("realm", "bob", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        let (_, mut exact) = listen(&subscriber, "events.update", "exact").await;
+        let (_, mut pattern) = listen(&subscriber, "events.", "wildcard").await;
+        let (_, mut prefix) = listen(&subscriber, "events.", "prefix").await;
+        b.add_realm("other", Default::default()).unwrap();
+        let other = connect(&b, "other", "charlie").await;
+        let (_, mut unrelated) = listen(&other, "events.update", "exact").await;
+        wait(&a, 2, |s| s.subscriptions.len() == 4).await;
+        for i in [1, 2] {
+            publisher
+                .publish("events.update")
+                .option("acknowledge", true)
+                .option("disclose_me", i == 1)
+                .arg(i)
+                .send()
+                .await
+                .unwrap();
+            for rx in [&mut exact, &mut pattern, &mut prefix] {
+                let event = rx.recv().await.unwrap();
+                assert_eq!(event.args, [Value::Int(i)]);
+                assert_eq!(
+                    event.details.get("publisher_authid"),
+                    (i == 1).then_some(&Value::Str("alice".into()))
+                );
+            }
+        }
+        assert!(unrelated.try_recv().is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_filters_select_sessions_and_identities() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let publisher = connect(&a, "realm", "alice").await;
+        let bob = connect(&b, "realm", "bob").await;
+        let eve = connect(&b, "realm", "eve").await;
+        let (_, mut selected) = listen(&bob, "news", "exact").await;
+        let (_, mut others) = listen(&eve, "news", "exact").await;
+        wait(&a, 2, |s| s.sessions.len() == 2 && s.subscriptions.len() == 1).await;
+        for (i, (key, values)) in [
+            ("eligible", vec![Value::Int(bob.details().id())]),
+            ("exclude", vec![Value::Int(eve.details().id())]),
+            ("eligible_authid", vec![Value::Str("bob".into())]),
+            ("exclude_authid", vec![Value::Str("eve".into())]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            publisher
+                .publish("news")
+                .option(key, Value::List(values))
+                .arg(i as i64)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(selected.recv().await.unwrap().args, [Value::Int(i as i64)]);
+        }
+        for (key, values) in [
+            ("eligible", vec![]),
+            ("eligible_authrole", vec![Value::Str("guest".into())]),
+            ("exclude_authrole", vec![Value::Str("trusted".into())]),
+        ] {
+            publisher
+                .publish("news")
+                .option(key, Value::List(values))
+                .arg(9)
+                .send()
+                .await
+                .unwrap();
+        }
+        publisher.publish("news").arg(10).send().await.unwrap();
+        for rx in [&mut selected, &mut others] {
+            assert_eq!(rx.recv().await.unwrap().args, [Value::Int(10)]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_event_too_large_for_a_peer_does_not_close_the_link() {
+    bounded(async {
+        let (b, two) = Router::clustered(config(2)).await.unwrap();
+        // Node 1 accepts only the smallest frames allowed.
+        let mut cfg = config(1);
+        cfg.max_frame = 64 * 1024;
+        cfg.peers.push(ClusterPeer::with_node(two.local_addr.to_string(), 2));
+        let (a, one) = Router::clustered(cfg).await.unwrap();
+        for router in [&a, &b] {
+            router.add_realm("realm", Default::default()).unwrap();
+        }
+        let subscriber = connect(&a, "realm", "alice").await;
+        let publisher = connect(&b, "realm", "bob").await;
+        let (_, mut events) = listen(&subscriber, "news", "exact").await;
+        wait(&b, 1, |s| s.subscriptions.len() == 1).await;
+        let incarnation = one.link(2).unwrap().peer().incarnation;
+        let big = Value::Str("x".repeat(100 * 1024));
+        publisher.publish("news").arg(big).send().await.unwrap();
+        publisher.publish("news").arg(1).send().await.unwrap();
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.args, vec![Value::Int(1)]);
+        assert_eq!(one.link(2).unwrap().peer().incarnation, incarnation);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_burst_of_events_does_not_close_the_link() {
+    bounded(async {
+        let small = |node| {
+            let mut cfg = config(node);
+            cfg.max_queued_bytes = 64 * 1024;
+            cfg
+        };
+        let (b, two) = Router::clustered(small(2)).await.unwrap();
+        let mut first = small(1);
+        first.peers.push(ClusterPeer::with_node(two.local_addr.to_string(), 2));
+        let (a, one) = Router::clustered(first).await.unwrap();
+        for router in [&a, &b] {
+            router.add_realm("realm", Default::default()).unwrap();
+        }
+        let subscriber = connect(&a, "realm", "alice").await;
+        let publisher = connect(&b, "realm", "bob").await;
+        let (_, mut events) = listen(&subscriber, "news", "exact").await;
+        wait(&b, 1, |s| s.subscriptions.len() == 1).await;
+        let incarnation = one.link(2).unwrap().peer().incarnation;
+        // Far more than the 64 KiB link queue holds; some events are dropped, the link stays.
+        let payload = Value::Str("x".repeat(16 * 1024));
+        for _ in 0..256 {
+            publisher.publish("news").arg(payload.clone()).send().await.unwrap();
+        }
+        publisher.publish("news").arg(1).send().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while events.recv().await.unwrap().args != vec![Value::Int(1)] {}
+        })
+        .await
+        .expect("the last event did not arrive");
+        assert_eq!(one.link(2).unwrap().peer().incarnation, incarnation);
+    })
+    .await;
+}

@@ -7,7 +7,7 @@ use crate::messages::{
 use std::collections::HashMap;
 
 mod index;
-pub(crate) use index::RouteIndex;
+pub use index::RouteIndex;
 
 pub struct RoutedMessage {
     pub message: Box<dyn Message>,

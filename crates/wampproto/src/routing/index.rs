@@ -6,14 +6,14 @@ use std::collections::HashMap;
 
 /// A URI and its matching policy identify a shared registration or subscription.
 #[derive(Default)]
-pub(crate) struct RouteIndex {
+pub struct RouteIndex {
     exact: HashMap<String, i64>,
     prefixes: Option<Box<PatriciaMap<i64>>>,
     wildcards: Option<Box<Wildcards>>,
 }
 
 impl RouteIndex {
-    pub(crate) fn get(&self, policy: MatchPolicy, uri: &str) -> Option<i64> {
+    pub fn get(&self, policy: MatchPolicy, uri: &str) -> Option<i64> {
         match policy {
             MatchPolicy::Exact => self.exact.get(uri).copied(),
             MatchPolicy::Prefix => self.prefixes.as_ref()?.get(uri).copied(),
@@ -27,7 +27,7 @@ impl RouteIndex {
             .any(|policy| self.get(policy, uri).is_some())
     }
 
-    pub(crate) fn insert(&mut self, policy: MatchPolicy, uri: &str, id: i64) {
+    pub fn insert(&mut self, policy: MatchPolicy, uri: &str, id: i64) {
         match policy {
             MatchPolicy::Exact => {
                 self.exact.insert(uri.to_owned(), id);
@@ -39,20 +39,27 @@ impl RouteIndex {
         }
     }
 
-    pub(crate) fn remove(&mut self, policy: MatchPolicy, uri: &str) {
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.prefixes.is_none() && self.wildcards.is_none()
+    }
+
+    /// Remove a previously inserted route.
+    pub fn remove(&mut self, policy: MatchPolicy, uri: &str) {
         match policy {
             MatchPolicy::Exact => {
                 self.exact.remove(uri);
             }
             MatchPolicy::Prefix => {
-                let prefixes = self.prefixes.as_mut().unwrap();
+                let Some(prefixes) = self.prefixes.as_mut() else { return };
                 prefixes.remove(uri);
                 if prefixes.is_empty() {
                     self.prefixes = None;
                 }
             }
             MatchPolicy::Wildcard => {
-                let wildcards = self.wildcards.as_mut().unwrap();
+                let Some(wildcards) = self.wildcards.as_mut() else {
+                    return;
+                };
                 wildcards.remove(uri);
                 if wildcards.nodes.len() == 1 {
                     self.wildcards = None;
@@ -62,7 +69,7 @@ impl RouteIndex {
     }
 
     /// Calls prefer exact matches, then the longest prefix, then the lowest wildcard ID.
-    pub(crate) fn best_match(&self, uri: &str) -> Option<i64> {
+    pub fn best_match(&self, uri: &str) -> Option<i64> {
         if let Some(id) = self.exact.get(uri) {
             return Some(*id);
         }
@@ -140,7 +147,10 @@ impl Wildcards {
         let mut index = 0;
         for part in pattern.split('.') {
             path.push((index, part));
-            index = self.nodes[index].children[part];
+            let Some(&child) = self.nodes[index].children.get(part) else {
+                return;
+            };
+            index = child;
         }
         self.nodes[index].route = None;
         while let Some((parent, part)) = path.pop() {

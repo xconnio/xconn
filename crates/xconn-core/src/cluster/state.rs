@@ -1,6 +1,7 @@
 //! Local changes and link snapshots share one lock so a delta cannot overtake a snapshot.
 //! Release the state lock before entering a realm from a link callback.
 use super::SendError;
+mod pubsub;
 mod rpc;
 use super::{Bytes, Frame, Handler, Link, Peer};
 use crate::router::Realm;
@@ -106,6 +107,7 @@ struct Remote {
     state: NodeState,
     ready: bool,
     rpc: rpc::Calls,
+    interests: HashMap<String, wampproto::routing::RouteIndex>,
 }
 
 struct State {
@@ -113,6 +115,7 @@ struct State {
     registry: Registry,
     realms: HashMap<String, Weak<RwLock<Realm>>>,
     next_claim: u64,
+    next_publication: u64,
     next_interest: u64,
     local: NodeState,
     peers: HashMap<u16, Remote>,
@@ -130,6 +133,7 @@ impl Replication {
             registry: Registry::new(node, incarnation),
             realms: HashMap::new(),
             next_claim: 0,
+            next_publication: incarnation & ((1 << 42) - 1),
             next_interest: 0,
             local: NodeState::default(),
             peers: HashMap::new(),
@@ -211,6 +215,7 @@ impl Handler for Replication {
                 state: NodeState::default(),
                 ready: false,
                 rpc: Default::default(),
+                interests: HashMap::new(),
             },
         );
     }
@@ -235,6 +240,12 @@ impl Handler for Replication {
     fn frame(&self, link: &Link, frame: Frame<'_>, _: &Bytes) {
         let node = link.peer().node;
         let mut state = self.0.lock().unwrap();
+        if let Frame::Event(event) = frame {
+            if pubsub::receive(state, node, event).is_err() {
+                link.close();
+            }
+            return;
+        }
         if !matches!(
             frame,
             Frame::SyncStart
@@ -341,6 +352,13 @@ impl Handler for Replication {
                     topic,
                     matching,
                 } => {
+                    let index = remote.interests.entry(realm.into()).or_default();
+                    let policy = pubsub::policy(matching);
+                    if index.get(policy, topic).is_some() {
+                        invalid = true;
+                        return;
+                    }
+                    index.insert(policy, topic, subscription as i64);
                     tables.subscriptions.insert(
                         subscription,
                         Interest {
@@ -351,7 +369,14 @@ impl Handler for Replication {
                     );
                 }
                 Change::Unsubscribed { subscription } => {
-                    tables.subscriptions.remove(&subscription);
+                    if let Some(entry) = tables.subscriptions.remove(&subscription)
+                        && let Some(index) = remote.interests.get_mut(&entry.realm)
+                    {
+                        index.remove(pubsub::policy(entry.matching), &entry.topic);
+                        if index.is_empty() {
+                            remote.interests.remove(&entry.realm);
+                        }
+                    }
                 }
             }
         });

@@ -137,3 +137,22 @@ A call that finds the link's queue at `max_queued_bytes` fails at once with
 affected. A reply that cannot be read fails its own call, and the link stays up. A
 registration whose `Register` frame is larger than 64 KiB is refused with
 `wamp.error.unavailable`, because peers would not accept it.
+
+## Remote events
+
+A publish sends one event to each peer with matching interest in the realm.
+Exact, prefix and wildcard subscriptions can all match the same event.
+Each receiving broker delivers to its own subscribers without forwarding
+the event again. Publisher disclosure follows the originating realm and
+the publisher's `disclose_me` option.
+
+Session filters sent to a node keep the IDs of that node's sessions and IDs
+no node knows yet, so a session whose join is still on its way is filtered
+correctly. The receiving
+broker applies those filters and the authid and authrole filters. An empty
+eligible list selects nobody. The originating broker handles acknowledgements
+and event history. Events published before an interest arrives or during a
+disconnect are not replayed. A node does not get an event while its
+link queue is at `max_queued_bytes` or when the event is larger than its frame
+limit, and an event that cannot be read is dropped. None of these close the
+link.
