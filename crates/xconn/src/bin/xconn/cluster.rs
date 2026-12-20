@@ -62,8 +62,9 @@ enum Action {
         name: String,
         #[arg(long)]
         expected: u64,
+        /// The earlier revision to copy.
         #[arg(long)]
-        revision: u64,
+        from: u64,
     },
 }
 
@@ -91,11 +92,7 @@ impl Action {
                 vec![Str(name), UInt(expected), Str(fs::read_to_string(config)?)],
             ),
             Self::History { name } => ("history", vec![Str(name)]),
-            Self::Rollback {
-                name,
-                expected,
-                revision,
-            } => ("rollback", vec![Str(name), UInt(expected), UInt(revision)]),
+            Self::Rollback { name, expected, from } => ("rollback", vec![Str(name), UInt(expected), UInt(from)]),
         })
     }
 }
