@@ -4,6 +4,7 @@ use super::{
     types::{ByteArray, Error, Value},
 };
 use crate::serializers::{NONE_SERIALIZER_ID, codec::Codec, frame, payload};
+use bytes::Bytes;
 use std::{
     collections::HashMap,
     fmt,
@@ -45,7 +46,7 @@ struct Values {
 
 struct Encoded {
     codec: Codec,
-    frame: Vec<u8>,
+    frame: Bytes,
     range: Range<usize>,
     count: usize,
     /// The bytes are one array of the payload elements, as static serializers send them,
@@ -122,7 +123,7 @@ impl Payload {
         }
     }
 
-    fn from_encoded(codec: Codec, frame: Vec<u8>, range: Range<usize>, count: usize, wrapped: bool) -> Self {
+    fn from_encoded(codec: Codec, frame: Bytes, range: Range<usize>, count: usize, wrapped: bool) -> Self {
         Self {
             repr: Repr::Encoded(Arc::new(Encoded {
                 codec,
@@ -138,7 +139,7 @@ impl Payload {
     }
 
     pub(crate) fn encoded(codec: Codec, frame: Vec<u8>, range: Range<usize>, count: usize) -> Self {
-        Self::from_encoded(codec, frame, range, count, false)
+        Self::from_encoded(codec, frame.into(), range, count, false)
     }
 
     /// Borrow the unwrapped argument elements and whether kwargs are present.
@@ -147,6 +148,36 @@ impl Payload {
             Repr::Encoded(encoded) if !encoded.wrapped => Some((encoded.codec, encoded.count == 2, encoded.bytes())),
             _ => None,
         }
+    }
+
+    /// The buffer that holds the bytes of [`Self::encoded_elements`], for senders that keep a
+    /// reference to them instead of a copy.
+    pub fn encoded_source(&self) -> Option<&Bytes> {
+        match &self.repr {
+            Repr::Encoded(encoded) => Some(&encoded.frame),
+            _ => None,
+        }
+    }
+
+    /// Import argument elements a trusted peer has already checked: they are kept as given,
+    /// without a copy (except for JSON) or another check.
+    pub fn from_checked_elements(codec: Codec, kwargs: bool, data: Bytes) -> Self {
+        #[cfg(feature = "json")]
+        let data = if codec == Codec::Json {
+            let mut bytes = Vec::with_capacity(data.len() + 2);
+            bytes.push(b'[');
+            bytes.extend_from_slice(&data);
+            bytes.push(b']');
+            Bytes::from(bytes)
+        } else {
+            data
+        };
+        let len = data.len();
+        let payload = Self::from_encoded(codec, data, 0..len, 1 + usize::from(kwargs), false);
+        if let Repr::Encoded(encoded) = &payload.repr {
+            let _ = encoded.checked.set(Ok(()));
+        }
+        payload
     }
 
     /// Import the argument elements from a transport that carries them without a message header.
@@ -175,7 +206,7 @@ impl Payload {
         let Repr::Encoded(encoded) = &self.repr else {
             return self.clone();
         };
-        let bytes = encoded.decode_bytes().to_vec();
+        let bytes = Bytes::copy_from_slice(encoded.decode_bytes());
         let range = 0..bytes.len();
         let mut copy = Self::from_encoded(encoded.codec, bytes, range, encoded.count, encoded.wrapped);
         copy.serializer = self.serializer;
@@ -205,7 +236,7 @@ impl Payload {
         } else {
             let codec = Codec::from_id(id).ok_or_else(|| Error::new("unknown payload serializer"))?;
             let len = data.len();
-            Self::from_encoded(codec, data, 0..len, 0, true)
+            Self::from_encoded(codec, data.into(), 0..len, 0, true)
         };
         payload.serializer = Some(id);
         Ok(payload)

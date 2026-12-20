@@ -1,4 +1,5 @@
 use super::*;
+use crate::cluster::READ_BUFFER;
 use std::{sync::MutexGuard, time::Instant};
 use tokio::sync::oneshot;
 use wampproto::messages::{
@@ -6,11 +7,87 @@ use wampproto::messages::{
     register::Register, types::Value, yield_::Yield,
 };
 use xconn_cluster::{
+    batch::MAX_PINNED,
     registry::{Decision, GRANT_TTL},
     wire::{self, CancelMode},
 };
 type Grant = Result<(u64, u64), String>;
 type Handle = Weak<RwLock<Realm>>;
+/// Claims waiting for the owner's answer, by request.
+pub(super) type Claims = HashMap<u64, oneshot::Sender<Grant>>;
+
+/// One link's calls, with their own lock, so calls on different links never wait for each other.
+pub(super) struct Lane {
+    link: Link,
+    calls: Mutex<Calls>,
+}
+
+impl Lane {
+    pub(super) fn new(link: Link) -> Self {
+        Self {
+            link,
+            calls: Mutex::default(),
+        }
+    }
+
+    /// Interrupt the calls this node was running for the peer.
+    pub(super) fn disconnect(&self, replies: &Replies) {
+        let incoming = std::mem::take(&mut self.calls.lock().unwrap().incoming);
+        for call in incoming.into_values() {
+            let target = call.target;
+            replies.remove((target.callee, target.invocation));
+            if let Some(realm) = target.realm.upgrade() {
+                realm
+                    .read()
+                    .unwrap()
+                    .interrupt(target.callee, target.invocation, "killnowait");
+            }
+        }
+    }
+}
+
+const REPLY_SHARDS: usize = 16;
+
+/// The peer and link request each local invocation answers, split over several locks so callees
+/// replying at once rarely wait for each other.
+#[derive(Default)]
+pub(super) struct Replies([Mutex<ReplyMap>; REPLY_SHARDS]);
+/// (callee, invocation) to the lane and request the call came in on. Holding the lane, not the
+/// node ID, keeps a reply from reaching a newer link to the same node.
+type ReplyMap = HashMap<(i64, i64), (Arc<Lane>, u64)>;
+
+impl Replies {
+    fn shard(&self, (callee, invocation): (i64, i64)) -> MutexGuard<'_, ReplyMap> {
+        let hash = (invocation as u64 ^ (callee as u64).rotate_left(32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0[(hash >> 60) as usize % REPLY_SHARDS].lock().unwrap()
+    }
+
+    fn insert(&self, key: (i64, i64), target: (Arc<Lane>, u64)) {
+        self.shard(key).insert(key, target);
+    }
+
+    fn get(&self, key: (i64, i64)) -> Option<(Arc<Lane>, u64)> {
+        self.shard(key).get(&key).cloned()
+    }
+
+    fn remove(&self, key: (i64, i64)) {
+        self.shard(key).remove(&key);
+    }
+
+    /// Remove and return the calls a callee was answering.
+    fn take_callee(&self, callee: i64) -> Vec<(Arc<Lane>, u64)> {
+        let mut taken = Vec::new();
+        for shard in &self.0 {
+            shard.lock().unwrap().retain(|&(id, _), target| {
+                if id == callee {
+                    taken.push(target.clone());
+                }
+                id != callee
+            });
+        }
+        taken
+    }
+}
 
 pub(crate) enum Update {
     Add(u64, u64, ClusterRegistration),
@@ -22,7 +99,10 @@ pub(crate) enum Update {
 impl Replication {
     pub(crate) fn bind(&self, name: &str, realm: &Arc<RwLock<Realm>>) {
         let mut guard = realm.write().unwrap();
-        let mut state = self.0.lock().unwrap();
+        if let Some(cluster) = guard.cluster.as_mut() {
+            cluster.handle = Arc::downgrade(realm);
+        }
+        let mut state = self.state.lock().unwrap();
         state.realms.retain(|_, r| r.strong_count() > 0);
         state.realms.insert(name.into(), Arc::downgrade(realm));
         let State { peers, registry, .. } = &mut *state;
@@ -50,7 +130,7 @@ fn flag(opts: &HashMap<String, Value>, key: &str) -> bool {
 impl LocalRealm {
     pub(crate) fn claim(&self, register: &Register) -> impl Future<Output = Grant> + use<> {
         let cluster = self.cluster.clone();
-        let mut state = cluster.0.lock().unwrap();
+        let mut state = cluster.state.lock().unwrap();
         let owner = state.members.owner(&self.name, &register.procedure);
         state.next_claim += 1;
         let request = state.next_claim;
@@ -78,7 +158,7 @@ impl LocalRealm {
                     Decision::Deny(uri) => Err(uri.into()),
                 });
             } else if let Some(remote) = state.peers.get_mut(&owner) {
-                remote.rpc.claims.insert(request, tx);
+                remote.claims.insert(request, tx);
                 let _ = send(
                     &remote.link,
                     &Frame::Claim {
@@ -98,8 +178,8 @@ impl LocalRealm {
             match tokio::time::timeout(GRANT_TTL, rx).await {
                 Ok(Ok(grant)) => grant,
                 _ => {
-                    if let Some(remote) = cluster.0.lock().unwrap().peers.get_mut(&owner) {
-                        remote.rpc.claims.remove(&request);
+                    if let Some(remote) = cluster.state.lock().unwrap().peers.get_mut(&owner) {
+                        remote.claims.remove(&request);
                     }
                     Err("wamp.error.unavailable".into())
                 }
@@ -123,28 +203,15 @@ struct Incoming {
 }
 #[derive(Default)]
 pub(super) struct Calls {
-    claims: HashMap<u64, oneshot::Sender<Grant>>,
     outgoing: xconn_cluster::calls::Calls<Target>,
     requests: HashMap<(i64, i64), u64>,
     incoming: HashMap<u64, Incoming>,
-    replies: HashMap<(i64, i64), u64>,
 }
 
 impl Calls {
-    pub(super) fn disconnect(self) {
-        for incoming in self.incoming.into_values() {
-            let target = incoming.target;
-            if let Some(realm) = target.realm.upgrade() {
-                realm
-                    .read()
-                    .unwrap()
-                    .interrupt(target.callee, target.invocation, "killnowait");
-            }
-        }
-    }
-    fn finish(&mut self, request: u64) -> Option<Incoming> {
+    fn finish(&mut self, request: u64, replies: &Replies) -> Option<Incoming> {
         let call = self.incoming.remove(&request)?;
-        self.replies.remove(&(call.target.callee, call.target.invocation));
+        replies.remove((call.target.callee, call.target.invocation));
         Some(call)
     }
     fn end(&mut self, request: u64) -> Option<Target> {
@@ -154,18 +221,12 @@ impl Calls {
     }
 }
 
-impl State {
-    pub(super) fn callee_gone(&mut self, id: i64) {
-        for peer in self.peers.values_mut() {
-            let requests: Vec<_> = peer
-                .rpc
-                .replies
-                .iter()
-                .filter_map(|(&(callee, _), &request)| (id == callee).then_some(request))
-                .collect();
-            for request in requests {
-                peer.rpc.finish(request);
-                unavailable(&peer.link, request);
+impl Replication {
+    /// Tell peers that the calls a leaving callee was answering are unavailable.
+    pub(super) fn callee_gone(&self, id: i64) {
+        for (lane, request) in self.replies.take_callee(id) {
+            if lane.calls.lock().unwrap().incoming.remove(&request).is_some() {
+                unavailable(&lane.link, request);
             }
         }
     }
@@ -180,6 +241,12 @@ fn unavailable(link: &Link, request: u64) {
             payload: wire::Payload::Empty,
         },
     );
+}
+
+/// The buffer holding an encoded payload, or an empty one.
+pub(super) fn source(payload: &Payload) -> &Bytes {
+    static EMPTY: Bytes = Bytes::new();
+    payload.encoded_source().unwrap_or(&EMPTY)
 }
 
 pub(crate) fn encode<'a>(payload: &'a Payload, scratch: &'a mut Vec<u8>) -> Result<wire::Payload<'a>, Error> {
@@ -208,7 +275,10 @@ pub(crate) fn encode<'a>(payload: &'a Payload, scratch: &'a mut Vec<u8>) -> Resu
         data: scratch,
     })
 }
-pub(crate) fn decode(payload: wire::Payload<'_>) -> Result<Payload, Error> {
+/// Payloads from peers are not checked again: the node that took them from a client checked them.
+/// A payload stays a slice of the link's read buffer if it is at least a quarter of it; smaller
+/// payloads are copied, so a slow local session cannot keep many read buffers alive.
+pub(crate) fn decode(payload: wire::Payload<'_>, source: &Bytes) -> Result<Payload, Error> {
     Ok(match payload {
         wire::Payload::Empty => Payload::default(),
         wire::Payload::Serialized { serializer, data } => Payload::from_serializer(serializer, data.to_vec())?,
@@ -218,7 +288,13 @@ pub(crate) fn decode(payload: wire::Payload<'_>) -> Result<Payload, Error> {
                 wire::Codec::Cbor => Codec::Cbor,
                 wire::Codec::MsgPack => Codec::MsgPack,
             };
-            Payload::from_elements(codec, kwargs, data)?
+            // A chunk shares its read buffer's allocation, which is at least `READ_BUFFER`.
+            let data = if data.len().saturating_mul(MAX_PINNED) >= source.len().max(READ_BUFFER) {
+                source.slice_ref(data)
+            } else {
+                Bytes::copy_from_slice(data)
+            };
+            Payload::from_checked_elements(codec, kwargs, data)
         }
     })
 }
@@ -228,14 +304,12 @@ impl LocalRealm {
         let Some(node) = self.remote.get(&callee) else {
             return false;
         };
-        let mut state = self.cluster.0.lock().unwrap();
-        let Some(realm) = state.realms.get(&self.name).cloned() else {
+        let Some(lane) = self.cluster.lanes.read().unwrap().get(node).cloned() else {
             return false;
         };
-        let Some(remote) = state.peers.get_mut(node) else {
-            return false;
-        };
-        let rpc = &mut remote.rpc;
+        let realm = self.handle.clone();
+        let mut calls = lane.calls.lock().unwrap();
+        let rpc = &mut *calls;
         let mut scratch = Vec::new();
         if let Some(inv) = msg.as_any().downcast_ref::<Invocation>() {
             let Ok(payload) = encode(&inv.payload, &mut scratch) else {
@@ -249,7 +323,7 @@ impl LocalRealm {
                     progress,
                     payload,
                 };
-                if send(&remote.link, &frame).is_err() {
+                if send_from(&lane.link, &frame, source(&inv.payload)).is_err() {
                     rpc.end(request);
                     return false;
                 }
@@ -283,10 +357,10 @@ impl LocalRealm {
             // A new call is offered: when the link is busy, only this call fails, and the caller is
             // told at once instead of every call on the link failing with it.
             if let Frame::Call(call) = &frame
-                && let Err(err) = remote.link.offer(&frame, &Bytes::new())
+                && let Err(err) = lane.link.offer(&frame, source(&inv.payload))
             {
                 if err != SendError::Busy {
-                    remote.link.close();
+                    lane.link.close();
                 }
                 rpc.end(call.request);
                 return false;
@@ -299,7 +373,7 @@ impl LocalRealm {
                     rpc.end(request);
                     CancelMode::KillNoWait
                 };
-                let _ = send(&remote.link, &Frame::Cancel { request, mode });
+                let _ = send(&lane.link, &Frame::Cancel { request, mode });
             }
         } else {
             return false;
@@ -317,25 +391,27 @@ impl LocalRealm {
         } else {
             return Ok(false);
         };
-        let mut state = self.cluster.0.lock().unwrap();
-        for remote in state.peers.values_mut() {
-            let Some(&request) = remote.rpc.replies.get(&(callee, id)) else {
-                continue;
+        let Some((lane, request)) = self.cluster.replies.get((callee, id)) else {
+            return Ok(false);
+        };
+        // Encode first: a reply that cannot be encoded leaves the call open for `callee_gone`.
+        let from = source(payload);
+        let mut scratch = Vec::new();
+        let payload = encode(payload, &mut scratch)?;
+        {
+            let mut calls = lane.calls.lock().unwrap();
+            let Some(call) = calls.incoming.get(&request) else {
+                // The link closed and its calls were interrupted.
+                return Ok(true);
             };
-            if progress
-                && remote
-                    .rpc
-                    .incoming
-                    .get(&request)
-                    .is_some_and(|call| !call.receive_progress)
-            {
+            if progress && !call.receive_progress {
                 return Err(Error::new("progressive result was not requested"));
             }
-            let mut scratch = Vec::new();
-            let payload = encode(payload, &mut scratch)?;
             if !progress {
-                remote.rpc.finish(request);
+                calls.finish(request, &self.cluster.replies);
             }
+        }
+        {
             let frame = match error {
                 Some(uri) => Frame::Error {
                     request,
@@ -348,14 +424,34 @@ impl LocalRealm {
                     payload,
                 },
             };
-            let _ = send(&remote.link, &frame);
-            return Ok(true);
+            let _ = send_from(&lane.link, &frame, from);
         }
-        Ok(false)
+        Ok(true)
     }
 }
 
-pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<'_>) -> Result<(), Error> {
+/// Claims and new calls need the `State` lock; replies, continuations and cancels only lock the
+/// link's calls.
+pub(super) fn receive(cluster: &Replication, node: u16, frame: Frame<'_>, source: &Bytes) -> Result<(), Error> {
+    let Some(lane) = cluster.lanes.read().unwrap().get(&node).cloned() else {
+        return Ok(());
+    };
+    match frame {
+        Frame::Claim { .. } | Frame::Grant { .. } | Frame::Deny { .. } | Frame::Call(_) => {
+            receive_locked(cluster, &lane, node, frame, source)
+        }
+        frame => receive_reply(cluster, &lane, node, frame, source),
+    }
+}
+
+fn receive_locked(
+    cluster: &Replication,
+    lane: &Arc<Lane>,
+    node: u16,
+    frame: Frame<'_>,
+    source: &Bytes,
+) -> Result<(), Error> {
+    let mut state = cluster.state.lock().unwrap();
     let State {
         peers,
         registry,
@@ -366,7 +462,6 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
     let Some(remote) = peers.get_mut(&node) else {
         return Ok(());
     };
-    let rpc = &mut remote.rpc;
     let resolve = |sid| {
         remote
             .peer
@@ -403,26 +498,26 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
             let _ = send(&remote.link, &answer);
         }
         Frame::Grant { request, registration } => {
-            if let Some(tx) = rpc.claims.remove(&request) {
+            if let Some(tx) = remote.claims.remove(&request) {
                 let _ = tx.send(Ok((registration, request)));
             }
         }
         Frame::Deny { request, error } => {
-            if let Some(tx) = rpc.claims.remove(&request) {
+            if let Some(tx) = remote.claims.remove(&request) {
                 let _ = tx.send(Err(resolve(error)?.into()));
             }
         }
         Frame::Call(call) => {
             let request = call.request;
-            if rpc.incoming.contains_key(&request) {
+            if lane.calls.lock().unwrap().incoming.contains_key(&request) {
                 return Err(Error::new("duplicate cluster call"));
             }
             let Some(entry) = local.registrations.get(&(call.registration, call.callee)) else {
-                unavailable(&remote.link, request);
+                unavailable(&lane.link, request);
                 return Ok(());
             };
             let Some(realm) = realms.get(&entry.realm).and_then(Weak::upgrade) else {
-                unavailable(&remote.link, request);
+                unavailable(&lane.link, request);
                 return Ok(());
             };
             let mut details = HashMap::new();
@@ -437,7 +532,7 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
             }
             if let Some(caller) = call.caller {
                 let Some(session) = remote.state.sessions.get(&caller).filter(|s| s.realm == entry.realm) else {
-                    unavailable(&remote.link, request);
+                    unavailable(&lane.link, request);
                     return Ok(());
                 };
                 details.insert("caller".into(), Value::UInt(caller));
@@ -449,11 +544,11 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
             }
             let callee = call.callee as i64;
             let registration = call.registration as i64;
-            let payload = match decode(call.payload) {
+            let payload = match decode(call.payload, source) {
                 Ok(payload) => payload,
                 Err(err) => {
                     tracing::warn!("cluster: invalid call payload from node {node}: {err}");
-                    unavailable(&remote.link, request);
+                    unavailable(&lane.link, request);
                     return Ok(());
                 }
             };
@@ -465,48 +560,48 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
                 callee,
                 invocation,
             };
-            let mut state = guard.cluster.as_ref().unwrap().cluster.0.lock().unwrap();
-            let active = state
-                .local
-                .registrations
-                .contains_key(&(call.registration, call.callee));
-            let Some(remote) = state.peers.get_mut(&node) else {
-                return Ok(());
-            };
-            if !active {
-                unavailable(&remote.link, request);
+            // Unregistering needs the realm's write lock, so the callee cannot leave while this runs.
+            if !guard.has_callee(registration, callee) {
+                unavailable(&lane.link, request);
                 return Ok(());
             }
             let saved = if call.progress { details.clone() } else { HashMap::new() };
-            if guard.invoke(
-                callee,
-                Invocation {
-                    request_id: invocation,
-                    registration_id: registration,
-                    details,
-                    payload,
+            // Record where the reply goes before invoking: the callee may answer at once.
+            cluster.replies.insert((callee, invocation), (lane.clone(), request));
+            lane.calls.lock().unwrap().incoming.insert(
+                request,
+                Incoming {
+                    target,
+                    registration,
+                    receive_progress: call.receive_progress,
+                    details: saved,
                 },
-            ) {
-                remote.rpc.replies.insert((callee, invocation), request);
-                remote.rpc.incoming.insert(
-                    request,
-                    Incoming {
-                        target,
-                        registration,
-                        receive_progress: call.receive_progress,
-                        details: saved,
-                    },
-                );
-            } else {
-                unavailable(&remote.link, request);
+            );
+            let invocation = Invocation {
+                request_id: invocation,
+                registration_id: registration,
+                details,
+                payload,
+            };
+            if !guard.invoke(callee, invocation) {
+                lane.calls.lock().unwrap().finish(request, &cluster.replies);
+                unavailable(&lane.link, request);
             }
         }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn receive_reply(cluster: &Replication, lane: &Lane, node: u16, frame: Frame<'_>, source: &Bytes) -> Result<(), Error> {
+    match frame {
         Frame::CallMore {
             request,
             progress,
             payload,
         } => {
-            let Some(call) = rpc.incoming.get_mut(&request) else {
+            let mut calls = lane.calls.lock().unwrap();
+            let Some(call) = calls.incoming.get_mut(&request) else {
                 return Ok(());
             };
             if !flag(&call.details, "progress") {
@@ -516,12 +611,12 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
                 call.details.remove("progress");
             }
             let target = call.target.clone();
-            let payload = match decode(payload) {
+            let payload = match decode(payload, source) {
                 Ok(payload) => payload,
                 Err(err) => {
                     tracing::warn!("cluster: invalid call payload from node {node}: {err}");
-                    rpc.finish(request);
-                    unavailable(&remote.link, request);
+                    calls.finish(request, &cluster.replies);
+                    unavailable(&lane.link, request);
                     return Ok(());
                 }
             };
@@ -531,24 +626,22 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
                 details: call.details.clone(),
                 payload,
             };
-            drop(state);
+            drop(calls);
             if let Some(realm) = target.realm.upgrade() {
                 let guard = realm.read().unwrap();
                 if !guard.invoke(target.callee, inv) {
-                    let mut state = guard.cluster.as_ref().unwrap().cluster.0.lock().unwrap();
-                    if let Some(remote) = state.peers.get_mut(&node) {
-                        remote.rpc.finish(request);
-                        unavailable(&remote.link, request);
-                    }
+                    lane.calls.lock().unwrap().finish(request, &cluster.replies);
+                    unavailable(&lane.link, request);
                 }
             }
         }
         Frame::Cancel { request, mode } => {
+            let mut calls = lane.calls.lock().unwrap();
             let target = match mode {
-                CancelMode::Kill => rpc.incoming.get(&request).map(|c| c.target.clone()),
-                CancelMode::KillNoWait => rpc.finish(request).map(|c| c.target),
+                CancelMode::Kill => calls.incoming.get(&request).map(|c| c.target.clone()),
+                CancelMode::KillNoWait => calls.finish(request, &cluster.replies).map(|c| c.target),
             };
-            drop(state);
+            drop(calls);
             if let Some(target) = target
                 && let Some(realm) = target.realm.upgrade()
             {
@@ -564,12 +657,13 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
             progress,
             payload,
         } => {
+            let mut calls = lane.calls.lock().unwrap();
             let target = if progress {
-                rpc.outgoing.progress(request).cloned()
+                calls.outgoing.progress(request).cloned()
             } else {
-                rpc.end(request)
+                calls.end(request)
             };
-            drop(state);
+            drop(calls);
             if let Some(target) = target
                 && let Some(realm) = target.realm.upgrade()
             {
@@ -579,7 +673,7 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
                 }
                 let guard = realm.read().unwrap();
                 // A bad reply fails its own call, never the link that carries the others.
-                match decode(payload) {
+                match decode(payload, source) {
                     Ok(payload) => {
                         let reply = Yield {
                             request_id: target.invocation,
@@ -604,14 +698,23 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
             error,
             payload,
         } => {
-            let target = rpc.end(request);
-            let uri = resolve(error)?.to_string();
-            drop(state);
+            let target = lane.calls.lock().unwrap().end(request);
+            let uri = match error {
+                Inline(uri) => uri.to_owned(),
+                handle => {
+                    let state = cluster.state.lock().unwrap();
+                    let Some(remote) = state.peers.get(&node) else {
+                        return Ok(());
+                    };
+                    let uri = remote.peer.strings().resolve(handle);
+                    uri.map_err(|e| Error::new(e.to_string()))?.to_owned()
+                }
+            };
             if let Some(target) = target
                 && let Some(realm) = target.realm.upgrade()
             {
                 let guard = realm.read().unwrap();
-                match decode(payload) {
+                match decode(payload, source) {
                     Ok(payload) => {
                         let error = ProtocolError {
                             message_type: Value::Int(68),
@@ -634,4 +737,38 @@ pub(super) fn receive(mut state: MutexGuard<'_, State>, node: u16, frame: Frame<
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shares(payload: &Payload, source: &Bytes) -> bool {
+        let data = payload.encoded_source().unwrap();
+        let range = source.as_ptr() as usize..source.as_ptr() as usize + source.len();
+        range.contains(&(data.as_ptr() as usize))
+    }
+
+    #[test]
+    fn decode_pins_only_payloads_large_for_the_read_buffer() {
+        // A chunk split from a read buffer is short, but it keeps the whole buffer alive.
+        let mut buf = bytes::BytesMut::with_capacity(READ_BUFFER);
+        buf.resize(READ_BUFFER, 0x90);
+        let small = buf.split_to(200).freeze();
+        let data = &small[10..110];
+        let payload = wire::Payload::Encoded {
+            codec: wire::Codec::MsgPack,
+            kwargs: false,
+            data,
+        };
+        assert!(!shares(&decode(payload, &small).unwrap(), &small));
+
+        let quarter = buf.split_to(READ_BUFFER / 4).freeze();
+        let payload = wire::Payload::Encoded {
+            codec: wire::Codec::MsgPack,
+            kwargs: false,
+            data: &quarter[..],
+        };
+        assert!(shares(&decode(payload, &quarter).unwrap(), &quarter));
+    }
 }

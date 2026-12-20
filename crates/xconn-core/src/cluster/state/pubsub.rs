@@ -13,7 +13,7 @@ pub(super) fn policy(matching: Match) -> MatchPolicy {
 
 impl LocalRealm {
     pub(crate) fn publish(&self, publisher: i64, message: &Publish, disclose: bool) -> i64 {
-        let mut state = self.cluster.0.lock().unwrap();
+        let mut state = self.cluster.state.lock().unwrap();
         state.next_publication = (state.next_publication + 1) & ((1 << 43) - 1);
         let publication = state.next_publication << 10 | u64::from(state.members.local());
         let mut peers = state
@@ -105,7 +105,7 @@ impl LocalRealm {
                 continue;
             }
             // Events are offered: a busy link drops this event for that node and stays open.
-            match remote.link.offer(&frame, &Bytes::new()) {
+            match remote.link.offer(&frame, rpc::source(&message.payload)) {
                 Ok(()) => {}
                 Err(SendError::Busy) => tracing::debug!("cluster: link to node {node} is busy; event dropped"),
                 Err(_) => remote.link.close(),
@@ -115,7 +115,7 @@ impl LocalRealm {
     }
 }
 
-pub(super) fn receive(state: MutexGuard<'_, State>, node: u16, event: Event<'_>) -> Result<(), Error> {
+pub(super) fn receive(state: MutexGuard<'_, State>, node: u16, event: Event<'_>, source: &Bytes) -> Result<(), Error> {
     let Some(remote) = state.peers.get(&node) else {
         return Ok(());
     };
@@ -170,7 +170,7 @@ pub(super) fn receive(state: MutexGuard<'_, State>, node: u16, event: Event<'_>)
         }
     }
     drop(state);
-    let payload = match rpc::decode(event.payload) {
+    let payload = match rpc::decode(event.payload, source) {
         Ok(payload) => payload,
         Err(err) => {
             tracing::warn!("cluster: invalid event payload from node {node}: {err}");
