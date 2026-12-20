@@ -38,8 +38,8 @@ use xconn_cluster::{
     wire::{self, NONCE_LEN},
 };
 
-pub const DEFAULT_RECONNECT_MIN: Duration = Duration::from_millis(100);
-pub const DEFAULT_RECONNECT_MAX: Duration = Duration::from_secs(30);
+const DEFAULT_RECONNECT_MIN: Duration = Duration::from_millis(100);
+const DEFAULT_RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// Handshakes the cluster listener runs at once.
 const MAX_PENDING_HANDSHAKES: usize = 64;
 /// How long [`Cluster::shutdown`] waits for links to send `Goodbye` and close.
@@ -86,7 +86,7 @@ pub struct ClusterConfig {
     pub listen: SocketAddr,
     pub peers: Vec<ClusterPeer>,
     /// The largest frame this node accepts.
-    pub max_frame: u64,
+    pub max_frame: usize,
     /// Bytes a link may queue for its writer. At this limit [`Link::offer`] refuses new work;
     /// [`Link::send`] closes the link only past four times the limit.
     pub max_queued_bytes: usize,
@@ -127,18 +127,18 @@ impl ClusterConfig {
     }
 
     fn prepare(&mut self, incarnation: u64) -> Result<(Local, usize), Error> {
-        let max_frame = self.check()?;
+        self.check()?;
         let cluster = std::mem::take(&mut self.name);
         let secret = std::mem::take(&mut self.secret);
-        Ok((self.local(incarnation, cluster, secret)?, max_frame))
+        Ok((self.local(incarnation, cluster, secret)?, self.max_frame))
     }
 
     fn local(&self, incarnation: u64, cluster: String, secret: Vec<u8>) -> Result<Local, Error> {
-        Local::new(self.node, incarnation, cluster, secret, 0, self.max_frame)
+        Local::new(self.node, incarnation, cluster, secret, 0, self.max_frame as u64)
             .map_err(|err| Error::new(format!("cluster: {err}")))
     }
 
-    fn check(&self) -> Result<usize, Error> {
+    fn check(&self) -> Result<(), Error> {
         if Liveness::with_timing(Instant::now(), self.ping_interval, self.dead_after).is_none() {
             return Err(Error::new("cluster ping interval must be shorter than the dead time"));
         }
@@ -149,7 +149,7 @@ impl ClusterConfig {
             return Err(Error::new("cluster queue limit must be above zero"));
         }
         validate_peers(self.node, &self.peers)?;
-        usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))
+        Ok(())
     }
 
     pub fn new(node: u16, name: impl Into<String>, secret: Vec<u8>, listen: SocketAddr) -> Self {
@@ -159,7 +159,7 @@ impl ClusterConfig {
             secret,
             listen,
             peers: Vec::new(),
-            max_frame: wire::DEFAULT_MAX_FRAME as u64,
+            max_frame: wire::DEFAULT_MAX_FRAME,
             max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
             ping_interval: liveness::PING_INTERVAL,
             dead_after: liveness::DEAD_AFTER,

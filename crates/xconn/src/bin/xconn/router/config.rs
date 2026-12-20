@@ -54,7 +54,7 @@ struct ClusterFile {
     #[serde(default)]
     peers: Vec<PeerFile>,
     max_queued_bytes: Option<usize>,
-    max_frame: Option<u64>,
+    max_frame: Option<usize>,
 }
 
 #[derive(Deserialize)]
