@@ -1,6 +1,6 @@
 use xconn_cluster::wire::{
-    Call, CancelMode, Codec, DEFAULT_MAX_FRAME, Error, Event, Frame, GoodbyeReason, Invoke, List, MAX_ID, Match,
-    Payload, Sid, decode, encode, encode_header,
+    Call, CancelMode, Codec, DEFAULT_MAX_FRAME, Error, Event, FilterLists, Filters, Frame, GoodbyeReason, Invoke, List,
+    MAX_ID, Match, Payload, Sid, decode, encode, encode_header,
 };
 
 const INLINE: Sid<'static> = Sid::Inline("com.example.inline");
@@ -45,15 +45,20 @@ fn plain_event() -> Event<'static> {
         topic: Sid::Handle(3),
         publication: BIG + 1,
         publisher: None,
-        exclude: None,
-        eligible: None,
-        exclude_authid: None,
-        eligible_authid: None,
-        exclude_authrole: None,
-        eligible_authrole: None,
+        filters: Filters::NONE,
         payload: msgpack(ARGS_21_5),
     }
 }
+
+/// Every filter list, some of them empty.
+const ALL_FILTERS: FilterLists<'static> = FilterLists {
+    exclude: Some(List::new(&[1, MAX_ID])),
+    eligible: Some(List::new(&[])),
+    exclude_authid: Some(List::new(&[Sid::Handle(8), INLINE])),
+    eligible_authid: Some(List::new(&[Sid::Handle(9)])),
+    exclude_authrole: Some(List::new(&[])),
+    eligible_authrole: Some(List::new(&[Sid::Handle(4)])),
+};
 
 fn plain_call() -> Call<'static> {
     Call {
@@ -184,12 +189,7 @@ fn samples() -> Vec<Frame<'static>> {
         Frame::Event(plain_event()),
         Frame::Event(Event {
             publisher: Some(BIG + 7),
-            exclude: Some(List::new(&[1, MAX_ID])),
-            eligible: Some(List::new(&[])),
-            exclude_authid: Some(List::new(&[Sid::Handle(8), INLINE])),
-            eligible_authid: Some(List::new(&[Sid::Handle(9)])),
-            exclude_authrole: Some(List::new(&[])),
-            eligible_authrole: Some(List::new(&[Sid::Handle(4)])),
+            filters: Filters::new(&ALL_FILTERS),
             payload: Payload::Empty,
             ..plain_event()
         }),
@@ -343,8 +343,12 @@ fn golden_event_with_disclose_me() {
 
 #[test]
 fn golden_event_with_eligible_authrole() {
-    let frame = Frame::Event(Event {
+    let lists = FilterLists {
         eligible_authrole: Some(List::new(&[Sid::Handle(4)])),
+        ..FilterLists::default()
+    };
+    let frame = Frame::Event(Event {
+        filters: Filters::new(&lists),
         ..plain_event()
     });
     let bytes = hex("1a 20 01 40 03 81 80 80 80 80 80 80 01 01 04 02 01 91 cb 40 35 80 00 00 00 00 00");
@@ -516,6 +520,10 @@ fn list_count_beyond_frame_is_refused_before_allocating() {
 
 #[test]
 fn encode_refuses_invalid_values_and_writes_nothing() {
+    let bad_exclude = FilterLists {
+        exclude: Some(List::new(&[5, 0])),
+        ..FilterLists::default()
+    };
     let invalid = [
         Frame::SessionLeave { session: 0 },
         Frame::SessionLeave { session: MAX_ID + 1 },
@@ -558,7 +566,7 @@ fn encode_refuses_invalid_values_and_writes_nothing() {
             },
         },
         Frame::Event(Event {
-            exclude: Some(List::new(&[5, 0])),
+            filters: Filters::new(&bad_exclude),
             ..plain_event()
         }),
     ];
@@ -594,20 +602,27 @@ fn header_and_payload_together_equal_the_whole_frame() {
 
 #[test]
 fn decoded_lists_iterate_their_items() {
-    let frame = Frame::Event(Event {
+    let lists = FilterLists {
         exclude: Some(List::new(&[3, BIG])),
         eligible_authrole: Some(List::new(&[Sid::Handle(4), INLINE])),
+        ..FilterLists::default()
+    };
+    let frame = Frame::Event(Event {
+        filters: Filters::new(&lists),
         ..plain_event()
     });
     let bytes = encoded(&frame);
     let Frame::Event(event) = decoded(&bytes).unwrap() else {
         panic!("not an event")
     };
-    let exclude = event.exclude.unwrap();
+    assert!(!event.filters.is_empty());
+    assert_eq!(event.filters.eligible(), None);
+    assert_eq!(event.filters.exclude_authid(), None);
+    let exclude = event.filters.exclude().unwrap();
     assert_eq!(exclude.len(), 2);
     assert_eq!(exclude.iter().collect::<Vec<_>>(), [3, BIG]);
     assert_eq!(
-        event.eligible_authrole.unwrap().iter().collect::<Vec<_>>(),
+        event.filters.eligible_authrole().unwrap().iter().collect::<Vec<_>>(),
         [Sid::Handle(4), INLINE]
     );
 }

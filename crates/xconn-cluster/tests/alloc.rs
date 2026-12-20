@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::io::IoSlice;
 use xconn_cluster::batch::Batch;
 use xconn_cluster::wire::{
-    Call, Codec, DEFAULT_MAX_FRAME, Event, Frame, List, Payload, Sid, decode, encode, encode_header,
+    Call, Codec, DEFAULT_MAX_FRAME, Event, FilterLists, Filters, Frame, List, Payload, Sid, decode, encode,
+    encode_header,
 };
 
 struct Counting;
@@ -33,6 +34,15 @@ fn allocations(run: impl FnOnce()) -> usize {
     ALLOCATIONS.with(Cell::get) - before
 }
 
+const FILTERS: FilterLists<'static> = FilterLists {
+    exclude: Some(List::new(&[1, 2, 3])),
+    eligible: None,
+    exclude_authid: None,
+    eligible_authid: None,
+    exclude_authrole: Some(List::new(&[Sid::Handle(4)])),
+    eligible_authrole: None,
+};
+
 #[test]
 fn hot_frames_do_not_allocate() {
     let payload = Payload::Encoded {
@@ -56,12 +66,7 @@ fn hot_frames_do_not_allocate() {
             topic: Sid::Handle(3),
             publication: 5,
             publisher: Some(9),
-            exclude: Some(List::new(&[1, 2, 3])),
-            eligible: None,
-            exclude_authid: None,
-            eligible_authid: None,
-            exclude_authrole: Some(List::new(&[Sid::Handle(4)])),
-            eligible_authrole: None,
+            filters: Filters::new(&FILTERS),
             payload,
         }),
         Frame::Result {

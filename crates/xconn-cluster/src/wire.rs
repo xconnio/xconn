@@ -260,6 +260,15 @@ pub struct Event<'a> {
     pub publication: u64,
     /// Bit 0: set when the publisher asked for `disclose_me`.
     pub publisher: Option<u64>,
+    /// Bits 1 to 6.
+    pub filters: Filters<'a>,
+    pub payload: Payload<'a>,
+}
+
+/// The subscriber filters of an event to build, each list present only when the publisher gave
+/// it. Session lists name only the receiver's sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterLists<'a> {
     /// Bit 1.
     pub exclude: Option<List<'a, u64>>,
     /// Bit 2.
@@ -272,7 +281,188 @@ pub struct Event<'a> {
     pub exclude_authrole: Option<List<'a, Sid<'a>>>,
     /// Bit 6.
     pub eligible_authrole: Option<List<'a, Sid<'a>>>,
-    pub payload: Payload<'a>,
+}
+
+/// An event's subscriber filters. Most events have none, and the six lists would make every
+/// [`Frame`] large, so an event holds one small view: a decoded event points at the checked list
+/// bytes and reads a list only when asked; an event to send points at [`FilterLists`].
+#[derive(Clone, Copy)]
+pub struct Filters<'a> {
+    repr: FiltersRepr<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum FiltersRepr<'a> {
+    Lists(&'a FilterLists<'a>),
+    /// Bit `i` set when list `i` is present; `bytes` holds the present lists in order.
+    Wire {
+        present: u8,
+        bytes: &'a [u8],
+    },
+}
+
+impl<'a> Filters<'a> {
+    /// No filters.
+    pub const NONE: Filters<'static> = Filters {
+        repr: FiltersRepr::Wire { present: 0, bytes: &[] },
+    };
+
+    #[inline]
+    pub const fn new(lists: &'a FilterLists<'a>) -> Self {
+        Filters {
+            repr: FiltersRepr::Lists(lists),
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.present() == 0
+    }
+
+    pub fn exclude(&self) -> Option<List<'a, u64>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.exclude,
+            FiltersRepr::Wire { .. } => self.wire(0),
+        }
+    }
+
+    pub fn eligible(&self) -> Option<List<'a, u64>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.eligible,
+            FiltersRepr::Wire { .. } => self.wire(1),
+        }
+    }
+
+    pub fn exclude_authid(&self) -> Option<List<'a, Sid<'a>>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.exclude_authid,
+            FiltersRepr::Wire { .. } => self.wire(2),
+        }
+    }
+
+    pub fn eligible_authid(&self) -> Option<List<'a, Sid<'a>>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.eligible_authid,
+            FiltersRepr::Wire { .. } => self.wire(3),
+        }
+    }
+
+    pub fn exclude_authrole(&self) -> Option<List<'a, Sid<'a>>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.exclude_authrole,
+            FiltersRepr::Wire { .. } => self.wire(4),
+        }
+    }
+
+    pub fn eligible_authrole(&self) -> Option<List<'a, Sid<'a>>> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => lists.eligible_authrole,
+            FiltersRepr::Wire { .. } => self.wire(5),
+        }
+    }
+
+    /// Bit `i` set when list `i` is present.
+    fn present(&self) -> u8 {
+        match self.repr {
+            FiltersRepr::Lists(lists) => {
+                bit(0, lists.exclude.is_some())
+                    | bit(1, lists.eligible.is_some())
+                    | bit(2, lists.exclude_authid.is_some())
+                    | bit(3, lists.eligible_authid.is_some())
+                    | bit(4, lists.exclude_authrole.is_some())
+                    | bit(5, lists.eligible_authrole.is_some())
+            }
+            FiltersRepr::Wire { present, .. } => present,
+        }
+    }
+
+    /// List `index` of a decoded event, found by skipping the lists before it. The first two hold
+    /// IDs, the rest string handles.
+    fn wire<T: Copy>(&self, index: u32) -> Option<List<'a, T>> {
+        let FiltersRepr::Wire { present, bytes } = self.repr else {
+            return None;
+        };
+        if present & (1 << index) == 0 {
+            return None;
+        }
+        let mut reader = Reader { buf: bytes, pos: 0 };
+        for i in 0..=index {
+            if present & (1 << i) == 0 {
+                continue;
+            }
+            let (len, start) = (reader.len().expect("checked when decoded"), reader.pos);
+            for _ in 0..len {
+                if i < 2 {
+                    reader.id().map(drop)
+                } else {
+                    reader.sid().map(drop)
+                }
+                .expect("checked when decoded");
+            }
+            if i == index {
+                return Some(List {
+                    repr: Repr::Wire {
+                        len,
+                        bytes: &bytes[start..reader.pos],
+                    },
+                });
+            }
+        }
+        None
+    }
+
+    fn write(&self, s: &mut Vec<u8>) -> Result<(), Error> {
+        match self.repr {
+            FiltersRepr::Lists(lists) => {
+                for ids in [&lists.exclude, &lists.eligible].into_iter().flatten() {
+                    put_list(s, ids, |s, id| put_id(s, *id))?;
+                }
+                let names = [
+                    &lists.exclude_authid,
+                    &lists.eligible_authid,
+                    &lists.exclude_authrole,
+                    &lists.eligible_authrole,
+                ];
+                for sids in names.into_iter().flatten() {
+                    put_list(s, sids, put_sid)?;
+                }
+            }
+            FiltersRepr::Wire { bytes, .. } => s.extend_from_slice(bytes),
+        }
+        Ok(())
+    }
+}
+
+impl Default for Filters<'_> {
+    fn default() -> Self {
+        Filters::NONE
+    }
+}
+
+impl PartialEq for Filters<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.exclude() == other.exclude()
+            && self.eligible() == other.eligible()
+            && self.exclude_authid() == other.exclude_authid()
+            && self.eligible_authid() == other.eligible_authid()
+            && self.exclude_authrole() == other.exclude_authrole()
+            && self.eligible_authrole() == other.eligible_authrole()
+    }
+}
+
+impl Eq for Filters<'_> {}
+
+impl fmt::Debug for Filters<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filters")
+            .field("exclude", &self.exclude())
+            .field("eligible", &self.eligible())
+            .field("exclude_authid", &self.exclude_authid())
+            .field("eligible_authid", &self.eligible_authid())
+            .field("exclude_authrole", &self.exclude_authrole())
+            .field("eligible_authrole", &self.eligible_authrole())
+            .finish()
+    }
 }
 
 /// Invokes a callee that lives on the receiver.
@@ -588,12 +778,7 @@ impl<'a> Frame<'a> {
                     topic: r.sid()?,
                     publication: r.id()?,
                     publisher: r.optional(flags & 0x01 != 0, Reader::id)?,
-                    exclude: r.optional(flags & 0x02 != 0, |r| r.list(Reader::id))?,
-                    eligible: r.optional(flags & 0x04 != 0, |r| r.list(Reader::id))?,
-                    exclude_authid: r.optional(flags & 0x08 != 0, |r| r.list(Reader::sid))?,
-                    eligible_authid: r.optional(flags & 0x10 != 0, |r| r.list(Reader::sid))?,
-                    exclude_authrole: r.optional(flags & 0x20 != 0, |r| r.list(Reader::sid))?,
-                    eligible_authrole: r.optional(flags & 0x40 != 0, |r| r.list(Reader::sid))?,
+                    filters: r.filters(flags >> 1)?,
                     payload: r.payload()?,
                 })
             }
@@ -810,30 +995,13 @@ impl<'a> Frame<'a> {
             Frame::Event(event) => {
                 s.push(EVENT);
                 put_sid(s, &event.realm)?;
-                s.extend_from_slice(&[bit(0, event.publisher.is_some())
-                    | bit(1, event.exclude.is_some())
-                    | bit(2, event.eligible.is_some())
-                    | bit(3, event.exclude_authid.is_some())
-                    | bit(4, event.eligible_authid.is_some())
-                    | bit(5, event.exclude_authrole.is_some())
-                    | bit(6, event.eligible_authrole.is_some())]);
+                s.push(bit(0, event.publisher.is_some()) | event.filters.present() << 1);
                 put_sid(s, &event.topic)?;
                 put_id(s, event.publication)?;
                 if let Some(publisher) = event.publisher {
                     put_id(s, publisher)?;
                 }
-                for ids in [&event.exclude, &event.eligible].into_iter().flatten() {
-                    put_list(s, ids, |s, id| put_id(s, *id))?;
-                }
-                let names = [
-                    &event.exclude_authid,
-                    &event.eligible_authid,
-                    &event.exclude_authrole,
-                    &event.eligible_authrole,
-                ];
-                for sids in names.into_iter().flatten() {
-                    put_list(s, sids, put_sid)?;
-                }
+                event.filters.write(s)?;
                 data = put_payload(s, &event.payload)?;
             }
             Frame::Call(call) => {
@@ -1000,6 +1168,35 @@ impl<'a> Reader<'a> {
     }
 
     /// Each item takes at least one byte, so a count above the bytes left is refused at once.
+    /// Check the event filter lists marked in `present` and return a view of their bytes.
+    #[inline]
+    fn filters(&mut self, present: u8) -> Result<Filters<'a>, Error> {
+        if present == 0 {
+            return Ok(Filters::NONE);
+        }
+        self.filter_lists(present)
+    }
+
+    #[inline(never)]
+    fn filter_lists(&mut self, present: u8) -> Result<Filters<'a>, Error> {
+        let start = self.pos;
+        for i in 0..6 {
+            if present & (1 << i) != 0 {
+                if i < 2 {
+                    self.list(Reader::id)?;
+                } else {
+                    self.list(Reader::sid)?;
+                }
+            }
+        }
+        Ok(Filters {
+            repr: FiltersRepr::Wire {
+                present,
+                bytes: &self.buf[start..self.pos],
+            },
+        })
+    }
+
     fn list<T: Copy>(&mut self, read: fn(&mut Self) -> Result<T, Error>) -> Result<List<'a, T>, Error> {
         let len = self.len()?;
         let start = self.pos;
