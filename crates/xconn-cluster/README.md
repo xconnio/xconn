@@ -1,7 +1,9 @@
 # XConn cluster
 
 Protocol for the links between routers in one xconn cluster. It has no I/O
-dependency: callers own the sockets and pass bytes in and out.
+dependency: callers own the sockets and pass bytes in and out. It serves
+`xconn-core`, and its API can change in any release. Embed a clustered router
+with `xconn` instead.
 
 `wire` encodes and decodes link frames. Each frame is `len:vu type:u8 body`,
 with LEB128 varint fields in a fixed order, string handles, flag bits for

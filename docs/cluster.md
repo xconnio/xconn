@@ -76,11 +76,6 @@ let (router, cluster) = Router::clustered(config).await?;
 router.add_realm("realm1", Default::default())?;
 ```
 
-For a custom protocol handler, use `Cluster::start`. The handler receives
-link up and link down events with the peer's node ID and
-incarnation, and every frame other than the link's own control frames. Each
-link has a handle that queues frames to send.
-
 ## Links
 
 Each pair of nodes keeps one TCP link with `TCP_NODELAY` set. A node dials every
@@ -125,8 +120,9 @@ buffer. Payloads of 256 bytes or more are sent from the buffer they arrived in,
 without a copy, as long as that buffer is at most four times the payload's size;
 smaller payloads are copied, so a queued payload cannot keep a much larger
 buffer alive. Queued bytes include those being written. Once they reach
-`max_queued_bytes` (16 MiB), `Link::offer` refuses new frames one by one and
-the link stays open, while `Link::send` still queues frames that must arrive. A link whose queue grows past four times the
+`max_queued_bytes` (16 MiB), new calls and events are refused one by one and
+the link stays open, while frames that must arrive, such as replies and state
+changes, are still queued. A link whose queue grows past four times the
 limit is closed, because the peer has stopped reading. Frames are limited to `max_frame` (16 MiB).
 
 Each link reads into one reused 64 KiB buffer and decodes frames in place. A
