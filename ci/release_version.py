@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATES = ("wampproto", "xconn-framing", "xconn-crypto", "xconn-core", "xconn-iam", "xconn-webrtc", "xconn")
+CRATES = ("wampproto", "xconn-framing", "xconn-crypto", "xconn-cluster", "xconn-core", "xconn-iam", "xconn-webrtc", "xconn")
 
 
 def release_version(tag):
