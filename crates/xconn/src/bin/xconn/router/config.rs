@@ -437,7 +437,7 @@ impl From<Action> for router::Action {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Transport {
     pub kind: String,
     pub listener: String,
@@ -901,6 +901,13 @@ impl Config {
         if !limits.ping_interval.is_zero() {
             router = router.with_keepalive(limits.ping_interval, limits.ping_timeout)?;
         }
+        let (realms, management_config) = self.realm_configs()?;
+        router.configure_realms(&HashSet::new(), realms)?;
+        Ok((router, management_config))
+    }
+
+    pub(super) fn realm_configs(&self) -> Result<(HashMap<String, RealmConfig>, Option<RealmConfig>)> {
+        let mut configured = HashMap::new();
         let mut management_config = None;
 
         for realm in &self.realms {
@@ -913,11 +920,11 @@ impl Config {
                 config.disclose_caller = true;
                 management_config = Some(config);
             } else {
-                router.add_realm(&realm.name, config)?;
+                configured.insert(realm.name.clone(), config);
             }
         }
 
-        Ok((router, management_config))
+        Ok((configured, management_config))
     }
 }
 

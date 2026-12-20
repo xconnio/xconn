@@ -1344,19 +1344,69 @@ impl Router {
         if realms.contains_key(&name) {
             return Err(Error::new("realm already exists"));
         }
-        let managed_name = managed.then(|| name.clone());
+        let realm = self.build_realm(&name, config, managed, authenticator);
+        realms.insert(name, realm);
+        Ok(())
+    }
+
+    fn build_realm(
+        &self,
+        name: &str,
+        config: RealmConfig,
+        managed: bool,
+        authenticator: Option<Arc<dyn AsyncAuthenticator>>,
+    ) -> Arc<RwLock<Realm>> {
+        let managed_name = managed.then(|| name.to_owned());
         let mut realm = Realm::new(config, managed_name);
         #[cfg(feature = "cluster")]
         if let Some(cluster) = &self.cluster {
-            realm.cluster = Some(cluster.realm(&name));
+            realm.cluster = Some(cluster.realm(name));
         }
         realm.async_authenticator = authenticator;
         let realm = Arc::new(RwLock::new(realm));
         #[cfg(feature = "cluster")]
         if let Some(cluster) = &self.cluster {
-            cluster.bind(&name, &realm);
+            cluster.bind(name, &realm);
         }
-        realms.insert(name, realm);
+        realm
+    }
+
+    /// Validate the entire change before replacing standalone realms. Include a name in
+    /// both sets to replace its roles and authentication and disconnect its old sessions.
+    /// Managed realms and aliases have separate ownership and cannot be replaced here.
+    pub fn configure_realms(
+        &self,
+        remove: &std::collections::HashSet<String>,
+        add: HashMap<String, RealmConfig>,
+    ) -> Result<(), Error> {
+        for config in add.values() {
+            config.event_history.validate()?;
+        }
+        let mut realms = self.realms.lock().unwrap();
+        for name in remove {
+            let old = realms.get(name).ok_or_else(|| Error::new("no such realm"))?;
+            if old.read().unwrap().managed_name.is_some()
+                || realms.iter().any(|(other, r)| other != name && Arc::ptr_eq(old, r))
+            {
+                return Err(Error::new("cannot replace a managed or aliased realm"));
+            }
+        }
+        if add
+            .keys()
+            .any(|name| realms.contains_key(name) && !remove.contains(name))
+        {
+            return Err(Error::new("realm already exists"));
+        }
+        let retired: Vec<_> = remove.iter().filter_map(|name| realms.remove(name)).collect();
+        for (name, config) in add {
+            let realm = self.build_realm(&name, config, false, None);
+            realms.insert(name, realm);
+        }
+        drop(realms);
+        for old in retired {
+            old.write().unwrap().close_clients("wamp.close.close_realm");
+        }
+
         Ok(())
     }
 

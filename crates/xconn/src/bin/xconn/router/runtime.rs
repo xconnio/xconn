@@ -1,0 +1,207 @@
+//! Native lifecycle shared by file startup and managed routers. Transport binding stays
+//! with the CLI because it owns TLS, shared ports and platform-specific listener options.
+use super::{
+    config::{self, Config, Result, Transport},
+    iam, listener, logging,
+};
+use xconn::{Router, cluster::Cluster, management::Management, router::ROUTER_AUTH_METHOD};
+
+struct Bound {
+    transport: Transport,
+    webtransport: Option<Transport>,
+    listener: listener::Listener,
+}
+
+pub(super) struct Runtime {
+    router: Router,
+    cluster: Option<Cluster>,
+    listeners: Vec<Bound>,
+    _management: Option<Management>,
+    _iam: Option<iam::IamRouter>,
+}
+
+impl Runtime {
+    pub(super) async fn start(config: &mut Config) -> Result<(Self, Option<String>)> {
+        let (router, cluster) = if let Some(settings) = config.cluster.take() {
+            let (router, cluster) = xconn::Router::clustered(settings).await?;
+            tracing::info!(target: logging::LIFECYCLE, "Cluster listening on {}", cluster.local_addr);
+            (router, Some(cluster))
+        } else {
+            (xconn::Router::new(), None)
+        };
+        let (router, management_config) = config.router(router)?;
+        let _management = match management_config {
+            Some(config) => {
+                Some(Management::start_with_provisioning(router.clone(), Some(config), config::provision_realm).await?)
+            }
+            None => None,
+        };
+        let _iam = match config.iam.take() {
+            Some(iam) => {
+                let local = config.credentials(&iam.realm);
+                Some(iam::IamRouter::start(router.clone(), iam, local).await?)
+            }
+            None => None,
+        };
+
+        let mut runtime = Self {
+            router,
+            cluster,
+            listeners: Vec::new(),
+            _management,
+            _iam,
+        };
+        match runtime.listen(config).await {
+            Ok(connect) => Ok((runtime, connect)),
+            Err(err) => {
+                runtime.shutdown().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn bind(&self, transport: &Transport, webtransport: Option<&Transport>) -> Result<listener::Listener> {
+        if self.listeners.iter().any(|bound| {
+            bound.transport == *transport
+                && bound.webtransport.as_ref() == webtransport
+                && !transport.address.ends_with(":0")
+        }) {
+            return Err("listener already running".into());
+        }
+        listener::Listener::bind(self.router.clone(), transport, webtransport).await
+    }
+
+    async fn listen(&mut self, config: &Config) -> Result<Option<String>> {
+        let mut connect = None;
+        let shared = config.shared_udp_ports();
+        for (index, transport) in config.transports.iter().enumerate() {
+            // WebTransport sharing a port is bound with its QUIC listener.
+            if shared.values().any(|&webtransport| webtransport == index) {
+                continue;
+            }
+            let webtransport = shared.get(&index).map(|&webtransport| &config.transports[webtransport]);
+            let kind = &transport.kind;
+            let address = &transport.address;
+
+            match self.bind(transport, webtransport).await {
+                Ok(listener) => {
+                    let (endpoint, rawsocket_endpoint) = listener.endpoints(transport);
+                    let transport_name = match kind.as_str() {
+                        "websocket" => "WebSocket",
+                        "rawsocket" => "RawSocket",
+                        "quic" => "QUIC",
+                        "webtransport" => "WebTransport",
+                        "yamux" => "Yamux",
+                        _ => "Universal",
+                    };
+                    let message = match &rawsocket_endpoint {
+                        Some(_) => format!("Listening on {endpoint} (WebSocket)"),
+                        None if transport.listener == "unix" && transport.tls.is_some() => {
+                            format!("Listening on {endpoint} ({transport_name} over TLS)")
+                        }
+                        None => format!("Listening on {endpoint} ({transport_name})"),
+                    };
+                    tracing::info!(
+                        target: logging::LIFECYCLE,
+                        transport = %kind,
+                        endpoint = %endpoint,
+                        "{message}"
+                    );
+                    if let Some(rawsocket) = &rawsocket_endpoint {
+                        tracing::info!(
+                            target: logging::LIFECYCLE,
+                            transport = %kind,
+                            endpoint = %rawsocket,
+                            "Listening on {rawsocket} (RawSocket)"
+                        );
+                    }
+                    if let Some(webtransport) = webtransport {
+                        let endpoint = listener.webtransport_endpoint(webtransport);
+                        tracing::info!(
+                            target: logging::LIFECYCLE,
+                            transport = "webtransport",
+                            endpoint = %endpoint,
+                            "Listening on {endpoint} (WebTransport)"
+                        );
+                    }
+                    if transport.yamux {
+                        let endpoint = listener.yamux_endpoint(transport);
+                        tracing::info!(
+                            target: logging::LIFECYCLE,
+                            transport = "yamux",
+                            endpoint = %endpoint,
+                            "Listening on {endpoint} (Yamux)"
+                        );
+                    }
+                    if connect.is_none()
+                        && let Some(realm) = config.anonymous_realm()
+                    {
+                        let trust = match (&transport.tls, listener.certificate_hash()) {
+                            (Some(tls), _) => format!(" --ca-cert {}", tls.cert.display()),
+                            (None, Some(hash)) => format!(" --cert-hash {hash}"),
+                            (None, None) => String::new(),
+                        };
+                        // A wildcard address is where the router listens, not one a client can reach.
+                        let url =
+                            endpoint
+                                .replacen("://0.0.0.0:", "://127.0.0.1:", 1)
+                                .replacen("://[::]:", "://[::1]:", 1);
+                        connect = Some(format!("--url {url}{trust} --realm {realm}"));
+                    }
+                    if let Some(address) = listener.cert_hash_address() {
+                        let endpoint = format_args!("http://{address}/wt-cert-hash");
+                        tracing::info!(
+                            target: logging::LIFECYCLE,
+                            endpoint = %endpoint,
+                            "Serving WebTransport certificate fingerprint at {endpoint}"
+                        );
+                    }
+                    self.listeners.push(Bound {
+                        transport: transport.clone(),
+                        webtransport: webtransport.cloned(),
+                        listener,
+                    });
+                }
+                Err(error) => {
+                    let kind = match webtransport {
+                        Some(_) => "quic and webtransport",
+                        None => kind,
+                    };
+                    return Err(format!("Could not bind the {kind} listener at {address}: {error}").into());
+                }
+            }
+        }
+
+        Ok(connect)
+    }
+    pub(super) async fn shutdown(self) {
+        let Self {
+            router,
+            cluster,
+            listeners,
+            ..
+        } = self;
+        for Bound { listener, .. } in &listeners {
+            listener.stop();
+        }
+
+        let has_connected_clients = router.realm_names().iter().any(|realm| {
+            router.sessions(realm).is_ok_and(|sessions| {
+                sessions
+                    .iter()
+                    .any(|session| !matches!(session.auth_method.as_str(), "internal" | ROUTER_AUTH_METHOD))
+            })
+        });
+        router.close();
+        if let Some(cluster) = cluster {
+            cluster.shutdown().await;
+        }
+
+        futures_util::future::join_all(
+            listeners
+                .into_iter()
+                .map(|bound| bound.listener.finish(has_connected_clients)),
+        )
+        .await;
+    }
+}

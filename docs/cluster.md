@@ -239,3 +239,10 @@ Tracing does not affect the latency run.
 
 For timing alone, run
 `cargo run --release --locked -p xconn --features cluster --example cluster_rpc -- 20000`.
+
+### Changing dial targets
+
+`Cluster::update_peers` replaces the outbound dial targets while the cluster
+listener stays open. The change takes effect asynchronously. Unchanged
+dialers retain their links. Removing a target cancels the dialer and closes
+any link it owns. The peer can still connect inbound with valid credentials.
