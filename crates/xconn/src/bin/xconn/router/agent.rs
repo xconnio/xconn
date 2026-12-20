@@ -186,7 +186,7 @@ pub(super) async fn register(
     base: &Path,
     managed: bool,
 ) -> Result<()> {
-    for action in ["status", "get", "diff", "apply"] {
+    for action in ["status", "diff", "apply"] {
         let state = Arc::downgrade(control);
         let root = base.to_path_buf();
         let uri = format!("{prefix}.config.{action}");
@@ -219,7 +219,7 @@ pub(super) async fn register(
 
 async fn handle(control: &Control, base: &Path, action: &str, args: &[Value]) -> Result<Value> {
     let mut guard = control.lock().await;
-    if matches!(action, "status" | "get") {
+    if action == "status" {
         return Ok(match guard.as_ref() {
             Some(runtime) => runtime.status(),
             None => Value::Dict(HashMap::from([("revision".into(), Value::UInt(0))])),

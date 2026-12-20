@@ -176,7 +176,6 @@ also covers these procedures. Grant exact procedure URIs to read-only roles.
 | Procedure | Arguments | Result |
 | --- | --- | --- |
 | `io.xconn.mgmt.config.status` | None | Revision, realm names, primary listener URLs and slow consumer count |
-| `io.xconn.mgmt.config.get` | None | Same redacted view as status |
 | `io.xconn.mgmt.config.diff` | Revision, YAML string | Realm names to install and remove, listener and peer change flags |
 | `io.xconn.mgmt.config.apply` | Revision, YAML string | Accepted revision |
 
@@ -209,7 +208,7 @@ up to 64 ASCII letters, digits or underscores. TLS verifies the controller
 hostname using system roots and the optional CA file. Cryptosign proves
 the router's identity. Paths resolve relative to the bootstrap file.
 
-The agent registers the four configuration procedures under
+The agent registers the three configuration procedures under
 `io.xconn.router.edge1.config.` on its outbound session. Its infrastructure
 role must only register within its own prefix. Enable caller disclosure
 and reserve the `xconn.controller` role for trusted provisioning callers.
@@ -242,7 +241,7 @@ controller:
 ```
 
 The controller hosts an embedded WAMP realm over WSS with MessagePack.
-Cryptosign agents can register only their own four procedures. Only the
+Cryptosign agents can register only their own three procedures. Only the
 local controller session can call them. Restart the controller to change
 the inventory, TLS files or listener. Paths in this inventory resolve
 relative to the controller file.
