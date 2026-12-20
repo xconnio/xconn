@@ -31,3 +31,7 @@ of calls sent over a link.
 headers and small payloads are copied into one reused buffer, while large
 payloads stay in the client's buffer as `Bytes` references, so they are never
 copied before the kernel reads them.
+
+`examples/bench.rs` measures the hot paths on one thread:
+`cargo run --release -p xconn-cluster --example bench`, or add `-- <word>` to
+run only the benchmarks whose name contains it.
