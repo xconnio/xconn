@@ -138,3 +138,59 @@ address when changing a listener that cannot bind alongside the old one.
 Restart to change client limits, logging, management, IAM or its realm,
 cluster identity, cluster listener, secret or queue limits. Replacing TLS
 file contents at an unchanged path also requires a restart.
+
+## Manage configuration over WAMP
+
+Add `runtime_config: true` inside the existing `management` section to
+register configuration procedures on `io.xconn.mgmt`. Keep the management
+realm private. Anyone authorized to apply settings can create new listeners
+and change authentication. An existing prefix permission on `io.xconn.mgmt.`
+also covers these procedures. Grant exact procedure URIs to read-only roles.
+
+| Procedure | Arguments | Result |
+| --- | --- | --- |
+| `io.xconn.mgmt.config.status` | None | Revision, realm names, primary listener URLs and slow consumer count |
+| `io.xconn.mgmt.config.get` | None | Same redacted view as status |
+| `io.xconn.mgmt.config.diff` | Revision, YAML string | Realm names to install and remove, listener and peer change flags |
+| `io.xconn.mgmt.config.apply` | Revision, YAML string | Accepted revision |
+
+Send a complete router document. File startup begins at revision 1. Use a
+higher positive integer for each change. Repeating a revision with identical
+settings is safe. Stale or conflicting submissions return
+`io.xconn.error.config_rejected`. Diff checks configuration without binding
+ports. The same live-update restrictions as SIGHUP apply. A remote apply
+does not rewrite local YAML. Use one source of desired state per deployment.
+
+## Outbound router agent
+
+A managed router starts with a separate bootstrap document. Generate its
+private key with `xconn keygen -O router.key`. Register the corresponding
+public key on the infrastructure router.
+
+```yaml
+version: '1'
+controller:
+  url: wss://control.example.com:8443/ws
+  realm: infrastructure
+  id: edge1
+  key: router.key
+  ca_cert: controller-ca.pem
+```
+
+Run `xconn validate -c agent.yaml`, then `xconn serve -c agent.yaml`.
+The ID defaults to the hexadecimal public key. An explicit ID may contain
+up to 64 ASCII letters, digits or underscores. TLS verifies the controller
+hostname using system roots and the optional CA file. Cryptosign proves
+the router's identity. Paths resolve relative to the bootstrap file.
+
+The agent registers the four configuration procedures under
+`io.xconn.router.edge1.config.` on its outbound session. Its infrastructure
+role must only register within its own prefix. Enable caller disclosure
+and reserve the `xconn.controller` role for trusted provisioning callers.
+The agent rejects requests without that disclosed role.
+
+At revision 0 the agent has no application listeners. The first apply starts
+the application runtime. Controller disconnects leave that runtime and its
+direct cluster links running. The agent reconnects with backoff and registers
+again. Process restarts require fresh provisioning. A managed bootstrap
+cannot also contain local application settings.

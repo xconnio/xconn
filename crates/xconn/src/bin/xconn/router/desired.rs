@@ -19,6 +19,8 @@ pub(super) struct Snapshot {
     pub revision: u64,
     digest: [u8; 32],
     fixed: [u8; 32],
+    pub listeners: [u8; 32],
+    pub peers: [u8; 32],
     realms: HashMap<String, [u8; 32]>,
 }
 
@@ -39,6 +41,8 @@ impl Desired {
     pub fn parse(text: &str, base: &Path, revision: u64) -> Result<Self> {
         let config = Config::parse(text, base)?;
         let mut document: serde_json::Value = config::yaml(text)?;
+        let listeners = Sha256::digest(serde_json::to_vec(&document["listen"])?).into();
+        let peers = Sha256::digest(serde_json::to_vec(&document["cluster"]["peers"])?).into();
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(&document)?);
         let mut fixed = Sha256::new();
@@ -72,6 +76,8 @@ impl Desired {
             config,
             snapshot: Snapshot {
                 revision,
+                listeners,
+                peers,
                 digest: digest.finalize().into(),
                 fixed: fixed.finalize().into(),
                 realms,

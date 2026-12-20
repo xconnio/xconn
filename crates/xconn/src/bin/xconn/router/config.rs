@@ -202,6 +202,8 @@ fn exact() -> String {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagementFile {
+    #[serde(default)]
+    runtime_config: bool,
     #[serde(deserialize_with = "named")]
     roles: Vec<(String, Vec<Permission>)>,
     users: Vec<User>,
@@ -269,6 +271,7 @@ fn named_roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Resul
 }
 
 pub struct Config {
+    pub runtime_config: bool,
     pub cluster: Option<xconn::cluster::ClusterConfig>,
     loglevel: String,
     /// The most bytes queued for a client, and the write deadline.
@@ -631,6 +634,7 @@ impl Config {
             authenticators.extend(credentials);
         }
         let management = file.management.is_some();
+        let runtime_config = file.management.as_ref().is_some_and(|m| m.runtime_config);
         if let Some(section) = file.management {
             let (realm, credentials) =
                 Realm::from_file(management::REALM, section.roles, None, None, section.users, false, true)?;
@@ -649,6 +653,7 @@ impl Config {
         let client_limits = ClientLimits::from_file(file.clients)?;
         let config = Self {
             cluster: file.cluster.map(|c| c.load(base)).transpose()?,
+            runtime_config,
             loglevel: file.loglevel,
             client_limits,
             management,

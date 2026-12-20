@@ -23,7 +23,7 @@ use xconn::{
 };
 
 #[derive(Args)]
-pub(super) struct Trust {
+pub(crate) struct Trust {
     /// Trust certificates from this PEM file in addition to the system roots.
     #[arg(long, value_name = "PATH", conflicts_with = "cert_hash")]
     ca_cert: Option<PathBuf>,
@@ -33,7 +33,16 @@ pub(super) struct Trust {
 }
 
 impl Trust {
-    pub(super) async fn connect(
+    pub(crate) fn controller(ca_cert: Option<PathBuf>) -> Result<Self> {
+        let trust = Self {
+            ca_cert,
+            cert_hash: None,
+        };
+        trust.checked_tls()?;
+        Ok(trust)
+    }
+
+    pub(crate) async fn connect(
         &self,
         uri: &str,
         realm: &str,

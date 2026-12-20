@@ -1,5 +1,5 @@
 mod certificate_check;
-mod transport;
+pub(crate) mod transport;
 
 use clap::Args;
 use futures_util::{StreamExt, stream};
