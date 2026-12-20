@@ -2,6 +2,7 @@ mod agent;
 mod attempts;
 mod cert_hash;
 mod config;
+mod controller;
 mod desired;
 mod iam;
 mod init;
@@ -26,6 +27,8 @@ pub struct ConfigArgs {
 pub enum Command {
     /// Create a starter config, cryptosign keys, and TLS files.
     Init(ConfigArgs),
+    /// Run the WAMP controller.
+    Controller(ConfigArgs),
     /// Validate the configuration without opening listeners.
     Validate(ConfigArgs),
     /// Run the router in the foreground.
@@ -42,7 +45,7 @@ pub enum Command {
 pub async fn run(command: Command) -> Result<()> {
     let initializing = matches!(command, Command::Init(_));
     let args = match &command {
-        Command::Init(args) | Command::Validate(args) | Command::Serve { args, .. } => args,
+        Command::Controller(args) | Command::Init(args) | Command::Validate(args) | Command::Serve { args, .. } => args,
     };
     let file = match &args.config {
         Some(path) => path.as_path(),
@@ -53,6 +56,10 @@ pub async fn run(command: Command) -> Result<()> {
         return init::run(file);
     }
 
+    if matches!(command, Command::Controller(_)) {
+        logging::init(tracing::Level::INFO)?;
+        return controller::run(file, shutdown_signal()?).await;
+    }
     let text = std::fs::read_to_string(file)?;
     let base = file.parent().unwrap_or(Path::new("."));
     if let Some(agent) = agent::Agent::parse(&text, base)? {
