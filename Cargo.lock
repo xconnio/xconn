@@ -4171,7 +4171,9 @@ name = "xconn-core"
 version = "0.10.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-util",
+ "getrandom 0.4.3",
  "mio",
  "quinn",
  "rcgen",
@@ -4189,6 +4191,7 @@ dependencies = [
  "url",
  "wampproto",
  "wtransport",
+ "xconn-cluster",
  "xconn-crypto",
  "yamux",
 ]

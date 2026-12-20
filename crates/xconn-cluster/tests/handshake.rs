@@ -231,12 +231,12 @@ fn cluster_and_node_rules() {
         Handshake::accept(&acceptor, NONCE_B).receive(&hello, &mut Vec::new())
     };
     assert_eq!(accept(&local(3, "staging", &SECRET)), Err(Error::Cluster));
-    // The same node ID, and a higher one that should have waited to be dialed.
+    // The same node ID is refused; either side may dial.
     assert_eq!(accept(&local(7, "prod", &SECRET)), Err(Error::Node(7)));
-    assert_eq!(accept(&local(9, "prod", &SECRET)), Err(Error::Node(9)));
+    assert!(accept(&local(9, "prod", &SECRET)).is_ok());
 
-    // A dialer that reached a lower node ID refuses its Welcome.
-    let dialer = local(7, "prod", &SECRET);
+    // A dialer that reached its own node ID refuses the Welcome.
+    let dialer = local(3, "prod", &SECRET);
     let mut d = Handshake::dial(&dialer, None, NONCE_A, &mut Vec::new());
     let mut welcome = MAGIC.to_vec();
     welcome.extend_from_slice(&encoded(&Frame::Welcome {

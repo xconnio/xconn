@@ -15,6 +15,7 @@ stun = []
 yamux = ["dep:yamux", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls-native-certs"]
 crypto = ["dep:xconn-crypto"]
 sync = ["dep:mio", "tokio/rt-multi-thread"]
+cluster = ["dep:xconn-cluster", "dep:bytes", "dep:getrandom"]
 
 quic = ["dep:quinn", "dep:rcgen", "dep:socket2"]
 webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
@@ -25,6 +26,9 @@ tokio-util = { version = "0.7", features = ["compat"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 socket2 = { version = "0.6", optional = true }
 xconn-crypto = { version = "0.10.0", path = "../xconn-crypto", optional = true }
+xconn-cluster = { version = "0.10.0", path = "../xconn-cluster", optional = true }
+bytes = { version = "1", optional = true }
+getrandom = { version = "0.4", optional = true }
 # base dependencies
 wampproto = { version = "0.10.0", path = "../wampproto", default-features = false, features = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -48,6 +52,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tracing = "0.1"
 
 [dev-dependencies]
+xconn-cluster = { path = "../xconn-cluster" }
+bytes = "1"
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 rcgen = "0.14"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

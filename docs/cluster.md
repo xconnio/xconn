@@ -1,0 +1,98 @@
+# Cluster links
+
+Routers can link with each other to form one cluster. Links are part of the Rust
+`xconn-core` crate behind the `cluster` feature, and are off unless a router starts
+them. Routing across nodes is not implemented yet: links carry frames for code
+built on top of them.
+
+## Configuration
+
+`ClusterConfig` holds:
+
+- `node`: this router's node ID, from 1 to 1023, unique in the cluster.
+- `cluster`: the cluster name. Nodes only link with nodes of the same name.
+- `secret`: at least 32 random bytes, shared by all nodes.
+- `listen`: the address for cluster links. It is separate from the client
+  listeners.
+- `peers`: addresses to dial, each with the node ID expected there when it is
+  known.
+- `max_frame`, `max_queued_bytes`, `ping_interval`, `dead_after`,
+  `reconnect_min` and `reconnect_max`, with the defaults below.
+
+```rust
+use std::sync::Arc;
+use xconn_core::cluster::{Cluster, ClusterConfig, ClusterPeer};
+
+let mut config = ClusterConfig::new(1, "prod", secret, "0.0.0.0:18090".parse()?);
+config.peers = vec![ClusterPeer::with_node("10.0.0.2:18090", 2)];
+let cluster = Cluster::start(config, Arc::new(handler)).await?;
+```
+
+The handler receives link up and link down events with the peer's node ID and
+incarnation, and every frame other than the link's own control frames. Each
+link has a handle that queues frames to send.
+
+## Links
+
+Each pair of nodes keeps one TCP link with `TCP_NODELAY` set. A node dials every
+configured peer, and a node that dials in needs no address, so two nodes link
+when at least one of them lists the other. A peer configured without a node ID
+is dialed, and its ID is learned from the handshake.
+
+Nodes do not discover each other: a node links only with the peers it lists and
+the nodes that list it. For every node to reach every other node, each pair must
+be listed on at least one side.
+
+A node waits 1 second before dialing a peer whose node ID is known to be lower,
+and does not dial if that peer linked first. When both nodes of a pair dial
+anyway, both keep the link dialed by the lower node ID and close the other. A link from a newer incarnation of a node replaces the open
+one, because the node restarted, and a link from an older incarnation is
+refused. Each node picks its incarnation at start from the clock and random
+bits.
+
+## Authentication
+
+Both sides prove that they know the cluster secret with HMAC-SHA256 over both
+nonces, the cluster name and each side's node ID, incarnation, features and frame
+limit. The secret never goes on the wire. Frames are limited to 512 bytes until
+the peer is authenticated, and the handshake must finish within 5 seconds. A
+dialer that expects a node ID refuses any other node.
+
+The handshake does not encrypt the link. On networks that are not trusted, run
+links inside a private network or a tunnel.
+
+## Liveness
+
+A link that has sent nothing for `ping_interval` (2 seconds) sends a ping, and
+the peer answers with a pong. Any received bytes count, so a busy link sends no
+pings. A link that has received nothing for `dead_after` (6 seconds) is closed.
+A write that cannot finish within `dead_after` also closes the link.
+
+## Writes and memory
+
+Frames sent on a link are queued, and the writer sends everything queued since
+its last write with one vectored write. Small frames are copied into one reused
+buffer. Payloads of 256 bytes or more are sent from the buffer they arrived in,
+without a copy, as long as that buffer is at most four times the payload's size;
+smaller payloads are copied, so a queued payload cannot keep a much larger
+buffer alive. Queued bytes include those being written. Once they reach
+`max_queued_bytes` (16 MiB), `Link::offer` refuses new frames one by one and
+the link stays open, while `Link::send` still queues frames that must arrive. A link whose queue grows past four times the
+limit is closed, because the peer has stopped reading. Frames are limited to `max_frame` (16 MiB).
+
+Each link reads into one reused buffer and decodes frames in place. Handlers can
+keep slices of it to send payloads on to other links.
+
+## Reconnecting
+
+When a link to a configured peer closes, or a dial fails, the node dials again
+after `reconnect_min` (100 ms). Each failure doubles the delay up to
+`reconnect_max` (30 seconds); a link that closes within `dead_after` of opening
+counts as a failure. Every delay is shortened by up to half at random so that
+nodes do not dial again at the same moment.
+
+## Shutdown
+
+`Cluster::shutdown` sends the frames already queued on each link, then a
+`Goodbye`, and closes the links. Links that do not close within 2 seconds are
+closed at once. Dropping the `Cluster` closes the links without a goodbye.

@@ -6,8 +6,9 @@
 //!
 //! Zero-copy is not always allocation-free: the first slice of a `Bytes` made from a `Vec` may
 //! allocate its shared reference count, once per source buffer. A kept slice also keeps the whole
-//! source buffer alive until it is written, so a small payload from a large receive buffer holds
-//! all of it; queue limits in the transport account for that.
+//! source buffer alive until it is written, so a payload is kept only when it is at least
+//! 1/[`MAX_PINNED`] of its source; smaller ones are copied. Memory held by a batch is then at most
+//! [`MAX_PINNED`] times [`Batch::len`].
 use crate::wire::{self, Error, Frame};
 use bytes::Bytes;
 use std::collections::VecDeque;
@@ -15,6 +16,8 @@ use std::io::IoSlice;
 
 /// Payloads shorter than this are copied; a separate `IoSlice` costs more than the copy.
 pub const INLINE_MAX: usize = 256;
+/// A payload is kept by reference only when its source buffer is at most this many times larger.
+pub const MAX_PINNED: usize = 4;
 
 /// Written bytes at the front of the buffer are dropped once there are this many and they are at
 /// least half of it, so a link that never drains fully does not grow the buffer forever.
@@ -73,7 +76,7 @@ impl Batch {
     pub fn push(&mut self, frame: &Frame<'_>, source: &Bytes) -> Result<(), Error> {
         let start = self.buf.len();
         let data = wire::encode_header(frame, &mut self.buf)?;
-        if data.len() < INLINE_MAX || !contains(source, data) {
+        if data.len() < INLINE_MAX || data.len().saturating_mul(MAX_PINNED) < source.len() || !contains(source, data) {
             self.buf.extend_from_slice(data);
             self.copied(start);
         } else {
