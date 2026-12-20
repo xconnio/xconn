@@ -1,6 +1,8 @@
 //! Links between the routers of one cluster. Each pair of nodes keeps one TCP link, authenticated
 //! with the `xconn-cluster` handshake, kept alive with pings and dialed again when it drops.
-//! Use [`crate::Router::clustered`] for routing or a custom [`Handler`] to receive frames directly.
+//! Use [`crate::Router::clustered`] to route calls and events across nodes. The link-level
+//! [`Cluster::start`], `Handler`, `Link` and `Frame` items are hidden: they follow the link
+//! protocol, which can change in any release.
 //!
 //! Each configured peer address has one dial task; a node that dialed us needs no address, so a
 //! pair links when either side knows the other. When both sides dial, both keep the link dialed by
@@ -10,12 +12,13 @@ mod link;
 pub(crate) mod state;
 pub use state::{ClusterRegistration, ClusterSession, Interest, NodeState};
 
-pub use bytes::Bytes;
+#[doc(hidden)]
 pub use link::{Link, SendError};
+#[doc(hidden)]
 pub use xconn_cluster::{handshake::Peer, wire::Frame};
 
 use crate::{Error, router::DEFAULT_MAX_QUEUED_BYTES, server::bind_tcp};
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use std::{
     collections::HashMap,
     io,
@@ -167,6 +170,7 @@ impl ClusterConfig {
 /// Receives what the links carry. Methods run on the link tasks and must not block. For one
 /// node, `up` and `down` alternate, and `frame` is called only between them. `up` and `down` run
 /// while the cluster's link table is locked, so they must not call [`Cluster::link`].
+#[doc(hidden)]
 pub trait Handler: Send + Sync + 'static {
     /// A link to `link.peer()` is open. Keep the handle to send on it.
     fn up(&self, link: &Link);
@@ -247,6 +251,7 @@ impl Drop for Cluster {
 
 impl Cluster {
     /// Listen for links and dial the configured peers.
+    #[doc(hidden)]
     pub async fn start(config: ClusterConfig, handler: Arc<dyn Handler>) -> Result<Self, Error> {
         Self::start_with_incarnation(config, handler, new_incarnation()?).await
     }
@@ -309,6 +314,7 @@ impl Cluster {
     }
 
     /// The open link to `node`.
+    #[doc(hidden)]
     pub fn link(&self, node: u16) -> Option<Link> {
         self.shared.link(node)
     }
