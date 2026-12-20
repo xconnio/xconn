@@ -2867,3 +2867,59 @@ async fn pool_enrollment_requires_the_pool_token() {
     assert!(listener_address(&line).is_some(), "{line}");
     assert!(next_router_log(&mut logs).await.contains("Applied router revision 1"));
 }
+
+#[tokio::test]
+async fn identical_pool_replicas_route_without_a_peer_list() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (files, _controller, _logs) = pool_fixture(POOLS).await;
+        let dir = &files.0;
+        std::fs::write(dir.join("cluster.key"), [17; 32]).unwrap();
+        let config = format!(
+            "version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\ncluster: {{secret_file: cluster.key}}\n{REALM}"
+        );
+        std::fs::write(
+            dir.join("workers.yaml"),
+            serde_json::json!({"revision":1,"config":config}).to_string(),
+        )
+        .unwrap();
+        async fn start_member(dir: &std::path::Path) -> (tokio::process::Child, RouterLogs, String) {
+            let address = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let path = dir.join(format!("{}.yaml", address.port()));
+            let bootstrap = std::fs::read_to_string(dir.join("agent.yaml")).unwrap();
+            std::fs::write(&path, format!("{bootstrap}  cluster_address: {address}\n")).unwrap();
+            let (child, mut logs) = spawn_router(&path);
+            loop {
+                let line = next_router_log(&mut logs).await;
+                if let Some((_, url)) = listener_address(&line) {
+                    return (child, logs, url.to_owned());
+                }
+            }
+        }
+        let (_first, _logs1, a) = start_member(dir).await;
+        let caller = client(Box::new(Codec::Json)).connect(&a, "realm").await.unwrap();
+        let (_second, _logs2, b) = start_member(dir).await;
+        let callee = client(Box::new(Codec::Json)).connect(&b, "realm").await.unwrap();
+        assert!(
+            callee
+                .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
+        loop {
+            let reply = caller.call("echo").arg("hello").send().await.unwrap();
+            if reply.error.is_none() {
+                assert_eq!(reply.args.unwrap(), [Value::Str("hello".into())]);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

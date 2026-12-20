@@ -77,7 +77,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
         return Err("invalid pool name".into());
     }
     let mut auth = pool::Policy::default();
-    let mut pools = pool::Pools { files: HashMap::new() };
+    let mut pools = pool::Pools::default();
     for (name, settings) in &cfg.pools {
         if let Some(path) = &settings.enrollment_token_file {
             use sha2::{Digest, Sha256};

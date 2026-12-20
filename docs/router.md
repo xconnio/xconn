@@ -302,3 +302,26 @@ Its only permission is to call `io.xconn.controller.pool.assign`.
 The agent requests its assignment every second, acknowledging the last
 successful document by fingerprint. An unchanged response omits the document.
 A disconnected agent continues serving its last successful assignment.
+
+### Clustered replicas
+
+For automatically enrolled agents, include this section inside the pool
+record's `config` block. Mount the same random 32-byte XCL secret on each
+router in this pool. Use a different secret for each pool.
+
+```yaml
+cluster:
+  secret_file: /run/secrets/cluster.key
+```
+
+Set `XCONN_CLUSTER_ADDRESS` to each instance's reachable IP and fixed TCP
+port, for example `10.0.0.5:9000`. A bootstrap `controller.cluster_address`
+overrides the environment. The same socket address is used to listen
+and advertise. The controller supplies the pool name, node ID and peers.
+Each lower-numbered node dials every higher-numbered node. Both directions
+use the same XCL link. This full mesh suits small pools.
+
+Membership changes can advance the runtime revision independently of
+the operator's pool revision. A running agent rejects older pool documents
+and edits to the same pool revision. Changing cluster identity or enabling
+clustering on a running standalone replica requires restarting the replica.

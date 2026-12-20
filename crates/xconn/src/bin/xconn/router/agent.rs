@@ -43,6 +43,7 @@ struct Settings {
     realm: String,
     key: Option<PathBuf>,
     pool: Option<String>,
+    cluster_address: Option<std::net::SocketAddr>,
     enrollment_token_file: Option<PathBuf>,
     ca_cert: Option<PathBuf>,
     id: Option<String>,
@@ -112,7 +113,13 @@ impl Agent {
     pub async fn run(self, base: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
         let control = control(None);
         let reconnect = async {
-            let mut tag = String::new();
+            let mut assignment = Assignment::default();
+            let address = self
+                .settings
+                .cluster_address
+                .map(|addr| addr.to_string())
+                .or_else(|| std::env::var("XCONN_CLUSTER_ADDRESS").ok())
+                .unwrap_or_default();
             let mut delay = Duration::from_millis(250);
             loop {
                 let connected = self
@@ -135,7 +142,7 @@ impl Agent {
                             tracing::info!(target: logging::LIFECYCLE, "Router agent registered as {}", self.id);
                             delay = Duration::from_millis(250);
                             if self.settings.pool.is_some() {
-                                follow(&session, &control, base, &mut tag).await;
+                                follow(&session, &control, base, &address, &mut assignment).await;
                                 let _ = session.close().await;
                             } else {
                                 loop {
@@ -265,11 +272,52 @@ async fn handle(control: &Control, base: &Path, action: &str, args: &[Value]) ->
     Ok(Value::UInt(revision))
 }
 
-async fn follow(session: &Session, control: &Control, base: &Path, tag: &mut String) {
+#[derive(Default)]
+struct Assignment {
+    tag: String,
+    node: u16,
+    revision: u64,
+}
+
+impl Assignment {
+    async fn apply(&mut self, control: &Control, base: &Path, values: &[Value]) -> Result<()> {
+        let [Value::Str(tag), Value::Str(slot), Value::Str(document)] = values else {
+            return Err("invalid assignment".into());
+        };
+        let node = slot.parse::<u16>()?;
+        let version = |tag: &str| -> Result<u64> { Ok(tag.split(':').next().ok_or("missing revision")?.parse()?) };
+        let source = version(tag)?;
+        if !self.tag.is_empty() {
+            let old = version(&self.tag)?;
+            if old > source
+                || (old == source && self.tag.rsplit_once(':').map(|p| p.0) != tag.rsplit_once(':').map(|p| p.0))
+            {
+                return Err("stale or conflicting pool revision".into());
+            }
+        }
+        // A topology change can occur without an operator editing the pool.
+        let revision = source.max(self.revision + 1);
+        handle(
+            control,
+            base,
+            "apply",
+            &[Value::UInt(revision), Value::Str(document.clone())],
+        )
+        .await?;
+        self.revision = revision;
+        self.node = node;
+        self.tag.clone_from(tag);
+        Ok(())
+    }
+}
+
+async fn follow(session: &Session, control: &Control, base: &Path, address: &str, assignment: &mut Assignment) {
     loop {
         let Ok(reply) = session
             .call(super::pool::ASSIGN)
-            .arg(tag.clone())
+            .arg(assignment.tag.clone())
+            .arg(address.to_string())
+            .arg(assignment.node.to_string())
             .option("timeout", 5000)
             .send()
             .await
@@ -279,10 +327,7 @@ async fn follow(session: &Session, control: &Control, base: &Path, tag: &mut Str
         match reply.args.as_deref() {
             Some([Value::Bool(true)]) => {}
             Some([Value::List(values)]) if values.len() == 3 => {
-                let Value::Str(next) = &values[0] else { return };
-                if handle(control, base, "apply", &values[1..]).await.is_ok() {
-                    tag.clone_from(next);
-                } else {
+                if assignment.apply(control, base, values).await.is_err() {
                     tracing::warn!(target: logging::LIFECYCLE, "Pool assignment rejected");
                 }
             }
