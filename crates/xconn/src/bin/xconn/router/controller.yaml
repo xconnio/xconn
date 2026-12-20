@@ -1,0 +1,11 @@
+version: '1'
+controller:
+  listen: 127.0.0.1:8443
+  realm: infrastructure
+  tls:
+    cert: tls-cert.pem
+    key: tls-key.pem
+  clusters:
+    workers:
+      enrollment_token_file: workers.token
+      desired: workers.yaml

@@ -32,6 +32,32 @@ is a separate namespace: clients only reach others in the same realm. Anyone who
 connect may use `realm1` without logging in, so [set up authentication](authentication/README.md)
 before you listen on a public address.
 
+### Initialize a controller and an agent
+
+For a local demo run these commands in one directory. Start the last command
+in a second terminal while the controller is running.
+
+```sh
+xconn init --controller -c controller.yaml
+xconn init --agent -c agent.yaml
+xconn validate -c controller.yaml
+xconn validate -c agent.yaml
+xconn serve -c controller.yaml
+xconn serve -c agent.yaml
+```
+
+The controller starter creates a loopback TLS identity, a random
+`workers.token` and a versioned `workers.yaml` with one demo listener.
+The agent starter references that token and `tls-cert.pem`. For separate
+hosts install these two files beside the agent bootstrap, change the URL
+and use a certificate valid for the controller host. Keep the TLS private
+key on the controller. Add XCL settings as described below for peer routing.
+
+`serve` and `validate` select the mode from `controller`, `agent` or the
+standalone router fields. Use `serve` in place of the former controller
+command. Existing flat controller inventories and agent files with
+`controller.url` are still accepted.
+
 ## Try it
 
 With the router running, register a procedure that echoes its arguments:
@@ -169,7 +195,7 @@ public key on the infrastructure router.
 
 ```yaml
 version: '1'
-controller:
+agent:
   url: wss://control.example.com:8443/ws
   realm: infrastructure
   id: edge1
@@ -197,21 +223,22 @@ cannot also contain local application settings.
 
 ### Run the controller
 
-Run `xconn controller -c controller.yaml` with a TLS certificate valid for
+Run `xconn serve -c controller.yaml` with a TLS certificate valid for
 the host in the bootstrap URL. Put the public key corresponding to the
 agent's private key in the inventory. Each agent needs a unique key.
 
 ```yaml
 version: '1'
-listen: 0.0.0.0:8443
-realm: infrastructure
-tls:
-  cert: controller-cert.pem
-  key: controller-key.pem
-routers:
-  edge1:
-    public_key: '<64 hexadecimal digits from router.pub>'
-    desired: edge1.yaml
+controller:
+  listen: 0.0.0.0:8443
+  realm: infrastructure
+  tls:
+    cert: controller-cert.pem
+    key: controller-key.pem
+  routers:
+    edge1:
+      public_key: '<64 hexadecimal digits from router.pub>'
+      desired: edge1.yaml
 ```
 
 The controller hosts an embedded WAMP realm over WSS with MessagePack.
@@ -257,3 +284,92 @@ or persistent revision history. Keep backups and avoid reverting the files
 when restarting both sides. Application sessions and direct XCL links keep
 working while the controller is down. A newly started agent waits for the
 controller before opening application listeners.
+
+### Static clusters
+
+A managed cluster shares one versioned desired file across routers. Keep the same
+`revision` and `config` format as above. A pinned router selects exactly
+one of `desired` or `cluster`. Put these entries under `controller`. Use the same listener ports on separate hosts.
+
+```yaml
+clusters:
+  workers:
+    desired: workers.yaml
+routers:
+  edge1: {public_key: '<edge1 public key>', cluster: workers}
+  edge2: {public_key: '<edge2 public key>', cluster: workers}
+```
+
+Cluster names use the same characters and length limits as router IDs.
+
+### Automatic cluster enrollment
+
+Add `enrollment_token_file: workers.token` beside `desired` in the cluster.
+The controller can omit `routers` entirely. Generate a different random
+token for each cluster (for example, `openssl rand -hex 32`). Mount the token
+read-only on the controller and its authorized replicas. Restart both sides
+after rotation. Treat all members as trusted with the full cluster document.
+
+Every replica can run `xconn serve -c agent.yaml` with the same bootstrap.
+
+```yaml
+version: '1'
+agent:
+  url: wss://controller:8443
+  realm: infrastructure
+  cluster: workers
+  enrollment_token_file: workers.token
+  ca_cert: controller-ca.pem
+```
+
+The process generates a fresh Cryptosign key pair and keeps it across
+reconnects. The verified WSS connection protects the enrollment token.
+The dealer binds the authenticated identity to the cluster and public key.
+It may call `io.xconn.controller.cluster.assign` and `io.xconn.controller.cluster.release` for its own identity.
+The agent requests its assignment every second, acknowledging the last
+successful document by fingerprint. An unchanged response omits the document.
+A disconnected agent continues serving its last successful assignment.
+
+### Clustered replicas
+
+For automatically enrolled agents, include this section inside the cluster
+record's `config` block. Mount the same random 32-byte XCL secret on each
+router in this cluster. Use a different secret for each cluster.
+
+```yaml
+cluster:
+  secret_file: /run/secrets/cluster.key
+```
+
+Set `XCONN_CLUSTER_ADDRESS` to each instance's reachable IP and fixed TCP
+port, for example `10.0.0.5:9000`. A bootstrap `agent.cluster_address`
+overrides the environment. The same socket address is used to listen
+and advertise. The controller supplies the cluster name, node ID and peers.
+Each lower-numbered node dials every higher-numbered node. Both directions
+use the same XCL link. This full mesh suits small clusters.
+
+Membership changes can advance the runtime revision independently of
+the operator's cluster revision. A running agent rejects older cluster documents
+and edits to the same cluster revision. Changing cluster identity or enabling
+clustering on a running standalone replica requires restarting the replica.
+
+A successful assignment request renews a ten-second membership lease.
+Replicas reporting an applied assignment enter peer lists. Expiry removes
+a member from discovery. Each agent reports its live outbound XCL links so
+a controller restart or delayed heartbeat leaves healthy links intact.
+
+The controller stores node IDs, owner public keys and cluster addresses in
+`state_dir` (default `controller-state` beside the controller file). Use one
+controller and a persistent writable directory. Keep it across restarts.
+Live membership is rebuilt from heartbeats. Restrict cluster network access
+to trusted replicas.
+
+After stopping its XCL links a router releases its ID on graceful shutdown.
+A crash or shutdown without controller access leaves the ID reserved.
+There are 1023 IDs per cluster. To reclaim a stranded ID, first verify the
+owning process has stopped permanently. Stop the controller, remove only
+the corresponding `<state_dir>/<cluster>/<node>.json` file, then restart it.
+Deleting reservations for running processes can cause duplicate IDs.
+
+See the [Kubernetes example](kubernetes/README.md) for a two-replica
+deployment and a cross-pod RPC check.

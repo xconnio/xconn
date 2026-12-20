@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 use xconn::{
-    Codec, Invocation, Result as RpcResult, Session, Value,
+    Codec, Result as RpcResult, Session, Value,
     wampproto::authenticators::{authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator},
 };
 
@@ -33,7 +33,8 @@ pub(super) async fn stop(control: Control) {
 #[serde(deny_unknown_fields)]
 struct Bootstrap {
     version: String,
-    controller: Settings,
+    #[serde(alias = "controller")]
+    agent: Settings,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +42,10 @@ struct Bootstrap {
 struct Settings {
     url: String,
     realm: String,
-    key: PathBuf,
+    key: Option<PathBuf>,
+    cluster: Option<String>,
+    cluster_address: Option<std::net::SocketAddr>,
+    enrollment_token_file: Option<PathBuf>,
     ca_cert: Option<PathBuf>,
     id: Option<String>,
 }
@@ -58,13 +62,9 @@ pub(super) fn valid_id(id: &str) -> bool {
 }
 
 impl Agent {
-    pub fn parse(text: &str, base: &Path) -> Result<Option<Self>> {
-        let keys: HashMap<String, serde::de::IgnoredAny> = config::yaml(text)?;
-        if !keys.contains_key("controller") {
-            return Ok(None);
-        }
+    pub fn parse(text: &str, base: &Path) -> Result<Self> {
         let file: Bootstrap = config::yaml(text)?;
-        let settings = file.controller;
+        let settings = file.agent;
         if file.version != "1" || settings.realm.is_empty() {
             return Err("invalid controller bootstrap version or realm".into());
         }
@@ -73,31 +73,51 @@ impl Agent {
             return Err("controller requires a wss URL without credentials".into());
         }
         let trust = Trust::controller(settings.ca_cert.as_ref().map(|path| base.join(path)))?;
-        let key = std::fs::read_to_string(base.join(&settings.key))?;
-        let id = if let Some(id) = &settings.id {
-            id.clone()
-        } else {
-            let auth = CryptoSignAuthenticator::try_new("", key.trim(), HashMap::new())?;
-            let Some(Value::Str(pubkey)) = auth.auth_extra().remove("pubkey") else {
-                return Err("missing public key".into());
-            };
-            pubkey
+        let mut extra = HashMap::new();
+        let (id, key) = match (&settings.cluster, &settings.enrollment_token_file, &settings.key) {
+            (Some(cluster), Some(file), None) if valid_id(cluster) && settings.id.is_none() => {
+                let (public, key) = wampproto::authenticators::cryptosign::generate_cryptosign_keypair()?;
+                extra.insert("enrollment".into(), Value::Str(super::cluster::token(base.join(file))?));
+                (format!("{cluster}.{public}"), key)
+            }
+            (None, None, Some(path)) => {
+                let key = std::fs::read_to_string(base.join(path))?;
+                let id = if let Some(id) = &settings.id {
+                    id.clone()
+                } else {
+                    let auth = CryptoSignAuthenticator::try_new("", key.trim(), HashMap::new())?;
+                    let Some(Value::Str(key)) = auth.auth_extra().remove("pubkey") else {
+                        return Err("missing public key".into());
+                    };
+                    key
+                };
+                if !valid_id(&id) {
+                    return Err("invalid controller router ID".into());
+                }
+                (id, key)
+            }
+            _ => return Err("provide a key or a cluster and enrollment_token_file".into()),
         };
-        if !valid_id(&id) {
-            return Err("invalid controller router ID".into());
-        }
-        let auth = CryptoSignAuthenticator::try_new(&id, key.trim(), HashMap::new())?;
-        Ok(Some(Self {
+        let auth = CryptoSignAuthenticator::try_new(&id, key.trim(), extra)?;
+        Ok(Self {
             settings,
             id,
             auth,
             trust,
-        }))
+        })
     }
 
     pub async fn run(self, base: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
         let control = control(None);
+        let mut enrolled = None;
         let reconnect = async {
+            let mut assignment = Assignment::default();
+            let address = self
+                .settings
+                .cluster_address
+                .map(|addr| addr.to_string())
+                .or_else(|| std::env::var("XCONN_CLUSTER_ADDRESS").ok())
+                .unwrap_or_default();
             let mut delay = Duration::from_millis(250);
             loop {
                 let connected = self
@@ -114,17 +134,24 @@ impl Agent {
                         let prefix = format!("io.xconn.router.{}", self.id);
                         if session.details().authid() == self.id
                             && session.details().auth_method() == "cryptosign"
-                            && register(&session, &prefix, &control, base, true).await.is_ok()
+                            && (self.settings.cluster.is_some()
+                                || register(&session, &prefix, &control, base, true).await.is_ok())
                         {
                             tracing::info!(target: logging::LIFECYCLE, "Router agent registered as {}", self.id);
                             delay = Duration::from_millis(250);
-                            loop {
-                                tokio::select! {
-                                    _ = session.wait_disconnect() => break,
-                                    _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                                        if session.ping(Duration::from_secs(5)).await.is_err() {
-                                            let _ = session.close().await;
-                                            break;
+                            if self.settings.cluster.is_some() {
+                                enrolled = Some(session.clone());
+                                follow(&session, &control, base, &address, &mut assignment).await;
+                                let _ = session.close().await;
+                            } else {
+                                loop {
+                                    tokio::select! {
+                                        _ = session.wait_disconnect() => break,
+                                        _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                                            if session.ping(Duration::from_secs(5)).await.is_err() {
+                                                let _ = session.close().await;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
@@ -145,6 +172,10 @@ impl Agent {
             _ = reconnect => unreachable!(),
         };
         stop(control).await;
+        // Release ownership only once all listeners and XCL links have stopped.
+        if let Some(session) = enrolled {
+            let _ = tokio::time::timeout(Duration::from_secs(3), session.call(super::cluster::RELEASE).send()).await;
+        }
         result
     }
 }
@@ -172,7 +203,7 @@ pub(super) async fn register(
                     let Some(control) = state.upgrade() else {
                         return RpcResult::error("wamp.error.unavailable");
                     };
-                    match handle(&control, &root, action, inv).await {
+                    match handle(&control, &root, action, &inv.args).await {
                         Ok(value) => RpcResult::arg(value),
                         Err(_) => RpcResult::error("io.xconn.error.config_rejected"),
                     }
@@ -187,7 +218,7 @@ pub(super) async fn register(
     Ok(())
 }
 
-async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -> Result<Value> {
+async fn handle(control: &Control, base: &Path, action: &str, args: &[Value]) -> Result<Value> {
     let mut guard = control.lock().await;
     if matches!(action, "status" | "get") {
         return Ok(match guard.as_ref() {
@@ -195,7 +226,7 @@ async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -
             None => Value::Dict(HashMap::from([("revision".into(), Value::Int(0))])),
         });
     }
-    let [version, Value::Str(text)] = inv.args.as_slice() else {
+    let [version, Value::Str(text)] = args else {
         return Err("expected revision and configuration".into());
     };
     let revision = match version {
@@ -242,4 +273,79 @@ async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -
     }
     tracing::info!(target: logging::LIFECYCLE, "Applied router revision {revision}");
     Ok(Value::UInt(revision))
+}
+
+#[derive(Default)]
+struct Assignment {
+    tag: String,
+    node: u16,
+    revision: u64,
+}
+
+impl Assignment {
+    async fn apply(&mut self, control: &Control, base: &Path, values: &[Value]) -> Result<()> {
+        let [Value::Str(tag), Value::Str(slot), Value::Str(document)] = values else {
+            return Err("invalid assignment".into());
+        };
+        let node = slot.parse::<u16>()?;
+        let version = |tag: &str| -> Result<u64> { Ok(tag.split(':').next().ok_or("missing revision")?.parse()?) };
+        let source = version(tag)?;
+        if !self.tag.is_empty() {
+            let old = version(&self.tag)?;
+            if old > source
+                || (old == source && self.tag.rsplit_once(':').map(|p| p.0) != tag.rsplit_once(':').map(|p| p.0))
+            {
+                return Err("stale or conflicting cluster revision".into());
+            }
+        }
+        // A topology change can occur without an operator editing the cluster.
+        let revision = source.max(self.revision + 1);
+        handle(
+            control,
+            base,
+            "apply",
+            &[Value::UInt(revision), Value::Str(document.clone())],
+        )
+        .await?;
+        self.revision = revision;
+        self.node = node;
+        self.tag.clone_from(tag);
+        Ok(())
+    }
+}
+
+async fn follow(session: &Session, control: &Control, base: &Path, address: &str, assignment: &mut Assignment) {
+    loop {
+        let connected = control
+            .lock()
+            .await
+            .as_ref()
+            .map(Runtime::connected_peers)
+            .unwrap_or_default();
+        let Ok(reply) = session
+            .call(super::cluster::ASSIGN)
+            .arg(assignment.tag.clone())
+            .arg(address.to_string())
+            .arg(assignment.node.to_string())
+            .arg(Value::List(connected))
+            .option("timeout", 5000)
+            .send()
+            .await
+        else {
+            return;
+        };
+        match reply.args.as_deref() {
+            Some([Value::Bool(true)]) => {}
+            Some([Value::List(values)]) if values.len() == 3 => {
+                if assignment.apply(control, base, values).await.is_err() {
+                    tracing::warn!(target: logging::LIFECYCLE, "Cluster assignment rejected");
+                }
+            }
+            _ => {
+                tracing::warn!(target: logging::LIFECYCLE, "Cluster unavailable");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }

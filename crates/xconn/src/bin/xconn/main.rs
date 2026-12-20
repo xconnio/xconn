@@ -23,10 +23,9 @@ Client:
   subscribe  Subscribe to a topic
 
 Router:
-  init       Create a router configuration
-  validate   Validate the router configuration
-  serve      Run the router
-  controller Run the WAMP controller
+  init       Create a starter configuration
+  validate   Validate a configuration
+  serve      Run a router, controller or agent
 
 Utilities:
   keygen     Generate a cryptosign key pair

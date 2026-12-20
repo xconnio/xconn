@@ -1,0 +1,12 @@
+revision: 1
+config: |
+  version: '1'
+  listen:
+    websocket: 127.0.0.1:8080
+  realms:
+    realm1:
+      anonymous_role: guest
+      roles:
+        guest:
+          - uri: ''
+            allow: [call, register, publish, subscribe]
