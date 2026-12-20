@@ -103,6 +103,19 @@ impl Drop for ClusterConfig {
     }
 }
 
+fn validate_peers(node: u16, peers: &[ClusterPeer]) -> Result<(), Error> {
+    if peers.iter().any(|peer| peer.node == Some(node)) {
+        return Err(Error::new("a cluster peer has this node's ID"));
+    }
+    if peers
+        .iter()
+        .any(|peer| peer.node.is_some_and(|id| !(1..=wire::MAX_NODE).contains(&id)))
+    {
+        return Err(Error::new("invalid cluster peer node ID"));
+    }
+    Ok(())
+}
+
 impl ClusterConfig {
     /// Check a configuration without opening any sockets.
     pub fn validate(mut self) -> Result<(), Error> {
@@ -119,16 +132,7 @@ impl ClusterConfig {
         if self.max_queued_bytes == 0 {
             return Err(Error::new("cluster queue limit must be above zero"));
         }
-        if self.peers.iter().any(|peer| peer.node == Some(self.node)) {
-            return Err(Error::new("a cluster peer has this node's ID"));
-        }
-        if self
-            .peers
-            .iter()
-            .any(|peer| peer.node.is_some_and(|id| !(1..=wire::MAX_NODE).contains(&id)))
-        {
-            return Err(Error::new("invalid cluster peer node ID"));
-        }
+        validate_peers(self.node, &self.peers)?;
         let max_frame = usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))?;
 
         let local = Local::new(
@@ -231,6 +235,7 @@ pub struct Cluster {
     shared: Arc<Shared>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
+    peers: watch::Sender<Vec<ClusterPeer>>,
 }
 
 impl Drop for Cluster {
@@ -268,19 +273,28 @@ impl Cluster {
             unlinked: Notify::new(),
             stop: stopped,
         });
-        let task = tokio::spawn(run(shared.clone(), listener, std::mem::take(&mut config.peers)));
+        let (peers, desired) = watch::channel(std::mem::take(&mut config.peers));
+        let task = tokio::spawn(run(shared.clone(), listener, desired));
         Ok(Self {
             local_addr,
             incarnation,
             shared,
             stop,
             task,
+            peers,
         })
     }
 
     /// Picked at start, so peers can tell a restart from a reconnect.
     pub fn incarnation(&self) -> u64 {
         self.incarnation
+    }
+
+    /// Replace outbound dial targets. Removing a target cancels its dialer and any link
+    /// it owns. Independently authenticated inbound links remain allowed.
+    pub fn update_peers(&self, peers: Vec<ClusterPeer>) -> Result<(), Error> {
+        validate_peers(self.shared.node, &peers)?;
+        self.peers.send(peers).map_err(|_| Error::new("cluster stopped"))
     }
 
     /// The open link to `node`.
@@ -296,16 +310,34 @@ impl Cluster {
     }
 }
 
-async fn run(shared: Arc<Shared>, listener: TcpListener, peers: Vec<ClusterPeer>) {
+async fn run(shared: Arc<Shared>, listener: TcpListener, mut peers: watch::Receiver<Vec<ClusterPeer>>) {
     let mut tasks = JoinSet::new();
-    for peer in peers {
-        tasks.spawn(dial_loop(shared.clone(), peer));
-    }
+    let mut dialers: Vec<(ClusterPeer, tokio::task::AbortHandle)> = Vec::new();
+    peers.mark_changed();
     let handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
     let mut stop = shared.stop.clone();
     loop {
         tokio::select! {
             _ = stopped(&mut stop) => break,
+            result = peers.changed() => {
+                if result.is_err() {
+                    break;
+                }
+                let targets = peers.borrow_and_update();
+                dialers.retain(|(target, task)| {
+                    let keep = targets.contains(target);
+                    if !keep {
+                        task.abort();
+                    }
+                    keep
+                });
+                for target in targets.iter() {
+                    if !dialers.iter().any(|(peer, _)| peer == target) {
+                        let task = tasks.spawn(dial_loop(shared.clone(), target.clone()));
+                        dialers.push((target.clone(), task));
+                    }
+                }
+            }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             (permit, incoming) = async {
                 let permit = handshakes.clone().acquire_owned().await.unwrap();

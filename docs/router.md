@@ -100,3 +100,19 @@ See the [command-line reference](https://github.com/xconnio/xconn/blob/main/crat
 for TLS, other transports, permissions and accounts. You can also embed a router in a
 [Rust](https://github.com/xconnio/xconn/tree/main/crates/xconn#router) or
 [Go](https://github.com/xconnio/xconn/tree/main/bindings/go#embedded-router) program.
+
+## Runtime ownership
+
+The CLI reads YAML, resolves file paths and builds native realm and listener
+settings. Its runtime owns the router, cluster, local management and IAM
+sessions, and bound listeners. A shared port has one listener even when
+it serves multiple transports. Startup failures close resources already
+started by this runtime.
+
+Embedded applications can use `Router::configure_realms` to validate a
+batch before changing the realm table. Add and remove the same name to
+replace its configuration, including roles and authentication. Replacement
+disconnects existing sessions in that realm. Other realms keep their sessions.
+Use the existing role, session and authentication methods for individual
+operations. Aliases and management-provisioned realms have their own lifecycle
+and cannot be replaced through the batch API.

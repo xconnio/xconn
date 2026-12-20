@@ -484,3 +484,28 @@ async fn dropping_the_cluster_retires_open_handles() {
     ));
     assert!(link.is_closed());
 }
+
+#[tokio::test]
+async fn replace_dial_targets_without_restarting_the_listener() {
+    let mut one = Node::start(config(1, vec![])).await;
+    let mut two = Node::start(config(2, vec![])).await;
+    let target = ClusterPeer::with_node(two.addr(), 2);
+    one.cluster.update_peers(vec![target.clone()]).unwrap();
+    one.up().await;
+    two.up().await;
+    let link = one.link();
+    assert!(
+        one.cluster
+            .update_peers(vec![ClusterPeer::with_node(two.addr(), 1)])
+            .is_err()
+    );
+    one.cluster.update_peers(vec![target.clone()]).unwrap();
+    one.quiet().await;
+    assert!(!link.is_closed());
+    one.cluster.update_peers(vec![]).unwrap();
+    one.down().await;
+    two.down().await;
+    one.cluster.update_peers(vec![target]).unwrap();
+    one.up().await;
+    two.up().await;
+}
