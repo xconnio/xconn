@@ -16,6 +16,9 @@ use xconn::{Invocation, Result as RpcResult, Session, Value};
 
 pub const PREFIX: &str = "io.xconn.controller.cluster.";
 pub const ADMIN: &str = "cluster_admin";
+const REJECTED: &str = "io.xconn.error.cluster_rejected";
+const CONFLICT: &str = "io.xconn.error.revision_conflict";
+const STALE: &str = "the expected revision is not the current revision";
 
 pub struct Store {
     db: SqlitePool,
@@ -68,8 +71,9 @@ impl Store {
             "SELECT revision,config FROM revisions WHERE cluster_name=? ORDER BY revision DESC LIMIT 1",
         )
         .bind(name)
-        .fetch_one(&self.db)
-        .await?;
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or("no such cluster")?;
         Ok(Record {
             revision: revision.try_into()?,
             config,
@@ -91,8 +95,9 @@ impl Store {
                     sqlx::query_scalar::<_, String>("SELECT config FROM revisions WHERE cluster_name=? AND revision=?")
                         .bind(name)
                         .bind(source)
-                        .fetch_one(&self.db)
-                        .await?;
+                        .fetch_optional(&self.db)
+                        .await?
+                        .ok_or("no such revision")?;
                 (number(version)?, text, None, Some(source))
             }
             _ => return Err("invalid arguments".into()),
@@ -104,7 +109,8 @@ impl Store {
                 .bind(name)
                 .bind(hash.as_slice())
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(|_| "the cluster name or enrollment token is already in use")?;
         }
         let revision = expected + 1;
         let result = sqlx::query(
@@ -121,7 +127,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         if result.rows_affected() != 1 {
-            return Err("revision conflict".into());
+            return Err(STALE.into());
         }
         tx.commit().await?;
         if let Some(hash) = token {
@@ -196,7 +202,8 @@ impl Store {
                         };
                         match store.manage(&state, operation, inv).await {
                             Ok(value) => RpcResult::arg(value),
-                            Err(_) => RpcResult::error("io.xconn.error.cluster_rejected"),
+                            Err(error) if error.to_string() == STALE => config::reject(CONFLICT, error),
+                            Err(error) => config::reject(REJECTED, error),
                         }
                     }
                 })

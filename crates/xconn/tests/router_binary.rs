@@ -2556,7 +2556,12 @@ async fn management_config_calls_require_permission_and_a_new_revision() {
     assert!(client(Box::new(Codec::Json)).connect(&url, "newrealm").await.is_ok());
     for n in [1, 2] {
         let response = admin.call(apply).arg(n).arg(text.clone()).send().await.unwrap();
-        assert_eq!(response.error.unwrap().uri, "io.xconn.error.config_rejected");
+        let error = response.error.unwrap();
+        assert_eq!(error.uri, "io.xconn.error.config_rejected");
+        assert!(
+            matches!(error.args.as_deref(), Some([xconn::Value::Str(_)])),
+            "{error:?}"
+        );
     }
     child.kill().await.unwrap();
 }
@@ -3041,36 +3046,51 @@ async fn database_cluster_keeps_history_and_enrolls_after_restart() {
             .unwrap();
         if !reply.status.success() {
             let msg = String::from_utf8_lossy(&reply.stderr);
-            assert!(msg.contains("cluster_rejected"), "{msg}");
-            return serde_json::Value::Null;
+            let uri = msg.split_whitespace().find(|word| word.starts_with("io.xconn.error."));
+            return json!({ "error": uri.expect(&msg) });
         }
         serde_json::from_slice::<serde_json::Value>(&reply.stdout).unwrap()["args"][0].clone()
     };
     let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
     let bad_transport = config.replace("rawsocket", "bogus");
-    assert!(call("create", json!(["workers", "a".repeat(64), bad_transport])).is_null());
+    assert_eq!(
+        call("create", json!(["workers", "a".repeat(64), bad_transport]))["error"],
+        "io.xconn.error.cluster_rejected"
+    );
     assert_eq!(call("list", json!([])), json!([]));
     assert_eq!(call("create", json!(["workers", "a".repeat(64), config])), 1);
     assert_eq!(call("list", json!([])), json!(["workers"]));
     assert_eq!(call("status", json!(["workers"])), json!({"revision":1,"members":[]}));
-    assert!(call("create", json!(["other", "a".repeat(64), config])).is_null());
+    assert_eq!(
+        call("create", json!(["other", "a".repeat(64), config]))["error"],
+        "io.xconn.error.cluster_rejected"
+    );
     for invalid in [
         bad_transport,
         config.replace("127.0.0.1:0", "missing_port"),
         config.replace("anonymous_role: anonymous", "anonymous_role: unknown"),
         format!("{config}cluster: {{secret_file: remote.key, max_queued_bytes: 0}}"),
     ] {
-        assert!(call("apply", json!(["workers", 1, invalid])).is_null());
+        assert_eq!(
+            call("apply", json!(["workers", 1, invalid]))["error"],
+            "io.xconn.error.cluster_rejected"
+        );
     }
     assert_eq!(call("history", json!(["workers"])).as_array().unwrap().len(), 1);
     let clustered = format!("{config}cluster: {{secret_file: /agent/only.key}}");
     assert_eq!(call("create", json!(["other", "b".repeat(64), clustered])), 1);
-    assert!(call("apply", json!(["workers", 1, "broken"])).is_null());
+    assert_eq!(
+        call("apply", json!(["workers", 1, "broken"]))["error"],
+        "io.xconn.error.cluster_rejected"
+    );
     assert_eq!(
         call("apply", json!(["workers", 1, config.replace("realm:", "changed:")])),
         2
     );
-    assert!(call("apply", json!(["workers", 1, config])).is_null());
+    assert_eq!(
+        call("apply", json!(["workers", 1, config]))["error"],
+        "io.xconn.error.revision_conflict"
+    );
     assert_eq!(call("rollback", json!(["workers", 2, 1])), 3);
     let history = call("history", json!(["workers"]));
     assert_eq!(history[0]["author"], "ops");

@@ -268,6 +268,15 @@ pub(super) fn check_cluster(name: &str, text: &str) -> Result<()> {
 }
 
 /// Parses YAML 1.2 (so `yes` is a string, not a boolean), with one-line errors.
+/// An error reply with `uri` and the reason as its only argument.
+pub(super) fn reject(uri: &str, reason: impl std::fmt::Display) -> xconn::Result {
+    let mut reply = xconn::Result::error(uri);
+    if let Some(error) = &mut reply.error {
+        error.args = Some(vec![xconn::Value::Str(reason.to_string())]);
+    }
+    reply
+}
+
 pub(super) fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
     serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true }).map_err(|error| {
         error

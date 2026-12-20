@@ -204,7 +204,7 @@ pub(super) async fn register(
                     };
                     match handle(&control, &root, action, &inv.args).await {
                         Ok(value) => RpcResult::arg(value),
-                        Err(_) => RpcResult::error("io.xconn.error.config_rejected"),
+                        Err(error) => config::reject("io.xconn.error.config_rejected", error),
                     }
                 }
             })

@@ -114,7 +114,11 @@ pub async fn run(options: Options) -> Result<()> {
         .await?;
     let _ = session.close().await;
     if let Some(error) = response.error {
-        return Err(format!("cluster {operation} failed ({})", error.uri).into());
+        return Err(match error.args.as_deref() {
+            Some([Value::Str(reason), ..]) => format!("cluster {operation} failed ({}): {reason}", error.uri),
+            _ => format!("cluster {operation} failed ({})", error.uri),
+        }
+        .into());
     }
     let Some([value]) = response.args.as_deref() else {
         return Err("missing controller result".into());
