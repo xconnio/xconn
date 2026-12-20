@@ -80,7 +80,9 @@ impl Agent {
                 (format!("{cluster}.{public}"), key)
             }
             (None, None, Some(path)) => {
-                let key = std::fs::read_to_string(base.join(path))?;
+                let path = base.join(path);
+                let key = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read private key {}: {e}", path.display()))?;
                 let id = if let Some(id) = &settings.id {
                     id.clone()
                 } else {

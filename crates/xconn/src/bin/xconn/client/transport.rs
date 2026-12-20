@@ -168,7 +168,9 @@ impl Trust {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         if let Some(path) = &self.ca_cert {
-            let mut certificates = CertificateDer::pem_file_iter(path)?.peekable();
+            let mut certificates = CertificateDer::pem_file_iter(path)
+                .map_err(|e| format!("cannot read CA certificate {}: {e}", path.display()))?
+                .peekable();
             if certificates.peek().is_none() {
                 return Err(format!("No PEM certificates found in {}", path.display()).into());
             }
