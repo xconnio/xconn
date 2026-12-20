@@ -75,11 +75,29 @@ impl Node {
     }
 }
 
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+/// A desired router document and its revision.
+#[derive(PartialEq)]
 pub(super) struct Record {
     pub revision: u64,
     pub config: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesiredFile {
+    revision: u64,
+    config: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Record {
+    /// Read a desired file: a revision and the router document as a nested mapping.
+    pub(super) fn parse(text: &str) -> Result<Self> {
+        let file: DesiredFile = config::yaml(text)?;
+        Ok(Self {
+            revision: file.revision,
+            config: serde_json::to_string(&file.config)?,
+        })
+    }
 }
 
 pub(super) async fn run(text: &str, base: &Path, serve: bool) -> Result<()> {
@@ -272,7 +290,7 @@ async fn reconcile(session: Session, id: String, path: PathBuf) {
         let record = tokio::fs::read_to_string(&path)
             .await
             .ok()
-            .and_then(|s| config::yaml::<Record>(&s).ok())
+            .and_then(|s| Record::parse(&s).ok())
             .filter(|r| (1..=1 << 53).contains(&r.revision));
         let state = if let Some(record) = record {
             let confirmed = applied.as_ref() == Some(&record);

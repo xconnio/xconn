@@ -1,5 +1,5 @@
 revision: 1
-config: |
+config:
   version: '1'
   listen:
     websocket: 127.0.0.1:8080

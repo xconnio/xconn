@@ -24,7 +24,7 @@ data:
       ca_cert: /run/cluster/ca.pem
   workers.yaml: |
     revision: 1
-    config: |
+    config:
       version: '1'
       listen:
         rawsocket: 0.0.0.0:8080
