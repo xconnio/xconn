@@ -2,6 +2,7 @@
 use super::{
     config::{self, Result},
     controller::Record,
+    store::Store,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -29,10 +30,12 @@ pub fn token(path: PathBuf) -> Result<String> {
     Ok(token)
 }
 
+pub type Tokens = Arc<std::sync::RwLock<HashMap<String, [u8; 32]>>>;
+
 #[derive(Clone, Default)]
 pub struct Policy {
     pub pinned: config::Authenticators,
-    pub tokens: HashMap<String, [u8; 32]>,
+    pub tokens: Tokens,
 }
 
 impl ServerAuthenticator for Policy {
@@ -46,7 +49,7 @@ impl ServerAuthenticator for Policy {
         if request.method == "cryptosign"
             && request.public_key.as_deref() == Some(key)
             && let Some(Value::Str(token)) = request.extra.get("enrollment")
-            && self.tokens.get(cluster) == Some(&<[u8; 32]>::from(Sha256::digest(token)))
+            && self.tokens.read().unwrap().get(cluster) == Some(&<[u8; 32]>::from(Sha256::digest(token)))
         {
             return Ok(AuthResponse::new(&request.authid, MEMBER));
         }
@@ -72,6 +75,7 @@ impl Member {
 #[derive(Default)]
 pub struct Clusters {
     state: PathBuf,
+    pub store: Option<Store>,
     members: Mutex<HashMap<String, BTreeMap<String, Member>>>,
     pub files: HashMap<String, PathBuf>,
 }
@@ -266,8 +270,15 @@ impl Clusters {
             return Err("missing identity".into());
         };
         let (name, key) = caller.split_once('.').ok_or("invalid identity")?;
-        let path = self.files.get(name).ok_or("unknown cluster")?;
-        let record: Record = config::yaml(&tokio::fs::read_to_string(path).await?)?;
+        if !matches!(inv.details.get("caller_authrole"),Some(Value::Str(role)) if role==MEMBER) {
+            return Err("permission denied".into());
+        }
+        let record: Record = if let Some(store) = &self.store {
+            store.desired(name).await?
+        } else {
+            let path = self.files.get(name).ok_or("unknown cluster")?;
+            config::yaml(&tokio::fs::read_to_string(path).await?)?
+        };
         if !(1..=1 << 53).contains(&record.revision) {
             return Err("invalid revision".into());
         }
@@ -286,6 +297,28 @@ impl Clusters {
             Value::Str(node.to_string()),
             Value::Str(document),
         ]))
+    }
+
+    pub fn status(&self, name: &str) -> Value {
+        let members = self.members.lock().unwrap();
+        let live = members.get(name).into_iter().flatten().filter(|(_, m)| m.live());
+        Value::List(
+            live.map(|(key, m)| {
+                Value::Dict(HashMap::from([
+                    ("id".into(), Value::Str(key.clone())),
+                    ("node".into(), Value::UInt(m.node.into())),
+                    (
+                        "address".into(),
+                        m.address.map_or(Value::Null, |a| Value::Str(a.to_string())),
+                    ),
+                    (
+                        "applied".into(),
+                        Value::UInt(m.applied.split(':').next().and_then(|v| v.parse().ok()).unwrap_or(0)),
+                    ),
+                ]))
+            })
+            .collect(),
+        )
     }
 
     pub async fn register(self, session: &Session) -> Result<()> {
@@ -309,6 +342,9 @@ impl Clusters {
             .await?;
         if let Some(error) = release.error {
             return Err(error.uri.into());
+        }
+        if clusters.store.is_some() {
+            Store::register(&clusters, session).await?;
         }
         let registration = session
             .register(ASSIGN, move |inv| {

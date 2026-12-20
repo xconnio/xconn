@@ -1,10 +1,9 @@
-//! The controller is an embedded WAMP dealer and one local caller. Only agents
-//! authenticate over the network. Operators provision by atomic file replacement.
+//! Embedded WAMP dealer for authenticated agents and optional database administrators.
 use super::{
     agent, cluster,
     config::{self, Result},
     listener::Listener,
-    logging,
+    logging, store,
 };
 use serde::Deserialize;
 use std::{
@@ -33,6 +32,9 @@ struct Controller {
     listen: std::net::SocketAddr,
     tls: config::Tls,
     state_dir: Option<PathBuf>,
+    database: Option<PathBuf>,
+    #[serde(default)]
+    administrators: HashMap<String, String>,
     #[serde(default)]
     clusters: HashMap<String, Cluster>,
     #[serde(default)]
@@ -89,8 +91,11 @@ pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> R
     } else {
         config::yaml(text)?
     };
-    if version != "1" || cfg.realm.is_empty() || (cfg.routers.is_empty() && cfg.clusters.is_empty()) {
-        return Err("expected controller version 1, a realm and at least one router or cluster".into());
+    if version != "1"
+        || cfg.realm.is_empty()
+        || (cfg.database.is_none() && cfg.routers.is_empty() && cfg.clusters.is_empty())
+    {
+        return Err("expected controller version 1, a realm and a database or static inventory".into());
     }
     if cfg.clusters.keys().any(|name| !agent::valid_id(name)) {
         return Err("invalid cluster name".into());
@@ -101,15 +106,43 @@ pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> R
         if let Some(path) = &settings.enrollment_token_file {
             use sha2::{Digest, Sha256};
             let digest = Sha256::digest(cluster::token(base.join(path))?).into();
-            if auth.tokens.values().any(|old| old == &digest) {
+            if auth.tokens.read().unwrap().values().any(|old| old == &digest) {
                 return Err("each cluster needs a unique enrollment token".into());
             }
-            auth.tokens.insert(name.clone(), digest);
+            auth.tokens.write().unwrap().insert(name.clone(), digest);
             clusters.files.insert(name.clone(), base.join(&settings.desired));
         }
     }
     let mut keys = HashSet::new();
     let mut roles = HashMap::new();
+    if let Some(database) = &cfg.database {
+        if !cfg.routers.is_empty() || !cfg.clusters.is_empty() || cfg.administrators.is_empty() {
+            return Err("database mode needs administrators and excludes static inventory".into());
+        }
+        for (id, key) in &cfg.administrators {
+            if !agent::valid_id(id)
+                || key.len() != 64
+                || !key.bytes().all(|b| b.is_ascii_hexdigit())
+                || !keys.insert(key.to_ascii_lowercase())
+            {
+                return Err("invalid administrator ID or repeated or invalid key".into());
+            }
+            auth.pinned
+                .add_identity(&cfg.realm, id, store::ADMIN.into(), key.clone());
+        }
+        roles.insert(
+            store::ADMIN.into(),
+            vec![Permission::new(store::PREFIX, MatchPolicy::Prefix).allow([Action::Call])],
+        );
+        if database.as_os_str().is_empty() {
+            return Err("missing database path".into());
+        }
+        if serve {
+            clusters.store = Some(store::Store::open(&base.join(database), auth.tokens.clone()).await?);
+        }
+    } else if !cfg.administrators.is_empty() {
+        return Err("administrators require database mode".into());
+    }
     for (id, node) in &cfg.routers {
         let key = node.public_key.to_ascii_lowercase();
         if !agent::valid_id(id)
@@ -120,7 +153,7 @@ pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> R
             return Err(format!("invalid router ID or invalid or repeated public key for {id}").into());
         }
         let role = format!("agent_{id}");
-        auth.pinned.add_agent(&cfg.realm, id, role.clone(), key);
+        auth.pinned.add_identity(&cfg.realm, id, role.clone(), key);
         roles.insert(
             role,
             ["status", "get", "diff", "apply"]
@@ -142,8 +175,7 @@ pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> R
         "xconn.controller".into(),
         vec![
             Permission::new("io.xconn.router.", MatchPolicy::Prefix).allow([Action::Call]),
-            Permission::new(cluster::ASSIGN, MatchPolicy::Exact).allow([Action::Register]),
-            Permission::new(cluster::RELEASE, MatchPolicy::Exact).allow([Action::Register]),
+            Permission::new(store::PREFIX, MatchPolicy::Prefix).allow([Action::Register]),
         ],
     );
     for node in cfg.routers.values() {

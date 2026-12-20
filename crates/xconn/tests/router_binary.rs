@@ -2802,17 +2802,36 @@ async fn cluster_fixture(settings: &str) -> (Files, tokio::process::Child, Route
             .success()
     );
     std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+    let public = std::fs::read_to_string(dir.join("router.pub")).unwrap();
+    let settings = settings
+        .replace("ADMIN_KEY", public.trim())
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect::<String>();
     std::fs::write(
         &path,
         format!(
             "version: '1'
-listen: 127.0.0.1:0
-realm: infra
-tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+controller:
+  listen: 127.0.0.1:0
+  realm: infra
+  tls: {{cert: tls-cert.pem, key: tls-key.pem}}
 {settings}"
         ),
     )
     .unwrap();
+    let validation = std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+        .args(["validate", "-c"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    assert!(!dir.join("control.db").exists());
+    assert!(!dir.join("controller-state").exists());
     let (controller, mut logs) = spawn_router(&path);
     let url = loop {
         let line = next_router_log(&mut logs).await;
@@ -2942,6 +2961,95 @@ async fn identical_cluster_replicas_route_without_a_peer_list() {
     })
     .await
     .unwrap();
+}
+
+const DATABASE: &str = "database: control.db
+administrators: {ops: 'ADMIN_KEY'}
+";
+
+#[tokio::test]
+async fn database_cluster_keeps_history_and_enrolls_after_restart() {
+    use serde_json::json;
+    let (files, mut controller, _logs) = cluster_fixture(DATABASE).await;
+    let dir = &files.0;
+    let bootstrap = dir.join("agent.yaml");
+    let agent = std::fs::read_to_string(&bootstrap).unwrap();
+    let url = agent.lines().find_map(|line| line.strip_prefix("  url: ")).unwrap();
+    let call = |operation: &str, args: serde_json::Value| {
+        let reply = std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .current_dir(dir)
+            .args([
+                "call",
+                &format!("io.xconn.controller.cluster.{operation}"),
+                "--url",
+                url,
+                "--realm",
+                "infra",
+                "--authid",
+                "ops",
+                "--private-key-file",
+                "router.key",
+                "--ca-cert",
+                "tls-cert.pem",
+                "--payload",
+                &json!({"args":args}).to_string(),
+            ])
+            .output()
+            .unwrap();
+        if !reply.status.success() {
+            let msg = String::from_utf8_lossy(&reply.stderr);
+            assert!(msg.contains("cluster_rejected"), "{msg}");
+            return serde_json::Value::Null;
+        }
+        serde_json::from_slice::<serde_json::Value>(&reply.stdout).unwrap()["args"][0].clone()
+    };
+    let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
+    let bad_transport = config.replace("rawsocket", "bogus");
+    assert!(call("create", json!(["workers", "a".repeat(64), bad_transport])).is_null());
+    assert_eq!(call("list", json!([])), json!([]));
+    assert_eq!(call("create", json!(["workers", "a".repeat(64), config])), 1);
+    assert_eq!(call("list", json!([])), json!(["workers"]));
+    assert_eq!(call("status", json!(["workers"])), json!({"revision":1,"members":[]}));
+    assert!(call("create", json!(["other", "a".repeat(64), config])).is_null());
+    for invalid in [
+        bad_transport,
+        config.replace("127.0.0.1:0", "missing_port"),
+        config.replace("anonymous_role: anonymous", "anonymous_role: unknown"),
+        format!("{config}cluster: {{secret_file: remote.key, max_queued_bytes: 0}}"),
+    ] {
+        assert!(call("apply", json!(["workers", 1, invalid])).is_null());
+    }
+    assert_eq!(call("history", json!(["workers"])).as_array().unwrap().len(), 1);
+    let clustered = format!("{config}cluster: {{secret_file: /agent/only.key}}");
+    assert_eq!(call("create", json!(["other", "b".repeat(64), clustered])), 1);
+    assert!(call("apply", json!(["workers", 1, "broken"])).is_null());
+    assert_eq!(
+        call("apply", json!(["workers", 1, config.replace("realm:", "changed:")])),
+        2
+    );
+    assert!(call("apply", json!(["workers", 1, config])).is_null());
+    assert_eq!(call("rollback", json!(["workers", 2, 1])), 3);
+    let history = call("history", json!(["workers"]));
+    assert_eq!(history[0]["author"], "ops");
+    assert_eq!(history[0]["restored_from"], 1);
+    assert_eq!(call("get", json!(["workers"]))["config"], config);
+    controller.kill().await.unwrap();
+    let (_restarted, mut logs) = spawn_router(&dir.join("controller.yaml"));
+    let new_url = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = line.split_once("Controller ready at ") {
+            break url.to_string();
+        }
+    };
+    std::fs::write(&bootstrap, agent.replace(url, &new_url)).unwrap();
+    let (_agent, mut logs) = spawn_router(&bootstrap);
+    for _ in 0..4 {
+        let line = next_router_log(&mut logs).await;
+        if line.contains("Applied router revision 3") {
+            return;
+        }
+    }
+    panic!("agent did not recover revision 3");
 }
 
 #[tokio::test]
