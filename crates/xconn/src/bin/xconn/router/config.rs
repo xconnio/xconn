@@ -60,7 +60,7 @@ struct ClusterFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeerFile {
-    node: u16,
+    node: Option<u16>,
     address: std::net::SocketAddr,
 }
 
@@ -76,7 +76,10 @@ impl ClusterFile {
         config.peers = self
             .peers
             .into_iter()
-            .map(|peer| xconn::cluster::ClusterPeer::with_node(peer.address.to_string(), peer.node))
+            .map(|peer| xconn::cluster::ClusterPeer {
+                address: peer.address.to_string(),
+                node: peer.node,
+            })
             .collect();
         if let Some(limit) = self.max_queued_bytes {
             config.max_queued_bytes = limit;

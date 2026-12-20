@@ -2387,7 +2387,7 @@ fn validate_checks_cluster_settings_without_binding() {
         std::fs::write(
             &file,
             format!(
-                "{base}\ncluster:\n  node: {node}\n  name: test\n  listen: {address}\n  secret_file: cluster.key\n"
+                "{base}\ncluster:\n  node: {node}\n  name: test\n  listen: {address}\n  secret_file: cluster.key\n  peers:\n    - address: 127.0.0.1:1\n"
             ),
         )
         .unwrap();
