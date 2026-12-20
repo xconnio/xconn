@@ -221,7 +221,7 @@ impl Runtime {
         }
         self.listeners.extend(staged);
         self.snapshot = desired.snapshot;
-        activate.send_replace(true);
+        activate.open();
         for listener in retired {
             listener.finish(false).await;
         }
