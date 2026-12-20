@@ -121,11 +121,24 @@ fn validate_peers(node: u16, peers: &[ClusterPeer]) -> Result<(), Error> {
 
 impl ClusterConfig {
     /// Check a configuration without opening any sockets.
-    pub fn validate(mut self) -> Result<(), Error> {
-        self.prepare(1).map(|_| ())
+    pub fn validate(&self) -> Result<(), Error> {
+        self.check()?;
+        self.local(1, self.cluster.clone(), self.secret.clone()).map(|_| ())
     }
 
     fn prepare(&mut self, incarnation: u64) -> Result<(Local, usize), Error> {
+        let max_frame = self.check()?;
+        let cluster = std::mem::take(&mut self.cluster);
+        let secret = std::mem::take(&mut self.secret);
+        Ok((self.local(incarnation, cluster, secret)?, max_frame))
+    }
+
+    fn local(&self, incarnation: u64, cluster: String, secret: Vec<u8>) -> Result<Local, Error> {
+        Local::new(self.node, incarnation, cluster, secret, 0, self.max_frame)
+            .map_err(|err| Error::new(format!("cluster: {err}")))
+    }
+
+    fn check(&self) -> Result<usize, Error> {
         if Liveness::with_timing(Instant::now(), self.ping_interval, self.dead_after).is_none() {
             return Err(Error::new("cluster ping interval must be shorter than the dead time"));
         }
@@ -136,18 +149,7 @@ impl ClusterConfig {
             return Err(Error::new("cluster queue limit must be above zero"));
         }
         validate_peers(self.node, &self.peers)?;
-        let max_frame = usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))?;
-
-        let local = Local::new(
-            self.node,
-            incarnation,
-            std::mem::take(&mut self.cluster),
-            std::mem::take(&mut self.secret),
-            0,
-            self.max_frame,
-        )
-        .map_err(|err| Error::new(format!("cluster: {err}")))?;
-        Ok((local, max_frame))
+        usize::try_from(self.max_frame).map_err(|_| Error::new("cluster frame limit is too large"))
     }
 
     pub fn new(node: u16, cluster: impl Into<String>, secret: Vec<u8>, listen: SocketAddr) -> Self {
@@ -233,6 +235,7 @@ impl Shared {
 
 /// The links of this node. Dropping it closes every link at once; [`Cluster::shutdown`] says
 /// goodbye first.
+#[must_use = "dropping the cluster closes its links"]
 pub struct Cluster {
     pub local_addr: SocketAddr,
     incarnation: u64,
