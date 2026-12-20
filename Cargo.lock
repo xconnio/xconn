@@ -4156,6 +4156,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xconn-cluster"
+version = "0.10.0"
+
+[[package]]
 name = "xconn-core"
 version = "0.10.0"
 dependencies = [
