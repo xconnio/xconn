@@ -26,3 +26,8 @@ deny registers; after a split heals, the lowest registration ID wins. `claims`
 tracks this node's registers until their owner answers and sends them again
 when the owner changes. `calls` maps link request numbers back to the callers
 of calls sent over a link.
+
+`batch` queues the frames for one link and hands them to `write_vectored`:
+headers and small payloads are copied into one reused buffer, while large
+payloads stay in the client's buffer as `Bytes` references, so they are never
+copied before the kernel reads them.
