@@ -7,7 +7,6 @@ license.workspace = true
 repository.workspace = true
 description = "Wire protocol for links between routers in an xconn cluster"
 readme = "README.md"
-publish = false
 
 [dependencies]
 hmac = "0.13"

@@ -260,6 +260,7 @@ class CratePublicationTests(unittest.TestCase):
                 [
                     "publish --locked -p xconn-framing",
                     "publish --locked -p xconn-crypto",
+                    "publish --locked -p xconn-cluster",
                     "publish --locked -p xconn-core",
                     "publish --locked -p xconn-iam",
                     "publish --locked -p xconn-webrtc",
