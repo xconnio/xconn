@@ -166,7 +166,7 @@ pub(super) async fn run(text: &str, base: &Path, serve: bool) -> Result<()> {
         {
             return Err(format!("invalid router ID or invalid or repeated public key for {id}").into());
         }
-        let role = format!("agent_{id}");
+        let role = format!("xconn.agent.{id}");
         auth.pinned.add_identity(&cfg.realm, id, role.clone(), key);
         roles.insert(
             role,
