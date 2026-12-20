@@ -232,6 +232,19 @@ impl ConcurrentDealer {
         self.registry.registration(session, message)
     }
 
+    /// Register a callee with an ID assigned by the procedure owner.
+    pub fn register_assigned(&mut self, session: i64, register: &Register, id: i64) -> Result<RoutedMessage, Error> {
+        if !(1..=crate::idgen::ID_MAX).contains(&id) || !self.registry.sessions.contains_key(&session) {
+            return Err(Error::new("invalid assigned registration or session"));
+        }
+        self.registry.receive_register(session, register, Some(id))
+    }
+
+    /// Allocate an invocation ID for a call tracked by another dealer.
+    pub fn reserve_invocation(&self, callee: i64) -> i64 {
+        self.shard(callee).lock().unwrap().allocate_invocation()
+    }
+
     /// Routes CALL, YIELD and invocation ERROR messages.
     pub fn receive_message(&self, session: i64, message: Box<dyn Message>) -> Result<Option<RoutedMessage>, Error> {
         self.receive_message_with(session, message, &|_| true)
@@ -337,7 +350,7 @@ impl Registry {
             return Err(Error::new("dealer: unknown session"));
         }
         if let Some(register) = message.as_any().downcast_ref::<Register>() {
-            return self.receive_register(session, register);
+            return self.receive_register(session, register, None);
         }
         if let Some(unregister) = message.as_any().downcast_ref::<Unregister>() {
             return self.receive_unregister(session, unregister);
@@ -345,7 +358,12 @@ impl Registry {
         Err(Error::new("dealer: unexpected message"))
     }
 
-    fn receive_register(&mut self, session: i64, register: &Register) -> Result<RoutedMessage, Error> {
+    fn receive_register(
+        &mut self,
+        session: i64,
+        register: &Register,
+        assigned: Option<i64>,
+    ) -> Result<RoutedMessage, Error> {
         let (request, procedure, opts) = (register.request_id, &register.procedure, &register.options);
         let Ok(policy) = InvocationPolicy::parse(routing::option(opts, "invoke", "single")) else {
             return routing::error(session, 64, request, "wamp.error.invalid_argument");
@@ -354,7 +372,19 @@ impl Registry {
             return routing::error(session, 64, request, "wamp.error.invalid_argument");
         };
         let existing = self.index.get(matching, procedure);
-        let id = existing.unwrap_or_else(|| self.ids.next_id());
+        if let Some(id) = assigned
+            && (existing.is_some_and(|held| held != id) || (existing.is_none() && self.registrations.contains_key(&id)))
+        {
+            return routing::error(session, 64, request, "wamp.error.procedure_already_exists");
+        }
+        let id = existing.or(assigned).unwrap_or_else(|| {
+            loop {
+                let next = self.ids.next_id();
+                if !self.registrations.contains_key(&next) {
+                    break next;
+                }
+            }
+        });
 
         if let Some(r) = self.registrations.get_mut(&id) {
             if r.invocation_policy == InvocationPolicy::Single
@@ -420,6 +450,18 @@ impl Registry {
 }
 
 impl Calls {
+    fn take_id(next: &mut i64) -> i64 {
+        let id = *next;
+        *next += SHARDS as i64;
+        if *next > crate::idgen::ID_MAX {
+            *next -= crate::idgen::ID_MAX;
+        }
+        id
+    }
+    fn allocate_invocation(&mut self) -> i64 {
+        Self::take_id(&mut self.next_invocation)
+    }
+
     fn remove_session(&mut self, registry: &Registry, session: i64) -> Result<Vec<RoutedMessage>, Error> {
         let caller = self.caller_requests.remove(&session).unwrap_or_default();
         let incoming = self.by_callee.remove(&session).unwrap_or_default();
@@ -581,11 +623,7 @@ impl Calls {
                     .find(|&callee| ready(callee))
                     .unwrap_or(r.callees[index])
             };
-            let invocation = self.next_invocation;
-            self.next_invocation += SHARDS as i64;
-            if self.next_invocation > crate::idgen::ID_MAX {
-                self.next_invocation -= crate::idgen::ID_MAX;
-            }
+            let invocation = Self::take_id(&mut self.next_invocation);
             let incoming = self.by_callee.entry(callee).or_default();
             let p = PendingInvocation {
                 callee_index: incoming.len(),

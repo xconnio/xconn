@@ -141,6 +141,34 @@ impl Payload {
         Self::from_encoded(codec, frame, range, count, false)
     }
 
+    /// Borrow the unwrapped argument elements and whether kwargs are present.
+    pub fn encoded_elements(&self) -> Option<(Codec, bool, &[u8])> {
+        match &self.repr {
+            Repr::Encoded(encoded) if !encoded.wrapped => Some((encoded.codec, encoded.count == 2, encoded.bytes())),
+            _ => None,
+        }
+    }
+
+    /// Import the argument elements from a transport that carries them without a message header.
+    pub fn from_elements(codec: Codec, kwargs: bool, data: &[u8]) -> Result<Self, Error> {
+        #[cfg(feature = "json")]
+        let bytes = if codec == Codec::Json {
+            let mut bytes = Vec::with_capacity(data.len() + 2);
+            bytes.push(b'[');
+            bytes.extend_from_slice(data);
+            bytes.push(b']');
+            bytes
+        } else {
+            data.to_vec()
+        };
+        #[cfg(not(feature = "json"))]
+        let bytes = data.to_vec();
+        let len = bytes.len();
+        let payload = Self::encoded(codec, bytes, 0..len, 1 + usize::from(kwargs));
+        payload.prepare(codec)?;
+        Ok(payload)
+    }
+
     /// Retain only the payload bytes, without pinning the original frame or its decode cache.
     #[cfg(feature = "router")]
     pub(crate) fn history_copy(&self) -> Self {

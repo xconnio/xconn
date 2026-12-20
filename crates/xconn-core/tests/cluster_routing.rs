@@ -138,3 +138,343 @@ async fn an_entry_too_large_to_replicate_does_not_break_the_link() {
     let state = wait(&first, 2, |state| state.subscriptions.len() == 1).await;
     assert_eq!(state.subscriptions.values().next().unwrap().topic, "event.");
 }
+
+use std::{collections::HashMap, sync::Arc};
+use xconn_core::{StreamOptions, Value};
+async fn routers() -> (Router, Cluster, Router, Cluster) {
+    let (b, two) = Router::clustered(config(2)).await.unwrap();
+    let (a, one) = dial(&two).await;
+    for router in [&a, &b] {
+        router.add_realm("realm", Default::default()).unwrap();
+    }
+    wait(&a, 2, |_| true).await;
+    wait(&b, 1, |_| true).await;
+    (a, one, b, two)
+}
+
+async fn bounded(future: impl Future<Output = ()>) {
+    tokio::time::timeout(Duration::from_secs(6), future).await.unwrap();
+}
+
+#[tokio::test]
+async fn owner_serializes_competing_registrations() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let first = connect(&a, "realm", "alice").await;
+        let second = connect(&b, "realm", "bob").await;
+        let left = first.register("same", |_| async { RpcResult::arg("a") }).send();
+        let right = second.register("same", |_| async { RpcResult::arg("b") }).send();
+        let (left, right) = tokio::join!(left, right);
+        let (left, right) = (left.unwrap(), right.unwrap());
+        assert_ne!(left.error.is_some(), right.error.is_some());
+        let (winner, caller, node, expected) = if left.error.is_none() {
+            (&b, &second, 1, "a")
+        } else {
+            (&a, &first, 2, "b")
+        };
+        wait(winner, node, |s| !s.registrations.is_empty()).await;
+        let result = caller.call("same").send().await.unwrap();
+        assert_eq!(result.args.unwrap(), vec![Value::Str(expected.into())]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn link_loss_fails_open_calls() {
+    bounded(async {
+        let (a, one, b, _two) = routers().await;
+        let caller = connect(&a, "realm", "alice").await;
+        let callee = connect(&b, "realm", "bob").await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        callee
+            .register_context("pending", HashMap::new(), move |ctx| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(1).unwrap();
+                    ctx.cancelled().await;
+                    tx.send(2).unwrap();
+                    RpcResult::default()
+                }
+            })
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 1).await;
+        let call = caller.call("pending").stream().await.unwrap();
+        assert_eq!(rx.recv().await, Some(1));
+        one.link(2).unwrap().close();
+        assert!(call.receive().await.is_err());
+        assert_eq!(rx.recv().await, Some(2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_progressive_results_errors_and_cancel() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let callee = connect(&b, "realm", "bob").await;
+        let caller = a
+            .connect_internal("realm", "alice", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+
+        callee
+            .register_context("progress", HashMap::new(), |context| async move {
+                context
+                    .send_progress(vec![Value::Int(1)], HashMap::new())
+                    .await
+                    .unwrap();
+                RpcResult::arg(2)
+            })
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 1).await;
+        let call = caller.call("progress").stream().await.unwrap();
+        assert_eq!(
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(1)]
+        );
+        assert_eq!(
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(2)]
+        );
+        assert!(call.receive().await.unwrap().is_none());
+        callee
+            .register("error", |_| async { RpcResult::error("example.failed") })
+            .send()
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 2).await;
+        assert_eq!(
+            caller.call("error").send().await.unwrap().error.unwrap().uri,
+            "example.failed"
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        callee
+            .register_context("wait", HashMap::new(), move |context| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(0);
+                    context.cancelled().await;
+                    let _ = tx.send(1);
+                    RpcResult::arg(0)
+                }
+            })
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 3).await;
+        let call = caller.call("wait").stream().await.unwrap();
+        assert_eq!(rx.recv().await, Some(0));
+        call.cancel();
+        assert!(call.receive().await.is_err());
+        assert_eq!(rx.recv().await, Some(1));
+        caller.leave().await.unwrap();
+        callee.leave().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_progressive_inputs_keep_the_request_id() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let callee = connect(&b, "realm", "bob").await;
+        let caller = a
+            .connect_internal("realm", "alice", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+
+        let total = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let sum = total.clone();
+        let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
+        callee
+            .register_context("sum", HashMap::new(), move |context| {
+                let total = sum.clone();
+                let seen = seen.clone();
+                async move {
+                    if let Some(Value::Int(v)) = context.invocation.args.first() {
+                        total.fetch_add(*v, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if context.invocation.details.get("progress") == Some(&Value::Bool(true)) {
+                        let _ = seen.send(context.request_id);
+                        RpcResult::no_result()
+                    } else {
+                        RpcResult::arg(total.load(std::sync::atomic::Ordering::SeqCst))
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 1).await;
+        let call = caller
+            .call("sum")
+            .arg(1)
+            .stream_with(StreamOptions {
+                progressive_input: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let id = received.recv().await.unwrap();
+        call.write(vec![Value::Int(2)], HashMap::new()).await.unwrap();
+        assert_eq!(received.recv().await.unwrap(), id);
+        call.end(vec![Value::Int(3)], HashMap::new()).await.unwrap();
+        assert_eq!(
+            call.receive().await.unwrap().unwrap().args.unwrap(),
+            vec![Value::Int(6)]
+        );
+        caller.leave().await.unwrap();
+        callee.leave().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn shared_registration_and_remote_timeout() {
+    bounded(async {
+        let (a, _one, b, _two) = routers().await;
+        let caller = connect(&a, "realm", "alice").await;
+        let callee = connect(&b, "realm", "bob").await;
+        let r = register(&callee).await;
+        wait(&a, 2, |s| s.registrations.len() == 1).await;
+        assert_eq!(register(&caller).await, r);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        callee
+            .register_context("slow", HashMap::new(), move |ctx| {
+                let tx = tx.clone();
+                async move {
+                    ctx.cancelled().await;
+                    tx.send(()).unwrap();
+                    RpcResult::default()
+                }
+            })
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 2).await;
+        let reply = caller.call("slow").option("timeout", 100).send().await.unwrap();
+        assert_eq!(reply.error.unwrap().uri, "wamp.error.canceled");
+        assert_eq!(rx.recv().await, Some(()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unrequested_progressive_result_does_not_close_the_link() {
+    use wampproto::messages::{
+        invocation::Invocation, message::Message, payload::Payload, register::Register, yield_::Yield,
+    };
+    use xconn_core::Serializer;
+    bounded(async {
+        let (a, one, b, _two) = routers().await;
+        let caller = connect(&a, "realm", "alice").await;
+        // A raw callee that answers with progress the caller did not ask for.
+        let (peer, _) = b
+            .connect_internal_peer("realm", "raw", "trusted", Box::new(Codec::Cbor), 16)
+            .await
+            .unwrap();
+        let send = |message: &dyn Message| peer.write(Codec::Cbor.serialize(message).unwrap());
+        send(&Register {
+            request_id: 1,
+            options: HashMap::new(),
+            procedure: "chatty".into(),
+        })
+        .await
+        .unwrap();
+        peer.read().await.unwrap();
+        let callee = connect(&b, "realm", "bob").await;
+        callee
+            .register("plain", |_| async { RpcResult::arg(3) })
+            .send()
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 2).await;
+        let incarnation = one.link(2).unwrap().peer().incarnation;
+        let call = tokio::spawn(async move { caller.call("chatty").send().await.map(|_| caller) });
+        let invocation = Codec::Cbor.deserialize(peer.read().await.unwrap()).unwrap();
+        let request_id = invocation.as_any().downcast_ref::<Invocation>().unwrap().request_id;
+        let _ = send(&Yield {
+            request_id,
+            options: HashMap::from([("progress".into(), Value::Bool(true))]),
+            payload: Payload::default(),
+        })
+        .await;
+        drop(peer);
+        let caller = match call.await.unwrap() {
+            Ok(caller) => caller,
+            Err(_) => connect(&a, "realm", "alice2").await,
+        };
+        // The link that carries every other call stays up.
+        let result = caller.call("plain").send().await.unwrap();
+        assert_eq!(result.args.unwrap(), vec![Value::Int(3)]);
+        let link = one.link(2).expect("the link closed");
+        assert_eq!(link.peer().incarnation, incarnation);
+        assert!(!link.is_closed());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_registration_too_large_to_replicate_is_refused() {
+    bounded(async {
+        let (a, _one, _b, _two) = routers().await;
+        let session = connect(&a, "realm", "alice").await;
+        let huge = format!("big.{}", "x".repeat(70 * 1024));
+        let r = session
+            .register(&huge, |_| async { RpcResult::default() })
+            .send()
+            .await
+            .unwrap();
+        assert!(r.error.is_some());
+        // The session stays usable.
+        let r = session
+            .register("small", |_| async { RpcResult::default() })
+            .send()
+            .await
+            .unwrap();
+        assert!(r.error.is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_burst_of_calls_fails_only_the_calls_that_do_not_fit() {
+    bounded(async {
+        let small = |node| {
+            let mut cfg = config(node);
+            cfg.max_queued_bytes = 64 * 1024;
+            cfg
+        };
+        let (b, two) = Router::clustered(small(2)).await.unwrap();
+        let mut first = small(1);
+        first.peers.push(ClusterPeer::with_node(two.local_addr.to_string(), 2));
+        let (a, one) = Router::clustered(first).await.unwrap();
+        for router in [&a, &b] {
+            router.add_realm("realm", Default::default()).unwrap();
+        }
+        let callee = connect(&b, "realm", "bob").await;
+        callee
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
+            .await
+            .unwrap();
+        wait(&a, 2, |s| s.registrations.len() == 1).await;
+        let incarnation = one.link(2).unwrap().peer().incarnation;
+        let caller = connect(&a, "realm", "alice").await;
+        // 256 calls of 16 KiB at once: far more than the 64 KiB link queue holds.
+        let payload = Value::Str("x".repeat(16 * 1024));
+        let calls = (0..256).map(|_| caller.call("echo").arg(payload.clone()).send());
+        let replies = futures_util::future::join_all(calls).await;
+        let mut ok = 0;
+        for reply in replies {
+            match reply.unwrap().error {
+                None => ok += 1,
+                Some(error) => assert_eq!(error.uri, "wamp.error.unavailable"),
+            }
+        }
+        assert!(ok > 0, "no call went through");
+        let link = one.link(2).expect("the link closed");
+        assert_eq!(link.peer().incarnation, incarnation);
+        assert!(!link.is_closed());
+    })
+    .await;
+}
