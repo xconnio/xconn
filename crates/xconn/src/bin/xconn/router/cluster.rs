@@ -277,7 +277,7 @@ impl Clusters {
             store.desired(name).await?
         } else {
             let path = self.files.get(name).ok_or("unknown cluster")?;
-            config::yaml(&tokio::fs::read_to_string(path).await?)?
+            Record::parse(&tokio::fs::read_to_string(path).await?)?
         };
         if !(1..=1 << 53).contains(&record.revision) {
             return Err("invalid revision".into());

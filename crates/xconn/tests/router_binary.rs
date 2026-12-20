@@ -72,6 +72,12 @@ async fn start(file: &std::path::Path) -> (tokio::process::Child, String) {
 
 type RouterLogs = tokio::io::Lines<BufReader<tokio::process::ChildStderr>>;
 
+/// A desired file holding `config` as a nested mapping.
+fn desired(revision: u64, config: &str) -> String {
+    let body: String = config.lines().map(|line| format!("  {line}\n")).collect();
+    format!("revision: {revision}\nconfig:\n{body}")
+}
+
 fn spawn_router(file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
     spawn_logged(command.args(["serve", "--config"]).arg(file))
@@ -2761,11 +2767,7 @@ cluster:
   peers: {peers}
 {REALM}"
             );
-            std::fs::write(
-                dir.join(format!("{id}.yaml")),
-                serde_json::json!({"revision":revision,"config":yaml}).to_string(),
-            )
-            .unwrap();
+            std::fs::write(dir.join(format!("{id}.yaml")), desired(revision, &yaml)).unwrap();
         };
         provision("second", 2, "[]", 1);
         let (mut impostor, mut denied) = spawn("second", "router.key");
@@ -2922,11 +2924,7 @@ async fn cluster_enrollment_requires_the_cluster_token() {
     wrong.kill().await.unwrap();
     std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
     let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
-    std::fs::write(
-        dir.join("workers.yaml"),
-        serde_json::json!({"revision":1,"config":config}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(dir.join("workers.yaml"), desired(1, &config)).unwrap();
     let (_agent, mut logs) = spawn_router(&bootstrap);
     assert!(next_router_log(&mut logs).await.contains("registered as workers."));
     let line = next_router_log(&mut logs).await;
@@ -2943,11 +2941,7 @@ async fn identical_cluster_replicas_route_without_a_peer_list() {
         let config = format!(
             "version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\ncluster: {{secret_file: cluster.key}}\n{REALM}"
         );
-        std::fs::write(
-            dir.join("workers.yaml"),
-            serde_json::json!({"revision":1,"config":config}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(dir.join("workers.yaml"), desired(1, &config)).unwrap();
         async fn start_member(dir: &std::path::Path) -> (tokio::process::Child, RouterLogs, String) {
             let address = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()

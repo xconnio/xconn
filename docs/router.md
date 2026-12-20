@@ -252,7 +252,7 @@ For example, `edge1.yaml` can contain a loopback listener for testing.
 
 ```yaml
 revision: 1
-config: |
+config:
   version: '1'
   listen:
     rawsocket: 127.0.0.1:8081
@@ -265,7 +265,7 @@ config: |
             allow: [call, register]
 ```
 
-The block scalar holds a complete standalone router document. Paths inside
+`config` holds a complete standalone router document. Paths inside
 it refer to files on the agent host. Install private keys and cluster
 secrets there before provisioning. Protect desired files as credentials.
 Anyone who can edit them has administrative access to those routers.
