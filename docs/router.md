@@ -425,3 +425,33 @@ Use the current revision from `get` as the expected revision. The controller
 rejects stale writes, duplicate tokens and malformed requests with
 `io.xconn.error.cluster_rejected`. Read the latest state before retrying.
 Rollback appends a revision and preserves all prior entries.
+
+### Manage a cluster from the CLI
+
+Run these commands against a database controller. The example uses Bash
+to keep connection flags together. Replace the URL and key paths with
+your own. The realm defaults to `infrastructure`.
+
+```bash
+controller=(--url wss://controller:8443 --authid ops
+            --private-key-file ops.key --ca-cert controller-ca.pem)
+
+xconn cluster "${controller[@]}" create workers --token-file workers.token -c app.yaml
+xconn cluster "${controller[@]}" list
+xconn cluster "${controller[@]}" get workers
+xconn cluster "${controller[@]}" status workers
+xconn cluster "${controller[@]}" apply workers --expected 1 -c updated.yaml
+xconn cluster "${controller[@]}" history workers
+xconn cluster "${controller[@]}" rollback workers --expected 2 --revision 1
+xconn cluster "${controller[@]}" status workers
+```
+
+Use a fresh random token file for each cluster. Mount that file on its
+replicas. Both YAML files are ordinary application configurations, with
+the controller generating topology for clustered deployments. The CLI reads the
+token and administrator key from files. Commands return JSON. Protect
+`get` output because it includes the full application configuration.
+
+In this example the last status should eventually show desired revision 3
+and `applied: 3` for each live member. Compare the member count with the
+number of replicas you expect. A missing member may be offline.

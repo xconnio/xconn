@@ -1,4 +1,5 @@
 mod client;
+mod cluster;
 mod doctor;
 mod keygen;
 mod router;
@@ -26,6 +27,7 @@ Router:
   init       Create a starter configuration
   validate   Validate a configuration
   serve      Run a router, controller or agent
+  cluster    Manage router clusters on a controller
 
 Utilities:
   keygen     Generate a cryptosign key pair
@@ -44,6 +46,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage database-backed clusters over authenticated WAMP.
+    Cluster(cluster::Options),
     /// Call a procedure and print the result as JSON.
     Call {
         #[command(flatten)]
@@ -170,6 +174,7 @@ fn main() {
 
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let result = match args.command {
+        Command::Cluster(options) => cluster::run(options).map_err(|err| err as Box<dyn std::error::Error>),
         Command::Call {
             connection,
             sessions,
