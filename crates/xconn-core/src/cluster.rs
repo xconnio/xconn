@@ -1,6 +1,6 @@
 //! Links between the routers of one cluster. Each pair of nodes keeps one TCP link, authenticated
 //! with the `xconn-cluster` handshake, kept alive with pings and dialed again when it drops.
-//! Routing over the links is not implemented yet: a [`Handler`] receives the frames.
+//! Use [`crate::Router::clustered`] for routing or a custom [`Handler`] to receive frames directly.
 //!
 //! Each configured peer address has one dial task; a node that dialed us needs no address, so a
 //! pair links when either side knows the other. When both sides dial, both keep the link dialed by

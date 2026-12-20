@@ -281,6 +281,20 @@ fn deliver_rpc(
         realm.write().unwrap().guard_reply(out.message);
         return Ok(());
     }
+    #[cfg(feature = "cluster")]
+    if out.recipient < 0
+        && let Some(cluster) = &guard.cluster
+    {
+        if !cluster.forward(out.recipient, out.message.as_ref())
+            && let Some(inv) = out
+                .message
+                .as_any()
+                .downcast_ref::<wampproto::messages::invocation::Invocation>()
+        {
+            guard.refuse_invocation(out.recipient, inv.request_id);
+        }
+        return Ok(());
+    }
     let Some(client) = guard.clients.get(&out.recipient) else {
         return Ok(());
     };

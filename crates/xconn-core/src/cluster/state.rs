@@ -1,8 +1,12 @@
 //! Local changes and link snapshots share one lock so a delta cannot overtake a snapshot.
-//! Link callbacks never acquire a realm lock.
+//! Release the state lock before entering a realm from a link callback.
 use super::SendError;
+mod rpc;
 use super::{Bytes, Frame, Handler, Link, Peer};
+use crate::router::Realm;
 use crate::{Codec, Error};
+pub(crate) use rpc::Update;
+use std::sync::{RwLock, Weak};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -72,7 +76,7 @@ impl ClusterSession {
 }
 
 impl ClusterRegistration {
-    fn frame(&self, registration: u64, callee: u64) -> Frame<'_> {
+    fn frame(&self, registration: u64, callee: u64, claim: u64) -> Frame<'_> {
         Frame::Register {
             registration,
             callee,
@@ -80,7 +84,7 @@ impl ClusterRegistration {
             procedure: Inline(&self.procedure),
             matching: self.matching,
             invoke: self.invoke,
-            claim: 0,
+            claim,
         }
     }
 }
@@ -101,11 +105,14 @@ struct Remote {
     peer: PeerState,
     state: NodeState,
     ready: bool,
+    rpc: rpc::Calls,
 }
 
 struct State {
     members: Members,
     registry: Registry,
+    realms: HashMap<String, Weak<RwLock<Realm>>>,
+    next_claim: u64,
     next_interest: u64,
     local: NodeState,
     peers: HashMap<u16, Remote>,
@@ -121,6 +128,8 @@ impl Replication {
         Ok(Self(Mutex::new(State {
             members: Members::new(node),
             registry: Registry::new(node, incarnation),
+            realms: HashMap::new(),
+            next_claim: 0,
             next_interest: 0,
             local: NodeState::default(),
             peers: HashMap::new(),
@@ -131,7 +140,7 @@ impl Replication {
         LocalRealm {
             cluster: self.clone(),
             name: name.into(),
-            registrations: HashMap::new(),
+            remote: HashMap::new(),
             subscriptions: HashMap::new(),
         }
     }
@@ -173,7 +182,7 @@ impl Handler for Replication {
         let node = link.peer().node;
         state.members.add(node);
         let sessions = state.local.sessions.iter().map(|(&id, session)| session.frame(id));
-        let registrations = (state.local.registrations.iter()).map(|(&(id, callee), entry)| entry.frame(id, callee));
+        let registrations = (state.local.registrations.iter()).map(|(&(id, callee), entry)| entry.frame(id, callee, 0));
         let interests = state
             .local
             .subscriptions
@@ -201,6 +210,7 @@ impl Handler for Replication {
                 peer: PeerState::new(),
                 state: NodeState::default(),
                 ready: false,
+                rpc: Default::default(),
             },
         );
     }
@@ -210,16 +220,45 @@ impl Handler for Replication {
         state.members.remove(peer.node);
         state.registry.node_gone(peer.node);
         if let Some(remote) = state.peers.remove(&peer.node) {
+            let realms: Vec<_> = state.realms.values().filter_map(Weak::upgrade).collect();
             for &(registration, _) in remote.state.registrations.keys() {
                 state.registry.unregistered(registration);
             }
+            drop(state);
+            for realm in realms {
+                realm.write().unwrap().peer_gone(peer.node);
+            }
+            remote.rpc.disconnect();
         }
     }
 
     fn frame(&self, link: &Link, frame: Frame<'_>, _: &Bytes) {
         let node = link.peer().node;
         let mut state = self.0.lock().unwrap();
-        let State { registry, peers, .. } = &mut *state;
+        if !matches!(
+            frame,
+            Frame::SyncStart
+                | Frame::SyncEnd
+                | Frame::Define { .. }
+                | Frame::SessionJoin { .. }
+                | Frame::SessionLeave { .. }
+                | Frame::Register { .. }
+                | Frame::Unregister { .. }
+                | Frame::Subscribe { .. }
+                | Frame::Unsubscribe { .. }
+        ) {
+            if rpc::receive(state, node, frame).is_err() {
+                link.close();
+            }
+            return;
+        }
+        let mut updates = Vec::new();
+        let State {
+            registry,
+            peers,
+            realms,
+            ..
+        } = &mut *state;
         let Some(remote) = peers.get_mut(&node) else { return };
         let mut invalid = false;
         let result = remote.peer.apply(&frame, |change| {
@@ -249,7 +288,9 @@ impl Handler for Replication {
                     );
                 }
                 Change::Left { session } => {
-                    tables.sessions.remove(&session);
+                    if let Some(details) = tables.sessions.remove(&session) {
+                        updates.push((realms.get(&details.realm).cloned(), rpc::Update::Leave(session)));
+                    }
                 }
                 Change::Registered {
                     realm,
@@ -260,25 +301,37 @@ impl Handler for Replication {
                     matching,
                     invoke,
                 } => {
+                    let mut revoked = false;
                     if registry
-                        .registered(node, claim, registration, realm, procedure, matching, invoke, |_| {})
+                        .registered(node, claim, registration, realm, procedure, matching, invoke, |loser| {
+                            revoked |= loser == registration;
+                            updates.push((realms.get(realm).cloned(), rpc::Update::Revoke(loser)));
+                        })
                         .is_err()
                     {
                         invalid = true;
                         return;
                     }
-                    tables.registrations.insert(
-                        (registration, callee),
-                        ClusterRegistration {
-                            realm: realm.into(),
-                            procedure: procedure.into(),
-                            matching,
-                            invoke,
-                        },
-                    );
+                    let entry = ClusterRegistration {
+                        realm: realm.into(),
+                        procedure: procedure.into(),
+                        matching,
+                        invoke,
+                    };
+                    if !revoked {
+                        updates.push((
+                            realms.get(realm).cloned(),
+                            rpc::Update::Add(registration, callee, entry.clone()),
+                        ));
+                    }
+                    tables.registrations.insert((registration, callee), entry);
                 }
                 Change::Unregistered { registration, callee } => {
-                    if tables.registrations.remove(&(registration, callee)).is_some() {
+                    if let Some(entry) = tables.registrations.remove(&(registration, callee)) {
+                        updates.push((
+                            realms.get(&entry.realm).cloned(),
+                            rpc::Update::Remove(registration, callee),
+                        ));
                         registry.unregistered(registration);
                     }
                 }
@@ -311,6 +364,12 @@ impl Handler for Replication {
             Frame::SyncEnd => remote.ready = true,
             _ => {}
         }
+        drop(state);
+        for (realm, update) in updates {
+            if let Some(realm) = realm.and_then(|r| r.upgrade()) {
+                realm.write().unwrap().remote_change(node, update);
+            }
+        }
     }
 }
 
@@ -318,7 +377,7 @@ impl Handler for Replication {
 pub(crate) struct LocalRealm {
     cluster: Arc<Replication>,
     name: String,
-    registrations: HashMap<i64, u64>,
+    pub(crate) remote: HashMap<i64, u16>,
     subscriptions: HashMap<i64, u64>,
 }
 
@@ -339,7 +398,10 @@ impl LocalRealm {
             authrole: details.auth_role.clone(),
             authmethod: details.auth_method.clone(),
             authprovider: None,
-            pubkey: None,
+            pubkey: match (details.auth_method.as_str(), details.auth_extra.get("pubkey")) {
+                ("cryptosign", Some(crate::Value::Str(key))) => Some(key.clone()),
+                _ => None,
+            },
             authextra: if details.auth_extra.is_empty() {
                 None
             } else {
@@ -361,8 +423,8 @@ impl LocalRealm {
     }
 
     pub(crate) fn leave(&mut self, id: i64, registrations: &[(i64, usize)], subscriptions: &[(i64, usize)]) {
-        for &(reg, left) in registrations {
-            self.unregister(id, reg, left == 0);
+        for &(reg, _) in registrations {
+            self.unregister(id, reg);
         }
         for &(sub, left) in subscriptions {
             if left == 0 {
@@ -370,16 +432,14 @@ impl LocalRealm {
             }
         }
         let mut state = self.cluster.0.lock().unwrap();
+        state.callee_gone(id);
         state.local.sessions.remove(&(id as u64));
         state.broadcast(Frame::SessionLeave { session: id as u64 });
     }
 
-    pub(crate) fn register(&mut self, callee: i64, reg: &Registration) {
+    pub(crate) fn register(&mut self, callee: i64, reg: &Registration, claim: u64) -> Result<(), Error> {
         let mut state = self.cluster.0.lock().unwrap();
-        let id = *self
-            .registrations
-            .entry(reg.id)
-            .or_insert_with(|| state.registry.next_id());
+        let id = reg.id as u64;
         let entry = ClusterRegistration {
             realm: self.name.clone(),
             procedure: reg.procedure.clone(),
@@ -392,43 +452,37 @@ impl LocalRealm {
                 InvocationPolicy::RoundRobin => Invoke::RoundRobin,
             },
         };
-        if !fits(&entry.frame(id, callee as u64)) {
-            tracing::warn!("cluster: registration {} is too large to replicate", reg.procedure);
-            return;
+        if !fits(&entry.frame(id, callee as u64, claim)) {
+            return Err(Error::new("registration is too large to replicate to the cluster"));
         }
         let node = state.members.local();
-        let registered = state.registry.registered(
-            node,
-            0,
-            id,
-            &entry.realm,
-            &entry.procedure,
-            entry.matching,
-            entry.invoke,
-            |_| {},
-        );
-        if let Err(err) = registered {
-            tracing::warn!("cluster: registration {} not replicated: {err}", reg.procedure);
-            return;
-        }
-        state.broadcast(entry.frame(id, callee as u64));
+        state
+            .registry
+            .registered(
+                node,
+                claim,
+                id,
+                &entry.realm,
+                &entry.procedure,
+                entry.matching,
+                entry.invoke,
+                |_| {},
+            )
+            .map_err(|e| Error::new(e.to_string()))?;
+        state.broadcast(entry.frame(id, callee as u64, claim));
         state.local.registrations.insert((id, callee as u64), entry);
+        Ok(())
     }
 
-    pub(crate) fn unregister(&mut self, callee: i64, reg: i64, last: bool) {
-        let Some(&registration) = self.registrations.get(&reg) else {
-            return;
-        };
-        if last {
-            self.registrations.remove(&reg);
-        }
+    pub(crate) fn unregister(&mut self, callee: i64, reg: i64) {
+        let registration = reg as u64;
         let mut state = self.cluster.0.lock().unwrap();
         let callee = callee as u64;
-        // Registrations that were not replicated are not unregistered either.
-        if state.local.registrations.remove(&(registration, callee)).is_some() {
-            state.registry.unregistered(registration);
-            state.broadcast(Frame::Unregister { registration, callee });
+        if state.local.registrations.remove(&(registration, callee)).is_none() {
+            return;
         }
+        state.registry.unregistered(registration);
+        state.broadcast(Frame::Unregister { registration, callee });
     }
 
     pub(crate) fn subscribe(&mut self, sub: &Subscription) {

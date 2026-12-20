@@ -44,6 +44,8 @@ use wampproto::{
     types::SessionDetails,
 };
 
+#[cfg(feature = "cluster")]
+mod cluster_rpc;
 mod config;
 mod dispatch;
 
@@ -293,9 +295,9 @@ struct Client {
     timeouts: Mutex<HashMap<i64, CallTimer>>,
 }
 
-struct Realm {
+pub(crate) struct Realm {
     #[cfg(feature = "cluster")]
-    cluster: Option<crate::cluster::state::LocalRealm>,
+    pub(crate) cluster: Option<crate::cluster::state::LocalRealm>,
     #[cfg(feature = "rpc-streams")]
     rpc_streams: Arc<super::rpc_streams::Registry>,
     config: RealmConfig,
@@ -527,6 +529,20 @@ impl Realm {
 
             if routed.recipient == ROUTER_SESSION {
                 self.guard_reply(routed.message);
+                continue;
+            }
+            #[cfg(feature = "cluster")]
+            if routed.recipient < 0
+                && let Some(cluster) = &self.cluster
+            {
+                if !cluster.forward(routed.recipient, routed.message.as_ref())
+                    && let Some(inv) = routed
+                        .message
+                        .as_any()
+                        .downcast_ref::<wampproto::messages::invocation::Invocation>()
+                {
+                    self.refuse_invocation(routed.recipient, inv.request_id);
+                }
                 continue;
             }
             self.call_ended(routed.recipient, routed.message.as_ref());
@@ -792,6 +808,15 @@ impl Realm {
 
     /// Handles an authorized REGISTER, or an UNREGISTER.
     fn registration(&mut self, id: i64, msg: Box<dyn Message>) -> Result<RoutedMessage, Error> {
+        self.registration_with_id(id, msg, None)
+    }
+
+    fn registration_with_id(
+        &mut self,
+        id: i64,
+        msg: Box<dyn Message>,
+        grant: Option<(u64, u64)>,
+    ) -> Result<RoutedMessage, Error> {
         let pattern = msg.as_any().downcast_ref::<Register>().and_then(|register| {
             let (request, request_id) = AuthorizationRequest::from_message(register)?;
             Some((request.guard_pattern()?.to_owned(), request.matching, request_id))
@@ -829,13 +854,42 @@ impl Realm {
             self.notify_watches(updates);
         }
 
-        let routed = self.dealer.registration(id, msg)?;
+        let routed = if let Some((registration, _)) = grant {
+            self.dealer.register_assigned(
+                id,
+                msg.as_any().downcast_ref::<Register>().unwrap(),
+                registration as i64,
+            )?
+        } else {
+            self.dealer.registration(id, msg)?
+        };
         if let Some(registered) = routed.message.as_any().downcast_ref::<Registered>()
             && let Some(registration) = self.dealer.find_registration(registered.registration_id)
         {
             #[cfg(feature = "cluster")]
-            if let Some(cluster) = &mut self.cluster {
-                cluster.register(id, registration);
+            if let Some(cluster) = &mut self.cluster
+                && let Err(err) = cluster.register(id, registration, grant.map_or(0, |(_, claim)| claim))
+            {
+                // Peers could not learn about it, so undo it and tell the client.
+                tracing::warn!(session = id, "registration not replicated: {err}");
+                let (registration_id, request_id) = (registered.registration_id, registered.request_id);
+                let _ = self.dealer.registration(
+                    id,
+                    Box::new(Unregister {
+                        request_id: 0,
+                        registration_id,
+                    }),
+                );
+                return Ok(RoutedMessage {
+                    recipient: id,
+                    message: Box::new(ProtocolError {
+                        message_type: Value::Int(64),
+                        request_id,
+                        options: HashMap::new(),
+                        uri: CALLEE_UNAVAILABLE.into(),
+                        payload: Payload::default(),
+                    }),
+                });
             }
             let updates = self.probes.join(registration.into(), &self.broker);
             self.notify_watches(updates);
@@ -852,7 +906,7 @@ impl Realm {
             if let Some(cluster) = &mut self.cluster
                 && let Some(reg) = unregister
             {
-                cluster.unregister(id, reg, self.dealer.find_registration(reg).is_none());
+                cluster.unregister(id, reg);
             }
             self.guards
                 .remove(|guard| guard.session == id && Some(guard.registration) == unregister);
@@ -1085,6 +1139,13 @@ impl Realm {
             }
         }
 
+        #[cfg(feature = "cluster")]
+        if matches!(msg.message_type(), Value::Int(8 | 70))
+            && let Some(cluster) = &self.cluster
+            && cluster.reply(id, msg.as_ref())?
+        {
+            return Ok(Dispatch::Continue);
+        }
         // Skip callees with a full queue while another callee of the registration has room.
         let ready = |callee| self.clients.get(&callee).is_none_or(|c| !c.queue.full());
         if let Some(out) = self.dealer.receive_message_with(id, msg, &ready)? {
@@ -1274,7 +1335,12 @@ impl Router {
             realm.cluster = Some(cluster.realm(&name));
         }
         realm.async_authenticator = authenticator;
-        realms.insert(name, Arc::new(RwLock::new(realm)));
+        let realm = Arc::new(RwLock::new(realm));
+        #[cfg(feature = "cluster")]
+        if let Some(cluster) = &self.cluster {
+            cluster.bind(&name, &realm);
+        }
+        realms.insert(name, realm);
         Ok(())
     }
 
@@ -1827,6 +1893,13 @@ impl Router {
                         && authorize(&session, &request)
                 })
             });
+            #[cfg(feature = "cluster")]
+            if code == 64 && self.cluster.is_some() {
+                match cluster_rpc::register(&realm, id, &attachment_guard.attachment, msg, dynamic_authorized).await {
+                    Ok(()) => continue,
+                    Err(err) => break Err(err),
+                }
+            }
             let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
             match result {
                 Ok(true) => {}

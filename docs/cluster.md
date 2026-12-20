@@ -2,7 +2,7 @@
 
 Routers can link with each other to form one cluster. Links are part of the Rust
 `xconn-core` crate behind the `cluster` feature, and are off unless a router starts
-them. Routing across nodes is not implemented yet: links carry frames for code
+them. The low-level link API carries frames for code
 built on top of them.
 
 ## Configuration
@@ -111,3 +111,29 @@ A disconnect removes the state immediately and reconnecting starts a fresh
 snapshot. Only direct peers exchange state. Configure each pair of nodes.
 Size the link queue so four times `max_queued_bytes` holds the initial snapshot. Session metadata includes
 authentication extras, so use a trusted network or an encrypted tunnel.
+
+## Remote procedures
+
+A clustered router asks the live owner of a realm and procedure for a
+registration ID. Each router computes the owner from its connected nodes.
+Use a full mesh and the same realm names on all nodes. A claim that loses
+its link or waits ten seconds fails with `wamp.error.unavailable`.
+
+The caller's dealer selects a callee from local and remote registrations.
+It tracks the call, timeout and cancellation. The callee's router assigns a
+local invocation ID and forwards progress, results and errors. Disconnecting
+a link fails outstanding calls and interrupts remote work. Calls are never
+replayed on reconnect.
+
+Registration changes propagate asynchronously. A caller can see
+`wamp.error.no_such_procedure` until its router receives the registration.
+Membership is based on live connections and provides no quorum guarantee.
+After a partition, the lower registration ID wins conflicting registrations. The
+losing registration's callees are removed from it without a notice, so they
+do not know they need to register again.
+
+A call that finds the link's queue at `max_queued_bytes` fails at once with
+`wamp.error.unavailable`; the link and the calls already under way are not
+affected. A reply that cannot be read fails its own call, and the link stays up. A
+registration whose `Register` frame is larger than 64 KiB is refused with
+`wamp.error.unavailable`, because peers would not accept it.
