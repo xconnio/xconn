@@ -11,6 +11,37 @@ use throughput::{connect, create_router, listen, runtime};
 
 const WARMUP: usize = 100;
 
+#[cfg(feature = "cluster")]
+async fn cluster_pair(
+    realms: usize,
+) -> (
+    xconn::router::Router,
+    xconn::router::Router,
+    Vec<xconn::cluster::Cluster>,
+) {
+    use xconn::cluster::{ClusterConfig, ClusterPeer};
+    let config = |node| ClusterConfig::new(node, "bench", vec![1; 32], "127.0.0.1:0".parse().unwrap());
+    let (b, two) = xconn::router::Router::clustered(config(2)).await.unwrap();
+    let mut first = config(1);
+    first.peers.push(ClusterPeer::with_node(two.local_addr.to_string(), 2));
+    let (a, one) = xconn::router::Router::clustered(first).await.unwrap();
+    for router in [&a, &b] {
+        for i in 0..realms {
+            router
+                .add_realm(format!("realm{i}"), xconn::router::RealmConfig::default())
+                .unwrap();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while a.peer_state(2).is_none() || b.peer_state(1).is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("cluster link did not come up");
+    (a, b, vec![one, two])
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [command, transport, workers, realms] = args.as_slice()
@@ -27,7 +58,7 @@ fn main() {
     }
     let [transport, workers, realms, callees, payload, calls, extra @ ..] = args.as_slice() else {
         panic!(
-            "Usage: rpc_throughput <memory|rs|ws|yamux|URL> <workers> <realms> <callees> <empty|int|bytes> <calls per caller> [json|msgpack|cbor] [in-flight per caller] [callers]"
+            "Usage: rpc_throughput <memory|cluster|rs|ws|yamux|URL> <workers> <realms> <callees> <empty|int|bytes> <calls per caller> [json|msgpack|cbor] [in-flight per caller] [callers]"
         );
     };
 
@@ -59,8 +90,21 @@ fn main() {
     runtime(workers).block_on(async {
         let remote =
             transport.starts_with("rs://") || transport.starts_with("ws://") || transport.starts_with("yamux://");
-        let router = create_router(if remote { 0 } else { realms });
-        let server = if remote || transport == "memory" {
+        let clustered = transport == "cluster";
+        let router = create_router(if remote || clustered { 0 } else { realms });
+        // In cluster mode callers use router A and callees router B, so every call crosses a link.
+        #[cfg(feature = "cluster")]
+        let (router, callee_router, _links) = if clustered {
+            cluster_pair(realms).await
+        } else {
+            (router.clone(), router, Vec::new())
+        };
+        #[cfg(not(feature = "cluster"))]
+        let callee_router = {
+            assert!(!clustered, "cluster mode needs the cluster feature");
+            router.clone()
+        };
+        let server = if remote || transport == "memory" || clustered {
             None
         } else {
             Some(listen(&router, transport).await)
@@ -74,7 +118,7 @@ fn main() {
         };
         let mut sessions = Vec::new();
         for i in 0..callees {
-            let callee = connect(&router, url.as_deref(), &format!("realm{}", i % realms), codec).await;
+            let callee = connect(&callee_router, url.as_deref(), &format!("realm{}", i % realms), codec).await;
             let registration = callee
                 .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
                 .option("invoke", "roundrobin")
@@ -82,6 +126,17 @@ fn main() {
                 .unwrap();
             assert!(registration.error.is_none());
             sessions.push(callee);
+        }
+        #[cfg(feature = "cluster")]
+        if clustered {
+            // Registrations reach the callers' router asynchronously.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while router.peer_state(2).is_none_or(|s| s.registrations.len() < callees) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("registrations did not reach the callers' router");
         }
         let ready = Arc::new(Barrier::new(callers * in_flight + 1));
         let start = Arc::new(Notify::new());
@@ -106,7 +161,7 @@ fn main() {
                             request = request.arg(value.clone());
                         }
                         let reply = request.await.unwrap();
-                        assert!(reply.error.is_none());
+                        assert!(reply.error.is_none(), "{:?}", reply.error.as_ref().map(|e| &e.uri));
                         if j == 0 {
                             assert_eq!(
                                 reply.args.unwrap_or_default(),

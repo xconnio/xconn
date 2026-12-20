@@ -16,6 +16,10 @@ $bench ws 8 1 64 1024 2000 cbor
 
 - Transport: `memory`, `rs` (RawSocket), `ws` (WebSocket) or `yamux` over loopback.
   Build with `--features yamux` to enable Yamux.
+- `cluster` starts two clustered routers in one process, linked over loopback
+  TCP. Callees connect to one router and callers to the other, so every call
+  crosses the cluster link and is routed twice. Build with `--features cluster`.
+  Compare it with `memory` using the same arguments.
 - Payload: `empty`, `int`, or a byte count for one string.
 - Codec defaults to `json`; in-flight defaults to 1 and must divide calls per caller.
 - The realm count must divide both the caller and callee counts.
