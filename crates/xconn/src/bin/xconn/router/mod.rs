@@ -1,6 +1,7 @@
 mod agent;
 mod attempts;
 mod cert_hash;
+mod cluster;
 mod config;
 mod controller;
 mod desired;
@@ -18,20 +19,27 @@ use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
 pub struct ConfigArgs {
-    /// Path to the router configuration file.
+    /// Path to the configuration file.
     #[arg(short, long)]
     config: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Create a starter config, cryptosign keys, and TLS files.
-    Init(ConfigArgs),
-    /// Run the WAMP controller.
-    Controller(ConfigArgs),
+    /// Create a starter configuration. Defaults to a standalone router.
+    Init {
+        #[command(flatten)]
+        args: ConfigArgs,
+        /// Create a local controller, enrollment token and cluster configuration.
+        #[arg(long, conflicts_with = "agent")]
+        controller: bool,
+        /// Create an agent bootstrap referencing the controller token and CA.
+        #[arg(long)]
+        agent: bool,
+    },
     /// Validate the configuration without opening listeners.
     Validate(ConfigArgs),
-    /// Run the router in the foreground.
+    /// Run a router, controller or agent in the foreground.
     Serve {
         #[command(flatten)]
         args: ConfigArgs,
@@ -41,30 +49,49 @@ pub enum Command {
     },
 }
 
+// Old agents use controller.url and old controllers have a top-level realm.
+// The selected parser checks all fields and rejects mixed configurations.
+#[derive(serde::Deserialize)]
+struct Header {
+    realm: Option<serde::de::IgnoredAny>,
+    controller: Option<std::collections::HashMap<String, serde::de::IgnoredAny>>,
+    agent: Option<serde::de::IgnoredAny>,
+}
+
 #[tokio::main]
 pub async fn run(command: Command) -> Result<()> {
-    let initializing = matches!(command, Command::Init(_));
+    let initializing = matches!(command, Command::Init { .. });
     let args = match &command {
-        Command::Controller(args) | Command::Init(args) | Command::Validate(args) | Command::Serve { args, .. } => args,
+        Command::Init { args, .. } | Command::Validate(args) | Command::Serve { args, .. } => args,
     };
     let file = match &args.config {
         Some(path) => path.as_path(),
         None => default_config(initializing)?,
     };
 
-    if initializing {
-        return init::run(file);
+    if let Command::Init { controller, agent, .. } = command {
+        return init::run(file, controller, agent);
     }
 
-    if matches!(command, Command::Controller(_)) {
-        logging::init(tracing::Level::INFO)?;
-        return controller::run(file, shutdown_signal()?).await;
-    }
     let text = std::fs::read_to_string(file)?;
     let base = file.parent().unwrap_or(Path::new("."));
-    if let Some(agent) = agent::Agent::parse(&text, base)? {
+    let header: Header = config::yaml(&text)?;
+    let legacy = header.realm.is_some();
+    let is_controller = legacy
+        || header
+            .controller
+            .as_ref()
+            .is_some_and(|fields| !fields.contains_key("url"));
+    if is_controller || header.agent.is_some() || header.controller.is_some() {
+        let serving = matches!(command, Command::Serve { .. });
         if let Command::Serve { log_level, .. } = &command {
             logging::init(log_level.as_deref().unwrap_or("info").parse()?)?;
+        }
+        if is_controller {
+            return controller::run(&text, base, legacy, serving).await;
+        }
+        let agent = agent::Agent::parse(&text, base)?;
+        if serving {
             return agent.run(base, shutdown_signal()?).await;
         }
         println!("Configuration valid");

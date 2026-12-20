@@ -298,6 +298,16 @@ impl Cluster {
         Ok(())
     }
 
+    /// Configured outbound node IDs with a live XCL link.
+    pub fn connected_targets(&self) -> Vec<u16> {
+        self.peers
+            .borrow()
+            .iter()
+            .filter_map(|peer| peer.node)
+            .filter(|node| self.link(*node).is_some_and(|link| !link.is_closed()))
+            .collect()
+    }
+
     /// The open link to `node`.
     pub fn link(&self, node: u16) -> Option<Link> {
         self.shared.link(node)

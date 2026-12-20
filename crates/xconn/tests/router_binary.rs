@@ -73,12 +73,11 @@ async fn start(file: &std::path::Path) -> (tokio::process::Child, String) {
 type RouterLogs = tokio::io::Lines<BufReader<tokio::process::ChildStderr>>;
 
 fn spawn_router(file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
-    spawn_service("serve", file)
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
+    spawn_logged(command.args(["serve", "--config"]).arg(file))
 }
 
-fn spawn_service(service: &str, file: &std::path::Path) -> (tokio::process::Child, RouterLogs) {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
-    command.args([service, "--config"]).arg(file);
+fn spawn_logged(command: &mut tokio::process::Command) -> (tokio::process::Child, RouterLogs) {
     let mut child = command
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -2670,8 +2669,10 @@ async fn controller_reconciles_after_restart_while_xcl_keeps_routing() {
 listen: {addr}
 realm: infra
 tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+clusters:
+  workers: {{desired: first.yaml}}
 routers:
-  first: {{public_key: '{}', desired: first.yaml}}
+  first: {{public_key: '{}', cluster: workers}}
   second: {{public_key: '{second_key}', desired: second.yaml}}
 ",
                 first_key.trim()
@@ -2679,7 +2680,7 @@ routers:
         )
         .unwrap();
         drop(socket);
-        let (mut controller, mut logs) = spawn_service("controller", &path);
+        let (mut controller, mut logs) = spawn_router(&path);
         while !next_router_log(&mut logs).await.contains("Controller ready") {}
         let spawn = |id: &str, key: &str| {
             let file = dir.join(format!("{id}-agent.yaml"));
@@ -2776,7 +2777,7 @@ cluster:
         controller.kill().await.unwrap();
         assert!(echo().await);
         provision("first", 1, &peers, 2);
-        let (mut restarted, _controller_logs) = spawn_service("controller", &path);
+        let (mut restarted, _controller_logs) = spawn_router(&path);
         while !next_router_log(&mut logs).await.contains("Applied router revision 2") {}
         assert!(echo().await);
         first.kill().await.unwrap();
@@ -2785,4 +2786,215 @@ cluster:
     })
     .await
     .unwrap();
+}
+
+async fn cluster_fixture(settings: &str) -> (Files, tokio::process::Child, RouterLogs) {
+    let files = Files::new();
+    let dir = &files.0;
+    let path = dir.join("controller.yaml");
+    assert!(
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(["init", "-c"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "version: '1'
+listen: 127.0.0.1:0
+realm: infra
+tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+{settings}"
+        ),
+    )
+    .unwrap();
+    let (controller, mut logs) = spawn_router(&path);
+    let url = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = line.split_once("Controller ready at ") {
+            break url.to_string();
+        }
+    };
+    std::fs::write(
+        dir.join("agent.yaml"),
+        format!(
+            "version: '1'
+agent:
+  url: {url}
+  realm: infra
+  cluster: workers
+  enrollment_token_file: token
+  ca_cert: tls-cert.pem
+"
+        ),
+    )
+    .unwrap();
+    (files, controller, logs)
+}
+
+const CLUSTERS: &str = "clusters:
+  workers:
+    enrollment_token_file: token
+    desired: workers.yaml
+";
+
+#[tokio::test]
+async fn cluster_enrollment_requires_the_cluster_token() {
+    let (files, _controller, _logs) = cluster_fixture(CLUSTERS).await;
+    let dir = &files.0;
+    let bootstrap = dir.join("agent.yaml");
+    std::fs::write(dir.join("token"), "b".repeat(64)).unwrap();
+    let (mut wrong, mut denied) = spawn_router(&bootstrap);
+    let line = next_router_log(&mut denied).await;
+    assert!(line.contains("Controller connection failed"), "{line}");
+    wrong.kill().await.unwrap();
+    std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+    let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
+    std::fs::write(
+        dir.join("workers.yaml"),
+        serde_json::json!({"revision":1,"config":config}).to_string(),
+    )
+    .unwrap();
+    let (_agent, mut logs) = spawn_router(&bootstrap);
+    assert!(next_router_log(&mut logs).await.contains("registered as workers."));
+    let line = next_router_log(&mut logs).await;
+    assert!(listener_address(&line).is_some(), "{line}");
+    assert!(next_router_log(&mut logs).await.contains("Applied router revision 1"));
+}
+
+#[tokio::test]
+async fn identical_cluster_replicas_route_without_a_peer_list() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (files, _controller, _logs) = cluster_fixture(CLUSTERS).await;
+        let dir = &files.0;
+        std::fs::write(dir.join("cluster.key"), [17; 32]).unwrap();
+        let config = format!(
+            "version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\ncluster: {{secret_file: cluster.key}}\n{REALM}"
+        );
+        std::fs::write(
+            dir.join("workers.yaml"),
+            serde_json::json!({"revision":1,"config":config}).to_string(),
+        )
+        .unwrap();
+        async fn start_member(dir: &std::path::Path) -> (tokio::process::Child, RouterLogs, String) {
+            let address = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let (child, mut logs) = spawn_logged(
+                tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+                    .args(["serve", "-c"])
+                    .arg(dir.join("agent.yaml"))
+                    .env("XCONN_CLUSTER_ADDRESS", address.to_string()),
+            );
+            loop {
+                let line = next_router_log(&mut logs).await;
+                if let Some((_, url)) = listener_address(&line) {
+                    return (child, logs, url.to_owned());
+                }
+            }
+        }
+        let (_first, _logs1, a) = start_member(dir).await;
+        let caller = client(Box::new(Codec::Json)).connect(&a, "realm").await.unwrap();
+        let (_second, _logs2, b) = start_member(dir).await;
+        let callee = client(Box::new(Codec::Json)).connect(&b, "realm").await.unwrap();
+        assert!(
+            callee
+                .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
+        loop {
+            let reply = caller.call("echo").arg("hello").send().await.unwrap();
+            if reply.error.is_none() {
+                assert_eq!(reply.args.unwrap(), [Value::Str("hello".into())]);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        #[cfg(unix)]
+        {
+            let count = || std::fs::read_dir(dir.join("controller-state/workers")).unwrap().count();
+            assert_eq!(count(), 2);
+            let mut first = _first;
+            let mut second = _second;
+            second.kill().await.unwrap();
+            assert_eq!(count(), 2);
+            assert!(
+                std::process::Command::new("kill")
+                    .arg("-TERM")
+                    .arg(first.id().unwrap().to_string())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(first.wait().await.unwrap().success());
+            assert_eq!(count(), 1);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn generated_controller_and_agent_share_the_serve_lifecycle() {
+    let files = Files::new();
+    let dir = &files.0;
+    let cli = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(!cli(&["init", "--controller", "--agent"]).status.success());
+    assert!(!cli(&["controller", "--help"]).status.success());
+    for (flag, file) in [("--controller", "control.yaml"), ("--agent", "agent.yaml")] {
+        let args = ["init", flag, "-c", file];
+        let init = cli(&args);
+        assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+        assert!(!cli(&args).status.success());
+        let validate = cli(&["validate", "-c", file]);
+        assert!(
+            validate.status.success(),
+            "{}",
+            String::from_utf8_lossy(&validate.stderr)
+        );
+    }
+    let change = |file: &str, from: &str, to: &str| {
+        let path = dir.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from));
+        std::fs::write(path, text.replace(from, to)).unwrap();
+    };
+    change("control.yaml", "127.0.0.1:8443", "127.0.0.1:0");
+    change("workers.yaml", "127.0.0.1:8080", "127.0.0.1:0");
+    let (_controller, mut logs) = spawn_router(&dir.join("control.yaml"));
+    let url = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = line.split_once("Controller ready at ") {
+            break url.to_string();
+        }
+    };
+    change("agent.yaml", "wss://127.0.0.1:8443", &url);
+    let (_agent, mut logs) = spawn_router(&dir.join("agent.yaml"));
+    let url = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = listener_address(&line) {
+            break url.to_owned();
+        }
+        assert!(!line.contains("failed"), "{line}");
+    };
+    let session = client(Box::new(Codec::Json)).connect(&url, "realm1").await.unwrap();
+    session.ping(Duration::from_secs(2)).await.unwrap();
+    change("control.yaml", "controller:", "agent: {}\ncontroller:");
+    assert!(!cli(&["validate", "-c", "control.yaml"]).status.success());
 }

@@ -1,7 +1,7 @@
 //! The controller is an embedded WAMP dealer and one local caller. Only agents
 //! authenticate over the network. Operators provision by atomic file replacement.
 use super::{
-    agent,
+    agent, cluster,
     config::{self, Result},
     listener::Listener,
     logging,
@@ -21,11 +21,21 @@ use xconn::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Controller {
+struct Document {
     version: String,
+    controller: Controller,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Controller {
     realm: String,
     listen: std::net::SocketAddr,
     tls: config::Tls,
+    state_dir: Option<PathBuf>,
+    #[serde(default)]
+    clusters: HashMap<String, Cluster>,
+    #[serde(default)]
     routers: HashMap<String, Node>,
 }
 
@@ -33,23 +43,71 @@ struct Controller {
 #[serde(deny_unknown_fields)]
 struct Node {
     public_key: String,
+    desired: Option<PathBuf>,
+    cluster: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cluster {
+    enrollment_token_file: Option<PathBuf>,
     desired: PathBuf,
+}
+
+impl Node {
+    fn source(&self, clusters: &HashMap<String, Cluster>) -> Result<PathBuf> {
+        match (&self.desired, &self.cluster) {
+            (Some(path), None) => Ok(path.clone()),
+            (None, Some(name)) => clusters
+                .get(name)
+                .map(|cluster| cluster.desired.clone())
+                .ok_or_else(|| format!("unknown cluster {name}").into()),
+            _ => Err("specify exactly one of desired or cluster for each router".into()),
+        }
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    revision: u64,
-    config: String,
+pub(super) struct Record {
+    pub revision: u64,
+    pub config: String,
 }
 
-pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
-    let base = file.parent().unwrap_or(Path::new("."));
-    let cfg: Controller = config::yaml(&std::fs::read_to_string(file)?)?;
-    if cfg.version != "1" || cfg.realm.is_empty() || cfg.routers.is_empty() {
-        return Err("expected controller version 1, a realm and at least one router".into());
+pub(super) async fn run(text: &str, base: &Path, legacy: bool, serve: bool) -> Result<()> {
+    let Document {
+        version,
+        controller: cfg,
+    } = if legacy {
+        // Earlier controller files placed the inventory beside version.
+        let mut root: serde_json::Value = config::yaml(text)?;
+        let version = root
+            .as_object_mut()
+            .and_then(|map| map.remove("version"))
+            .ok_or("missing version")?;
+        serde_json::from_value(serde_json::json!({"version":version,"controller":root}))?
+    } else {
+        config::yaml(text)?
+    };
+    if version != "1" || cfg.realm.is_empty() || (cfg.routers.is_empty() && cfg.clusters.is_empty()) {
+        return Err("expected controller version 1, a realm and at least one router or cluster".into());
     }
-    let mut auth = config::Authenticators::default();
+    if cfg.clusters.keys().any(|name| !agent::valid_id(name)) {
+        return Err("invalid cluster name".into());
+    }
+    let mut auth = cluster::Policy::default();
+    let mut clusters = cluster::Clusters::new(base.join(cfg.state_dir.unwrap_or_else(|| "controller-state".into())));
+    for (name, settings) in &cfg.clusters {
+        if let Some(path) = &settings.enrollment_token_file {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(cluster::token(base.join(path))?).into();
+            if auth.tokens.values().any(|old| old == &digest) {
+                return Err("each cluster needs a unique enrollment token".into());
+            }
+            auth.tokens.insert(name.clone(), digest);
+            clusters.files.insert(name.clone(), base.join(&settings.desired));
+        }
+    }
     let mut keys = HashSet::new();
     let mut roles = HashMap::new();
     for (id, node) in &cfg.routers {
@@ -62,7 +120,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
             return Err(format!("invalid router ID or invalid or repeated public key for {id}").into());
         }
         let role = format!("agent_{id}");
-        auth.add_agent(&cfg.realm, id, role.clone(), key);
+        auth.pinned.add_agent(&cfg.realm, id, role.clone(), key);
         roles.insert(
             role,
             ["status", "get", "diff", "apply"]
@@ -74,9 +132,33 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
         );
     }
     roles.insert(
-        "xconn.controller".into(),
-        vec![Permission::new("io.xconn.router.", MatchPolicy::Prefix).allow([Action::Call])],
+        cluster::MEMBER.into(),
+        vec![
+            Permission::new(cluster::ASSIGN, MatchPolicy::Exact).allow([Action::Call]),
+            Permission::new(cluster::RELEASE, MatchPolicy::Exact).allow([Action::Call]),
+        ],
     );
+    roles.insert(
+        "xconn.controller".into(),
+        vec![
+            Permission::new("io.xconn.router.", MatchPolicy::Prefix).allow([Action::Call]),
+            Permission::new(cluster::ASSIGN, MatchPolicy::Exact).allow([Action::Register]),
+            Permission::new(cluster::RELEASE, MatchPolicy::Exact).allow([Action::Register]),
+        ],
+    );
+    for node in cfg.routers.values() {
+        node.source(&cfg.clusters)?;
+    }
+    let tls = config::Tls {
+        cert: base.join(cfg.tls.cert),
+        key: base.join(cfg.tls.key),
+    };
+    if !serve {
+        super::listener::tls_config(&tls)?;
+        println!("Configuration valid");
+        return Ok(());
+    }
+    let shutdown = super::shutdown_signal()?;
     let router = Router::new().with_keepalive(Duration::from_secs(10), Duration::from_secs(5))?;
     router.add_realm(
         &cfg.realm,
@@ -90,15 +172,13 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     let session = router
         .connect_own(&cfg.realm, "controller", "xconn.controller", Box::new(Codec::MsgPack))
         .await?;
+    clusters.register(&session).await?;
     let transport = config::Transport {
         kind: "websocket".into(),
         listener: "tcp".into(),
         address: cfg.listen.to_string(),
         serializers: Some(vec!["msgpack".into()]),
-        tls: Some(config::Tls {
-            cert: base.join(cfg.tls.cert),
-            key: base.join(cfg.tls.key),
-        }),
+        tls: Some(tls),
         path: None,
         cert_hash_address: None,
         yamux: false,
@@ -106,12 +186,12 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     let listener = Listener::bind(router, &transport, None).await?;
     let mut workers = tokio::task::JoinSet::new();
     for (id, node) in cfg.routers {
-        workers.spawn(reconcile(session.clone(), id, base.join(node.desired)));
+        workers.spawn(reconcile(session.clone(), id, base.join(node.source(&cfg.clusters)?)));
     }
     tracing::info!(target: logging::LIFECYCLE, "Controller ready at {}",listener.endpoints(&transport).0);
     let result = tokio::select! {
         result = shutdown => result,
-        _ = workers.join_next() => Err("controller worker stopped".into()),
+        _ = workers.join_next(), if !workers.is_empty() => Err("controller worker stopped".into()),
     };
     workers.shutdown().await;
     listener.stop();

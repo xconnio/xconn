@@ -1,0 +1,130 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: xconn
+data:
+  controller.yaml: |
+    version: '1'
+    controller:
+      listen: 0.0.0.0:8443
+      realm: infrastructure
+      tls: {cert: /tls/tls.crt, key: /tls/tls.key}
+      state_dir: /state
+      clusters:
+        workers:
+          enrollment_token_file: /run/cluster/token
+          desired: workers.yaml
+  agent.yaml: |
+    version: '1'
+    agent:
+      url: wss://xconn-controller:8443
+      realm: infrastructure
+      cluster: workers
+      enrollment_token_file: /run/cluster/token
+      ca_cert: /run/cluster/ca.pem
+  workers.yaml: |
+    revision: 1
+    config: |
+      version: '1'
+      listen:
+        rawsocket: 0.0.0.0:8080
+      cluster:
+        secret_file: /run/cluster/cluster.key
+      realms:
+        demo:
+          anonymous_role: guest
+          roles:
+            guest:
+              - uri: demo.
+                allow: [call, register]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: xconn-controller
+spec:
+  selector: {app: xconn-controller}
+  ports:
+    - port: 8443
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: xconn-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xconn-controller
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: xconn-controller}
+  template:
+    metadata:
+      labels: {app: xconn-controller}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: controller
+          image: xconn:local
+          command: [xconn, serve, -c, /config/controller.yaml]
+          readinessProbe:
+            tcpSocket: {port: 8443}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: cluster, mountPath: /run/cluster, readOnly: true}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: xconn-state}
+        - name: config
+          configMap: {name: xconn}
+        - name: tls
+          secret: {secretName: xconn-tls}
+        - name: cluster
+          secret:
+            secretName: xconn-cluster
+            items:
+              - {key: token, path: token}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xconn-router
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: xconn-router}
+  template:
+    metadata:
+      labels: {app: xconn-router}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: router
+          image: xconn:local
+          command: [xconn, serve, -c, /config/agent.yaml]
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
+            - name: XCONN_CLUSTER_ADDRESS
+              value: "$(POD_IP):9000"
+          readinessProbe:
+            tcpSocket: {port: 8080}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: cluster, mountPath: /run/cluster, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: xconn}
+        - name: cluster
+          secret: {secretName: xconn-cluster}

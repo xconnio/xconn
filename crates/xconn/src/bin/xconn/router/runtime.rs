@@ -182,6 +182,19 @@ impl Runtime {
         self.management.as_ref().map(|m| m.session.clone())
     }
 
+    pub(super) fn connected_peers(&self) -> Vec<xconn::Value> {
+        self.cluster
+            .as_ref()
+            .map(|cluster| {
+                cluster
+                    .connected_targets()
+                    .into_iter()
+                    .map(|node| xconn::Value::UInt(node.into()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn status(&self) -> xconn::Value {
         use xconn::Value;
         let mut realms = self.router.realm_names();
