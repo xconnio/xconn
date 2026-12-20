@@ -51,7 +51,7 @@ The controller starter creates a loopback TLS identity, a random
 The agent starter references that token and `tls-cert.pem`. For separate
 hosts install these two files beside the agent bootstrap, change the URL
 and use a certificate valid for the controller host. Keep the TLS private
-key on the controller. Add XCL settings as described below for peer routing.
+key on the controller. Add [cluster link](cluster.md) settings as described below for peer routing.
 
 `serve` and `validate` select the mode from the top-level `controller` or
 `agent` section, or run a standalone router.
@@ -280,7 +280,7 @@ same files and resubmits each revision for idempotent verification.
 
 In static mode the files hold all durable state. There is no replicated store
 or persistent revision history. Keep backups and avoid reverting the files
-when restarting both sides. Application sessions and direct XCL links keep
+when restarting both sides. Application sessions and direct cluster links keep
 working while the controller is down. A newly started agent waits for the
 controller before opening application listeners.
 
@@ -332,7 +332,7 @@ A disconnected agent continues serving its last successful assignment.
 ### Clustered replicas
 
 For automatically enrolled agents, include this section inside the cluster
-record's `config` block. Mount the same random 32-byte XCL secret on each
+record's `config` block. Mount the same random 32-byte cluster secret on each
 router in this cluster. Use a different secret for each cluster.
 
 ```yaml
@@ -345,7 +345,7 @@ port, for example `10.0.0.5:9000`. A bootstrap `agent.cluster_address`
 overrides the environment. The same socket address is used to listen
 and advertise. The controller supplies the cluster name, node ID and peers.
 Each lower-numbered node dials every higher-numbered node. Both directions
-use the same XCL link. This full mesh suits small clusters.
+use the same cluster link. This full mesh suits small clusters.
 
 Membership changes can advance the runtime revision independently of
 the operator's cluster revision. A running agent rejects older cluster documents
@@ -354,7 +354,7 @@ clustering on a running standalone replica requires restarting the replica.
 
 A successful assignment request renews a ten-second membership lease.
 Replicas reporting an applied assignment enter peer lists. Expiry removes
-a member from discovery. Each agent reports its live outbound XCL links so
+a member from discovery. Each agent reports its live outbound cluster links so
 a controller restart or delayed heartbeat leaves healthy links intact.
 
 The controller stores node IDs, owner public keys and cluster addresses in
@@ -363,7 +363,7 @@ controller and a persistent writable directory. Keep it across restarts.
 Live membership is rebuilt from heartbeats. Restrict cluster network access
 to trusted replicas.
 
-After stopping its XCL links a router releases its ID on graceful shutdown.
+After stopping its cluster links a router releases its ID on graceful shutdown.
 A crash or shutdown without controller access leaves the ID reserved.
 There are 1023 IDs per cluster. To reclaim a stranded ID, first verify the
 owning process has stopped permanently. Stop the controller, remove only

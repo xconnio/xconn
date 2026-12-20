@@ -171,7 +171,7 @@ impl Agent {
             _ = reconnect => unreachable!(),
         };
         stop(control).await;
-        // Release ownership only once all listeners and XCL links have stopped.
+        // Release ownership only once all listeners and cluster links have stopped.
         if let Some(session) = enrolled {
             let _ = tokio::time::timeout(Duration::from_secs(3), session.call(super::cluster::RELEASE).send()).await;
         }
