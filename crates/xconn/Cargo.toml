@@ -28,6 +28,7 @@ webtransport = ["xconn-core/webtransport"]
 iam = ["dep:xconn-iam"]
 webrtc = ["dep:xconn-webrtc"]
 cli = [
+    "dep:sqlx",
     "cluster",
     "quic", "webtransport", "yamux", "rpc-streams", "stun",
     "iam", "xconn-iam/sqlite", "xconn-iam/postgres",
@@ -60,6 +61,7 @@ cli = [
 ]
 
 [dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
 wampproto = { version = "0.10.0", path = "../wampproto" }
 xconn-core = { version = "0.10.0", path = "../xconn-core", default-features = false }
 xconn-iam = { version = "0.10.0", path = "../xconn-iam", optional = true }

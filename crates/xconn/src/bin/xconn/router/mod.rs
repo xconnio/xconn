@@ -10,6 +10,7 @@ mod init;
 mod listener;
 mod logging;
 mod runtime;
+mod store;
 
 use clap::Subcommand;
 use config::Result;

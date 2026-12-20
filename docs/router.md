@@ -279,7 +279,7 @@ A rejected revision leaves the previous runtime active. Correct the file
 with a higher revision. After a controller restart the service reads the
 same files and resubmits each revision for idempotent verification.
 
-The files are the only durable desired state. There is no replicated store
+In static mode the files hold all durable state. There is no replicated store
 or persistent revision history. Keep backups and avoid reverting the files
 when restarting both sides. Application sessions and direct XCL links keep
 working while the controller is down. A newly started agent waits for the
@@ -373,3 +373,55 @@ Deleting reservations for running processes can cause duplicate IDs.
 
 See the [Kubernetes example](kubernetes/README.md) for a two-replica
 deployment and a cross-pod RPC check.
+
+### Database-managed clusters
+
+To manage clusters over WAMP, start `xconn serve -c controller.yaml`
+with a database and at least one administrator. Omit static `routers`
+and `clusters`. Keep administrator keys separate from router keys.
+
+```yaml
+version: '1'
+controller:
+  listen: 0.0.0.0:8443
+  realm: infrastructure
+  tls: {cert: tls-cert.pem, key: tls-key.pem}
+  database: controller.db
+  administrators:
+    ops: '<64 hexadecimal digits from the administrator public key>'
+```
+
+Keep the node reservations in `state_dir` alongside the database on persistent storage.
+Use a single controller and a persistent, private directory. SQLite uses
+WAL mode. Back up the database with a SQLite-aware tool. It stores the
+enrollment token digest and the full text of each configuration, which may
+contain credentials. The administrator inventory remains in the bootstrap.
+Restart the controller to change it.
+
+Authenticate as an administrator with Cryptosign over WSS using MessagePack.
+The following operations use the prefix `io.xconn.controller.cluster.`.
+Cluster agents can call only `assign` and `release`. Administrators have access to all clusters.
+
+| Procedure | Positional arguments | Result |
+| --- | --- | --- |
+| `list` | None | Cluster names |
+| `create` | name, random token, YAML text | Revision 1 |
+| `get` | name | Current revision and YAML text |
+| `apply` | name, expected revision, YAML text | New revision |
+| `status` | name | Desired revision and live members with applied cluster revisions |
+| `history` | name | Newest first, with author, Unix timestamp and rollback source |
+| `rollback` | name, expected revision, source revision | New revision containing the source document |
+
+Supply the inner router YAML document directly, without a revision wrapper.
+The controller runs the router configuration checks before committing a
+revision, including transport, realm and cluster settings. It does not open
+paths from the document. The agent validates local assets and
+binds listeners. A successful write confirms durable desired state. Check
+`status` separately for convergence. Applied revision zero means that the
+member has yet to acknowledge an assignment. Live membership is rebuilt
+from heartbeats after a restart.
+
+Use the current revision from `get` as the expected revision. The controller
+rejects stale writes, duplicate tokens and malformed requests with
+`io.xconn.error.cluster_rejected`. Read the latest state before retrying.
+Rollback appends a revision and preserves all prior entries.

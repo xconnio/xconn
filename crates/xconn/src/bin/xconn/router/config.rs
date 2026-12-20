@@ -66,8 +66,12 @@ struct PeerFile {
 
 impl ClusterFile {
     fn load(self, base: &Path) -> Result<xconn::cluster::ClusterConfig> {
-        let path = base.join(self.secret_file);
+        let path = base.join(&self.secret_file);
         let secret = std::fs::read(&path).map_err(|e| format!("cannot read cluster secret {}: {e}", path.display()))?;
+        Ok(self.with_secret(secret))
+    }
+
+    fn with_secret(self, secret: Vec<u8>) -> xconn::cluster::ClusterConfig {
         let mut config = xconn::cluster::ClusterConfig::new(self.node, self.name, secret, self.listen);
         config.peers = self
             .peers
@@ -80,7 +84,7 @@ impl ClusterFile {
         if let Some(limit) = self.max_frame {
             config.max_frame = limit;
         }
-        Ok(config)
+        config
     }
 }
 
@@ -226,6 +230,38 @@ struct User {
     keylen: usize,
     #[serde(default)]
     authorized_keys: Vec<String>,
+}
+
+// Run router validation without opening any agent-local files.
+pub(super) fn check_cluster(name: &str, text: &str) -> Result<()> {
+    let mut doc: serde_json::Value = yaml(text)?;
+    if let Some(cluster) = doc.get_mut("cluster") {
+        let map = cluster.as_object_mut().ok_or("invalid cluster settings")?;
+        for (key, value) in [
+            ("node", 1.into()),
+            ("name", name.into()),
+            ("listen", "127.0.0.1:9000".into()),
+            ("peers", serde_json::json!([])),
+        ] {
+            if map.insert(key.into(), value).is_some() {
+                return Err("the controller generates the cluster topology".into());
+            }
+        }
+    }
+    let mut file: File = if doc.get("cluster").is_some() {
+        yaml(&serde_json::to_string(&doc)?)?
+    } else {
+        yaml(text)?
+    };
+    if let Some(cluster) = file.cluster.take() {
+        if cluster.secret_file.as_os_str().is_empty() {
+            return Err("missing cluster secret file".into());
+        }
+        // Exercise the same cluster checks without reading the agent's secret.
+        cluster.with_secret(vec![0; 32]).validate()?;
+    }
+    Config::from_file(file, Path::new("."))?.realm_configs()?;
+    Ok(())
 }
 
 /// Parses YAML 1.2 (so `yes` is a string, not a boolean), with one-line errors.
@@ -542,7 +578,10 @@ impl Config {
                 .into());
             }
         }
-        let file: File = yaml(text)?;
+        Self::from_file(yaml(text)?, base)
+    }
+
+    fn from_file(file: File, base: &Path) -> Result<Self> {
         if file.version != "1" {
             return Err("only configuration version '1' is supported".into());
         }
@@ -1311,7 +1350,7 @@ impl Credential {
 }
 
 impl Authenticators {
-    pub(super) fn add_agent(&mut self, realm: &str, id: &str, role: String, key: String) {
+    pub(super) fn add_identity(&mut self, realm: &str, id: &str, role: String, key: String) {
         self.cryptosign.push(Credential {
             authid: id.into(),
             realm: realm.into(),
