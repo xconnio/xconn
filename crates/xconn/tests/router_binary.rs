@@ -3181,20 +3181,18 @@ async fn cluster_commands_manage_a_live_deployment() {
     let cluster = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
             .current_dir(dir)
+            .arg("cluster")
+            .args(args)
             .args([
-                "cluster",
-                "--url",
-                url,
                 "--realm",
                 "infra",
-                "--authid",
-                "ops",
                 "--private-key-file",
                 "router.key",
                 "--ca-cert",
                 "tls-cert.pem",
             ])
-            .args(args)
+            .env("XCONN_CONTROLLER_URL", url)
+            .env("XCONN_CONTROLLER_AUTHID", "ops")
             .output()
             .unwrap()
     };

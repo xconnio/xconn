@@ -429,22 +429,26 @@ Rollback appends a revision and preserves all prior entries.
 
 ### Manage a cluster from the CLI
 
-Run these commands against a database controller. The example uses Bash
-to keep connection flags together. Replace the URL and key paths with
-your own. The realm defaults to `infrastructure`.
+Run these commands against a database controller. The connection options
+`--url`, `--realm`, `--authid`, `--private-key-file` and `--ca-cert` can
+come anywhere after `cluster`, or from the matching `XCONN_CONTROLLER_URL`,
+`XCONN_CONTROLLER_REALM`, `XCONN_CONTROLLER_AUTHID`,
+`XCONN_CONTROLLER_PRIVATE_KEY_FILE` and `XCONN_CONTROLLER_CA_CERT`
+variables. Replace the URL and key paths with your own. The realm defaults
+to `infrastructure`.
 
 ```bash
-controller=(--url wss://controller:8443 --authid ops
-            --private-key-file ops.key --ca-cert controller-ca.pem)
+export XCONN_CONTROLLER_URL=wss://controller:8443 XCONN_CONTROLLER_AUTHID=ops
+export XCONN_CONTROLLER_PRIVATE_KEY_FILE=ops.key XCONN_CONTROLLER_CA_CERT=controller-ca.pem
 
-xconn cluster "${controller[@]}" create workers --token-file workers.token -c app.yaml
-xconn cluster "${controller[@]}" list
-xconn cluster "${controller[@]}" get workers
-xconn cluster "${controller[@]}" status workers
-xconn cluster "${controller[@]}" apply workers --expected 1 -c updated.yaml
-xconn cluster "${controller[@]}" history workers
-xconn cluster "${controller[@]}" rollback workers --expected 2 --revision 1
-xconn cluster "${controller[@]}" status workers
+xconn cluster create workers --token-file workers.token -c app.yaml
+xconn cluster list
+xconn cluster get workers
+xconn cluster status workers
+xconn cluster apply workers --expected 1 -c updated.yaml
+xconn cluster history workers
+xconn cluster rollback workers --expected 2 --revision 1
+xconn cluster status workers
 ```
 
 Use a fresh random token file for each cluster. Mount that file on its

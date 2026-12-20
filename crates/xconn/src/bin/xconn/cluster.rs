@@ -7,19 +7,25 @@ use xconn::{Codec, wampproto::authenticators::cryptosign::CryptoSignAuthenticato
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Connection options can follow the command and can come from the environment.
 #[derive(Args)]
 pub struct Options {
     /// Controller WSS endpoint.
-    #[arg(long)]
-    url: String,
-    #[arg(long, default_value = "infrastructure")]
+    #[arg(long, global = true, env = "XCONN_CONTROLLER_URL")]
+    url: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        env = "XCONN_CONTROLLER_REALM",
+        default_value = "infrastructure"
+    )]
     realm: String,
     /// Administrator identity in the controller bootstrap.
-    #[arg(long)]
-    authid: String,
-    #[arg(long)]
-    private_key_file: PathBuf,
-    #[arg(long)]
+    #[arg(long, global = true, env = "XCONN_CONTROLLER_AUTHID")]
+    authid: Option<String>,
+    #[arg(long, global = true, env = "XCONN_CONTROLLER_PRIVATE_KEY_FILE")]
+    private_key_file: Option<PathBuf>,
+    #[arg(long, global = true, env = "XCONN_CONTROLLER_CA_CERT")]
     ca_cert: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
@@ -97,14 +103,19 @@ impl Action {
 #[tokio::main]
 pub async fn run(options: Options) -> Result<()> {
     let (operation, args) = options.action.request()?;
-    let url = url::Url::parse(&options.url)?;
+    let address = options.url.ok_or("missing --url or XCONN_CONTROLLER_URL")?;
+    let authid = options.authid.ok_or("missing --authid or XCONN_CONTROLLER_AUTHID")?;
+    let key_file = options
+        .private_key_file
+        .ok_or("missing --private-key-file or XCONN_CONTROLLER_PRIVATE_KEY_FILE")?;
+    let url = url::Url::parse(&address)?;
     if url.scheme() != "wss" || !url.username().is_empty() || url.password().is_some() {
         return Err("cluster commands require a wss URL without credentials".into());
     }
-    let key = fs::read_to_string(options.private_key_file)?;
-    let auth = CryptoSignAuthenticator::try_new(&options.authid, key.trim(), Default::default())?;
+    let key = fs::read_to_string(key_file)?;
+    let auth = CryptoSignAuthenticator::try_new(&authid, key.trim(), Default::default())?;
     let session = Trust::controller(options.ca_cert)?
-        .connect(&options.url, &options.realm, Box::new(Codec::MsgPack), Box::new(auth))
+        .connect(&address, &options.realm, Box::new(Codec::MsgPack), Box::new(auth))
         .await?;
     let response = session
         .call(&format!("io.xconn.controller.cluster.{operation}"))
