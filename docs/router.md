@@ -274,3 +274,31 @@ routers:
 ```
 
 Pool names use the same characters and length limits as router IDs.
+
+### Automatic pool enrollment
+
+Add `enrollment_token_file: workers.token` beside `desired` in the pool.
+The controller can omit `routers` entirely. Generate a different random
+token for each pool (for example, `openssl rand -hex 32`). Mount the token
+read-only on the controller and its authorized replicas. Restart both sides
+after rotation. Treat all members as trusted with the full pool document.
+
+Every replica can run `xconn serve -c agent.yaml` with the same bootstrap.
+
+```yaml
+version: '1'
+controller:
+  url: wss://controller:8443
+  realm: infrastructure
+  pool: workers
+  enrollment_token_file: workers.token
+  ca_cert: controller-ca.pem
+```
+
+The process generates a fresh Cryptosign key pair and keeps it across
+reconnects. The verified WSS connection protects the enrollment token.
+The dealer binds the authenticated identity to the pool and public key.
+Its only permission is to call `io.xconn.controller.pool.assign`.
+The agent requests its assignment every second, acknowledging the last
+successful document by fingerprint. An unchanged response omits the document.
+A disconnected agent continues serving its last successful assignment.

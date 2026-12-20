@@ -4,7 +4,7 @@ use super::{
     agent,
     config::{self, Result},
     listener::Listener,
-    logging,
+    logging, pool,
 };
 use serde::Deserialize;
 use std::{
@@ -28,6 +28,7 @@ struct Controller {
     tls: config::Tls,
     #[serde(default)]
     pools: HashMap<String, Pool>,
+    #[serde(default)]
     routers: HashMap<String, Node>,
 }
 
@@ -42,6 +43,7 @@ struct Node {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pool {
+    enrollment_token_file: Option<PathBuf>,
     desired: PathBuf,
 }
 
@@ -60,21 +62,33 @@ impl Node {
 
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    revision: u64,
-    config: String,
+pub(super) struct Record {
+    pub revision: u64,
+    pub config: String,
 }
 
 pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
     let base = file.parent().unwrap_or(Path::new("."));
     let cfg: Controller = config::yaml(&std::fs::read_to_string(file)?)?;
-    if cfg.version != "1" || cfg.realm.is_empty() || cfg.routers.is_empty() {
-        return Err("expected controller version 1, a realm and at least one router".into());
+    if cfg.version != "1" || cfg.realm.is_empty() || (cfg.routers.is_empty() && cfg.pools.is_empty()) {
+        return Err("expected controller version 1, a realm and at least one router or pool".into());
     }
     if cfg.pools.keys().any(|name| !agent::valid_id(name)) {
         return Err("invalid pool name".into());
     }
-    let mut auth = config::Authenticators::default();
+    let mut auth = pool::Policy::default();
+    let mut pools = pool::Pools { files: HashMap::new() };
+    for (name, settings) in &cfg.pools {
+        if let Some(path) = &settings.enrollment_token_file {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(pool::token(base.join(path))?).into();
+            if auth.tokens.values().any(|old| old == &digest) {
+                return Err("each pool needs a unique enrollment token".into());
+            }
+            auth.tokens.insert(name.clone(), digest);
+            pools.files.insert(name.clone(), base.join(&settings.desired));
+        }
+    }
     let mut keys = HashSet::new();
     let mut roles = HashMap::new();
     for (id, node) in &cfg.routers {
@@ -87,7 +101,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
             return Err(format!("invalid router ID or invalid or repeated public key for {id}").into());
         }
         let role = format!("agent_{id}");
-        auth.add_agent(&cfg.realm, id, role.clone(), key);
+        auth.pinned.add_agent(&cfg.realm, id, role.clone(), key);
         roles.insert(
             role,
             ["status", "get", "diff", "apply"]
@@ -99,8 +113,15 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
         );
     }
     roles.insert(
+        pool::MEMBER.into(),
+        vec![Permission::new(pool::ASSIGN, MatchPolicy::Exact).allow([Action::Call])],
+    );
+    roles.insert(
         "xconn.controller".into(),
-        vec![Permission::new("io.xconn.router.", MatchPolicy::Prefix).allow([Action::Call])],
+        vec![
+            Permission::new("io.xconn.router.", MatchPolicy::Prefix).allow([Action::Call]),
+            Permission::new(pool::ASSIGN, MatchPolicy::Exact).allow([Action::Register]),
+        ],
     );
     let router = Router::new().with_keepalive(Duration::from_secs(10), Duration::from_secs(5))?;
     router.add_realm(
@@ -115,6 +136,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     let session = router
         .connect_own(&cfg.realm, "controller", "xconn.controller", Box::new(Codec::MsgPack))
         .await?;
+    pools.register(&session).await?;
     let transport = config::Transport {
         kind: "websocket".into(),
         listener: "tcp".into(),
@@ -136,7 +158,7 @@ pub(super) async fn run(file: &Path, shutdown: impl Future<Output = Result<()>>)
     tracing::info!(target: logging::LIFECYCLE, "Controller ready at {}",listener.endpoints(&transport).0);
     let result = tokio::select! {
         result = shutdown => result,
-        _ = workers.join_next() => Err("controller worker stopped".into()),
+        _ = workers.join_next(), if !workers.is_empty() => Err("controller worker stopped".into()),
     };
     workers.shutdown().await;
     listener.stop();

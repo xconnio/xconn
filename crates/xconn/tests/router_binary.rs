@@ -2788,3 +2788,82 @@ cluster:
     .await
     .unwrap();
 }
+
+async fn pool_fixture(settings: &str) -> (Files, tokio::process::Child, RouterLogs) {
+    let files = Files::new();
+    let dir = &files.0;
+    let path = dir.join("controller.yaml");
+    assert!(
+        std::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args(["init", "-c"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "version: '1'
+listen: 127.0.0.1:0
+realm: infra
+tls: {{cert: tls-cert.pem, key: tls-key.pem}}
+{settings}"
+        ),
+    )
+    .unwrap();
+    let (controller, mut logs) = spawn_service("controller", &path);
+    let url = loop {
+        let line = next_router_log(&mut logs).await;
+        if let Some((_, url)) = line.split_once("Controller ready at ") {
+            break url.to_string();
+        }
+    };
+    std::fs::write(
+        dir.join("agent.yaml"),
+        format!(
+            "version: '1'
+controller:
+  url: {url}
+  realm: infra
+  pool: workers
+  enrollment_token_file: token
+  ca_cert: tls-cert.pem
+"
+        ),
+    )
+    .unwrap();
+    (files, controller, logs)
+}
+
+const POOLS: &str = "pools:
+  workers:
+    enrollment_token_file: token
+    desired: workers.yaml
+";
+
+#[tokio::test]
+async fn pool_enrollment_requires_the_pool_token() {
+    let (files, _controller, _logs) = pool_fixture(POOLS).await;
+    let dir = &files.0;
+    let bootstrap = dir.join("agent.yaml");
+    std::fs::write(dir.join("token"), "b".repeat(64)).unwrap();
+    let (mut wrong, mut denied) = spawn_router(&bootstrap);
+    let line = next_router_log(&mut denied).await;
+    assert!(line.contains("Controller connection failed"), "{line}");
+    wrong.kill().await.unwrap();
+    std::fs::write(dir.join("token"), "a".repeat(64)).unwrap();
+    let config = format!("version: '1'\nlisten: {{rawsocket: '127.0.0.1:0'}}\n{REALM}");
+    std::fs::write(
+        dir.join("workers.yaml"),
+        serde_json::json!({"revision":1,"config":config}).to_string(),
+    )
+    .unwrap();
+    let (_agent, mut logs) = spawn_router(&bootstrap);
+    assert!(next_router_log(&mut logs).await.contains("registered as workers."));
+    let line = next_router_log(&mut logs).await;
+    assert!(listener_address(&line).is_some(), "{line}");
+    assert!(next_router_log(&mut logs).await.contains("Applied router revision 1"));
+}

@@ -8,6 +8,7 @@ mod iam;
 mod init;
 mod listener;
 mod logging;
+mod pool;
 mod runtime;
 
 use clap::Subcommand;

@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 use xconn::{
-    Codec, Invocation, Result as RpcResult, Session, Value,
+    Codec, Result as RpcResult, Session, Value,
     wampproto::authenticators::{authenticator::ClientAuthenticator, cryptosign::CryptoSignAuthenticator},
 };
 
@@ -41,7 +41,9 @@ struct Bootstrap {
 struct Settings {
     url: String,
     realm: String,
-    key: PathBuf,
+    key: Option<PathBuf>,
+    pool: Option<String>,
+    enrollment_token_file: Option<PathBuf>,
     ca_cert: Option<PathBuf>,
     id: Option<String>,
 }
@@ -73,20 +75,32 @@ impl Agent {
             return Err("controller requires a wss URL without credentials".into());
         }
         let trust = Trust::controller(settings.ca_cert.as_ref().map(|path| base.join(path)))?;
-        let key = std::fs::read_to_string(base.join(&settings.key))?;
-        let id = if let Some(id) = &settings.id {
-            id.clone()
-        } else {
-            let auth = CryptoSignAuthenticator::try_new("", key.trim(), HashMap::new())?;
-            let Some(Value::Str(pubkey)) = auth.auth_extra().remove("pubkey") else {
-                return Err("missing public key".into());
-            };
-            pubkey
+        let mut extra = HashMap::new();
+        let (id, key) = match (&settings.pool, &settings.enrollment_token_file, &settings.key) {
+            (Some(pool), Some(file), None) if valid_id(pool) && settings.id.is_none() => {
+                let (public, key) = wampproto::authenticators::cryptosign::generate_cryptosign_keypair()?;
+                extra.insert("enrollment".into(), Value::Str(super::pool::token(base.join(file))?));
+                (format!("{pool}.{public}"), key)
+            }
+            (None, None, Some(path)) => {
+                let key = std::fs::read_to_string(base.join(path))?;
+                let id = if let Some(id) = &settings.id {
+                    id.clone()
+                } else {
+                    let auth = CryptoSignAuthenticator::try_new("", key.trim(), HashMap::new())?;
+                    let Some(Value::Str(key)) = auth.auth_extra().remove("pubkey") else {
+                        return Err("missing public key".into());
+                    };
+                    key
+                };
+                if !valid_id(&id) {
+                    return Err("invalid controller router ID".into());
+                }
+                (id, key)
+            }
+            _ => return Err("provide a key or a pool and enrollment_token_file".into()),
         };
-        if !valid_id(&id) {
-            return Err("invalid controller router ID".into());
-        }
-        let auth = CryptoSignAuthenticator::try_new(&id, key.trim(), HashMap::new())?;
+        let auth = CryptoSignAuthenticator::try_new(&id, key.trim(), extra)?;
         Ok(Some(Self {
             settings,
             id,
@@ -98,6 +112,7 @@ impl Agent {
     pub async fn run(self, base: &Path, shutdown: impl Future<Output = Result<()>>) -> Result<()> {
         let control = control(None);
         let reconnect = async {
+            let mut tag = String::new();
             let mut delay = Duration::from_millis(250);
             loop {
                 let connected = self
@@ -114,17 +129,23 @@ impl Agent {
                         let prefix = format!("io.xconn.router.{}", self.id);
                         if session.details().authid() == self.id
                             && session.details().auth_method() == "cryptosign"
-                            && register(&session, &prefix, &control, base, true).await.is_ok()
+                            && (self.settings.pool.is_some()
+                                || register(&session, &prefix, &control, base, true).await.is_ok())
                         {
                             tracing::info!(target: logging::LIFECYCLE, "Router agent registered as {}", self.id);
                             delay = Duration::from_millis(250);
-                            loop {
-                                tokio::select! {
-                                    _ = session.wait_disconnect() => break,
-                                    _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                                        if session.ping(Duration::from_secs(5)).await.is_err() {
-                                            let _ = session.close().await;
-                                            break;
+                            if self.settings.pool.is_some() {
+                                follow(&session, &control, base, &mut tag).await;
+                                let _ = session.close().await;
+                            } else {
+                                loop {
+                                    tokio::select! {
+                                        _ = session.wait_disconnect() => break,
+                                        _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                                            if session.ping(Duration::from_secs(5)).await.is_err() {
+                                                let _ = session.close().await;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
@@ -172,7 +193,7 @@ pub(super) async fn register(
                     let Some(control) = state.upgrade() else {
                         return RpcResult::error("wamp.error.unavailable");
                     };
-                    match handle(&control, &root, action, inv).await {
+                    match handle(&control, &root, action, &inv.args).await {
                         Ok(value) => RpcResult::arg(value),
                         Err(_) => RpcResult::error("io.xconn.error.config_rejected"),
                     }
@@ -187,7 +208,7 @@ pub(super) async fn register(
     Ok(())
 }
 
-async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -> Result<Value> {
+async fn handle(control: &Control, base: &Path, action: &str, args: &[Value]) -> Result<Value> {
     let mut guard = control.lock().await;
     if matches!(action, "status" | "get") {
         return Ok(match guard.as_ref() {
@@ -195,7 +216,7 @@ async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -
             None => Value::Dict(HashMap::from([("revision".into(), Value::Int(0))])),
         });
     }
-    let [version, Value::Str(text)] = inv.args.as_slice() else {
+    let [version, Value::Str(text)] = args else {
         return Err("expected revision and configuration".into());
     };
     let revision = match version {
@@ -242,4 +263,34 @@ async fn handle(control: &Control, base: &Path, action: &str, inv: Invocation) -
     }
     tracing::info!(target: logging::LIFECYCLE, "Applied router revision {revision}");
     Ok(Value::UInt(revision))
+}
+
+async fn follow(session: &Session, control: &Control, base: &Path, tag: &mut String) {
+    loop {
+        let Ok(reply) = session
+            .call(super::pool::ASSIGN)
+            .arg(tag.clone())
+            .option("timeout", 5000)
+            .send()
+            .await
+        else {
+            return;
+        };
+        match reply.args.as_deref() {
+            Some([Value::Bool(true)]) => {}
+            Some([Value::List(values)]) if values.len() == 3 => {
+                let Value::Str(next) = &values[0] else { return };
+                if handle(control, base, "apply", &values[1..]).await.is_ok() {
+                    tag.clone_from(next);
+                } else {
+                    tracing::warn!(target: logging::LIFECYCLE, "Pool assignment rejected");
+                }
+            }
+            _ => {
+                tracing::warn!(target: logging::LIFECYCLE, "Pool unavailable");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
