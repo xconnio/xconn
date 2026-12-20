@@ -348,6 +348,9 @@ pub enum Frame<'a> {
         realm: Sid<'a>,
         registration: u64,
         callee: u64,
+        /// The `Claim` request this register uses, so the owner releases exactly that grant. 0
+        /// when there is none, such as in a sync.
+        claim: u64,
         procedure: Sid<'a>,
         matching: Match,
         invoke: Invoke,
@@ -533,6 +536,7 @@ impl<'a> Frame<'a> {
                 realm: r.sid()?,
                 registration: r.id()?,
                 callee: r.id()?,
+                claim: r.vu()?,
                 procedure: r.sid()?,
                 matching: r.matching()?,
                 invoke: r.invoke()?,
@@ -730,6 +734,7 @@ impl<'a> Frame<'a> {
                 realm,
                 registration,
                 callee,
+                claim,
                 procedure,
                 matching,
                 invoke,
@@ -738,6 +743,7 @@ impl<'a> Frame<'a> {
                 put_sid(s, realm)?;
                 put_id(s, *registration)?;
                 put_id(s, *callee)?;
+                put_vu(s, *claim);
                 put_sid(s, procedure)?;
                 s.extend_from_slice(&[*matching as u8, *invoke as u8]);
             }
