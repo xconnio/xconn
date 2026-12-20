@@ -96,6 +96,13 @@ pub struct ClusterConfig {
     pub reconnect_max: Duration,
 }
 
+/// The secret is wiped when the configuration is dropped, whether or not it was used.
+impl Drop for ClusterConfig {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
+    }
+}
+
 impl ClusterConfig {
     /// Check a configuration without opening any sockets.
     pub fn validate(mut self) -> Result<(), Error> {
@@ -261,7 +268,7 @@ impl Cluster {
             unlinked: Notify::new(),
             stop: stopped,
         });
-        let task = tokio::spawn(run(shared.clone(), listener, config.peers));
+        let task = tokio::spawn(run(shared.clone(), listener, std::mem::take(&mut config.peers)));
         Ok(Self {
             local_addr,
             incarnation,
