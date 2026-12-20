@@ -14,7 +14,7 @@ use xconn_cluster::members::Members;
 use xconn_cluster::peer::PeerState;
 use xconn_cluster::registry::Registry;
 use xconn_cluster::wire::{
-    Call, Codec, DEFAULT_MAX_FRAME, Event, Frame, Invoke, Match, Payload, Sid, decode, encode, encode_header,
+    Call, Codec, DEFAULT_MAX_FRAME, Event, Filters, Frame, Invoke, Match, Payload, Sid, decode, encode, encode_header,
 };
 
 /// Run `f` for about 400 ms, in rounds of `batch` calls, and report the best round per call.
@@ -84,12 +84,7 @@ fn main() {
         topic: Sid::Handle(9),
         publication: 4_503_599_627_370_001,
         publisher: None,
-        exclude: None,
-        eligible: None,
-        exclude_authid: None,
-        eligible_authid: None,
-        exclude_authrole: None,
-        eligible_authrole: None,
+        filters: Filters::NONE,
         payload: payload(&small),
     });
     let result = Frame::Result {
