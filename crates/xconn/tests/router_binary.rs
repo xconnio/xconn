@@ -100,6 +100,8 @@ fn listener_address(line: &str) -> Option<(&str, &str)> {
     let (_, listener) = line.split_once(" INFO Listening on ")?;
     let (endpoint, transport) = listener.split_once(" (")?;
     let (transport, _) = transport.split_once(')')?;
+    // A generated WebTransport certificate adds ", --cert-hash <hash>".
+    let transport = transport.split_once(',').map_or(transport, |(transport, _)| transport);
     Some((transport, endpoint))
 }
 

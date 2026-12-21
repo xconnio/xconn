@@ -297,8 +297,13 @@ fn announce(transport: &Transport, webtransport: Option<&Transport>, listener: &
         "yamux" => "Yamux",
         _ => "Universal",
     };
+    let cert_hash = listener
+        .certificate_hash()
+        .map(|hash| format!(", --cert-hash {hash}"))
+        .unwrap_or_default();
     let message = match &rawsocket_endpoint {
         Some(_) => format!("Listening on {endpoint} (WebSocket)"),
+        None if kind == "webtransport" => format!("Listening on {endpoint} (WebTransport{cert_hash})"),
         None if transport.listener == "unix" && transport.tls.is_some() => {
             format!("Listening on {endpoint} ({transport_name} over TLS)")
         }
@@ -324,7 +329,7 @@ fn announce(transport: &Transport, webtransport: Option<&Transport>, listener: &
             target: logging::LIFECYCLE,
             transport = "webtransport",
             endpoint = %endpoint,
-            "Listening on {endpoint} (WebTransport)"
+            "Listening on {endpoint} (WebTransport{cert_hash})"
         );
     }
     if transport.yamux {

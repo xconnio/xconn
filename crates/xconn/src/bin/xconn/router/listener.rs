@@ -58,17 +58,21 @@ impl Generated {
             None => None,
         };
         Ok(Some(Self {
-            renewal: tokio::spawn(renew(certificate)),
+            renewal: tokio::spawn(renew(listener.local_addr, certificate)),
             hash_server,
         }))
     }
 }
 
-async fn renew(certificate: Arc<ServedCertificate>) {
+async fn renew(address: std::net::SocketAddr, certificate: Arc<ServedCertificate>) {
     loop {
         tokio::time::sleep(RENEW_EVERY).await;
         match self_signed_webtransport_identity().and_then(|(chain, key)| Ok(certificate.replace(chain, key)?)) {
-            Ok(()) => tracing::debug!("renewed the generated WebTransport certificate"),
+            Ok(()) => tracing::info!(
+                target: super::logging::LIFECYCLE,
+                "Renewed the WebTransport certificate at {address} (--cert-hash {})",
+                cert_hash::hash(&certificate)
+            ),
             Err(error) => tracing::error!(%error, "could not renew the generated WebTransport certificate"),
         }
     }
@@ -179,19 +183,16 @@ impl Listener {
         }
     }
 
-    /// The base64 SHA-256 fingerprint of a WebTransport certificate, for `--cert-hash`.
+    /// The fingerprint of the generated WebTransport certificate, for `--cert-hash`.
     pub fn certificate_hash(&self) -> Option<String> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
-        use sha2::{Digest, Sha256};
         let listener = match self {
-            Self::WebTransport(listener, _) => listener,
-            Self::Shared(listener, _) => &listener.webtransport,
+            Self::WebTransport(listener, Some(_)) => listener,
+            Self::Shared(listener, Some(_)) => &listener.webtransport,
             _ => return None,
         };
-        let certificate = listener
+        listener
             .served_certificate()
-            .map_or_else(|| listener.certificate.clone(), |served| served.leaf());
-        Some(STANDARD.encode(Sha256::digest(certificate)))
+            .map(|certificate| cert_hash::hash(&certificate))
     }
 
     pub fn cert_hash_address(&self) -> Option<std::net::SocketAddr> {
