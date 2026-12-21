@@ -1,5 +1,5 @@
 use super::{
-    cert_hash::CertHashServer,
+    cert_hash::{self, CertHashServer},
     config::{Result, Tls, Transport},
 };
 use futures_util::StreamExt;
@@ -22,17 +22,63 @@ use xconn::{
     rawsocket::{BoxStream, RawSocketPeer},
     router::Router,
     websocket::WebSocketPeer,
-    webtransport,
+    webtransport::{self, ServedCertificate},
 };
 
 const WEBTRANSPORT_PATH: &str = "/xconn";
 
+/// Browsers accept a certificate by its fingerprint only if it is valid for at most 14 days.
+const GENERATED_VALIDITY: time::Duration = time::Duration::days(13);
+const RENEW_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
 pub enum Listener {
     Stream(StreamListener),
     Quic(quic::Listener),
-    WebTransport(webtransport::Listener, Option<CertHashServer>),
+    WebTransport(webtransport::Listener, Option<Generated>),
     /// QUIC and WebTransport on one UDP port.
-    Shared(Box<quic_webtransport::Listener>, Option<CertHashServer>),
+    Shared(Box<quic_webtransport::Listener>, Option<Generated>),
+}
+
+/// A WebTransport certificate the router generated, renewed daily and offered by fingerprint.
+pub struct Generated {
+    renewal: JoinHandle<()>,
+    hash_server: Option<CertHashServer>,
+}
+
+impl Drop for Generated {
+    fn drop(&mut self) {
+        self.renewal.abort();
+    }
+}
+
+impl Generated {
+    async fn start(config: &Transport, listener: &webtransport::Listener) -> Result<Option<Self>> {
+        if config.tls.is_some() {
+            return Ok(None);
+        }
+        let certificate = listener
+            .served_certificate()
+            .ok_or("the WebTransport listener can't renew its certificate")?;
+        cert_hash::register(listener.local_addr, &certificate);
+        let hash_server = match config.cert_hash_address {
+            Some(address) => Some(CertHashServer::bind(address, certificate.clone()).await?),
+            None => None,
+        };
+        Ok(Some(Self {
+            renewal: tokio::spawn(renew(certificate)),
+            hash_server,
+        }))
+    }
+}
+
+async fn renew(certificate: Arc<ServedCertificate>) {
+    loop {
+        tokio::time::sleep(RENEW_EVERY).await;
+        match self_signed_webtransport_identity().and_then(|(chain, key)| Ok(certificate.replace(chain, key)?)) {
+            Ok(()) => tracing::debug!("renewed the generated WebTransport certificate"),
+            Err(error) => tracing::error!(%error, "could not renew the generated WebTransport certificate"),
+        }
+    }
 }
 
 impl Listener {
@@ -68,8 +114,8 @@ impl Listener {
             )
             .await?;
             listener.disable_raw_streams();
-            let hash_server = cert_hash_server(config, &listener.certificate).await?;
-            return Ok(Self::WebTransport(listener, hash_server));
+            let generated = Generated::start(config, &listener).await?;
+            return Ok(Self::WebTransport(listener, generated));
         }
         Ok(Self::Stream(StreamListener::bind(router, config).await?))
     }
@@ -90,8 +136,8 @@ impl Listener {
         .await?;
         listener.quic.disable_raw_streams();
         listener.webtransport.disable_raw_streams();
-        let hash_server = cert_hash_server(webtransport, &listener.webtransport.certificate).await?;
-        Ok(Self::Shared(Box::new(listener), hash_server))
+        let generated = Generated::start(webtransport, &listener.webtransport).await?;
+        Ok(Self::Shared(Box::new(listener), generated))
     }
 
     /// The WebTransport URL of a listener serving `config`.
@@ -144,16 +190,22 @@ impl Listener {
     pub fn certificate_hash(&self) -> Option<String> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use sha2::{Digest, Sha256};
-        match self {
-            Self::WebTransport(listener, _) => Some(STANDARD.encode(Sha256::digest(&listener.certificate))),
-            Self::Shared(listener, _) => Some(STANDARD.encode(Sha256::digest(&listener.webtransport.certificate))),
-            _ => None,
-        }
+        let listener = match self {
+            Self::WebTransport(listener, _) => listener,
+            Self::Shared(listener, _) => &listener.webtransport,
+            _ => return None,
+        };
+        let certificate = listener
+            .served_certificate()
+            .map_or_else(|| listener.certificate.clone(), |served| served.leaf());
+        Some(STANDARD.encode(Sha256::digest(certificate)))
     }
 
     pub fn cert_hash_address(&self) -> Option<std::net::SocketAddr> {
         match self {
-            Self::WebTransport(_, Some(server)) | Self::Shared(_, Some(server)) => Some(server.address),
+            Self::WebTransport(_, Some(generated)) | Self::Shared(_, Some(generated)) => {
+                generated.hash_server.as_ref().map(|server| server.address)
+            }
             _ => None,
         }
     }
@@ -184,6 +236,8 @@ impl Listener {
 enum Established {
     Yamux(BoxStream),
     Session(Box<dyn xconn::peer::Peer>, Codec),
+    /// An HTTP request for a WebTransport certificate fingerprint, already answered.
+    Answered,
 }
 
 pub struct StreamListener {
@@ -247,15 +301,8 @@ fn webtransport_path(config: &Transport) -> &str {
     config.path.as_deref().unwrap_or(WEBTRANSPORT_PATH)
 }
 
-async fn cert_hash_server(config: &Transport, certificate: &[u8]) -> Result<Option<CertHashServer>> {
-    Ok(match config.cert_hash_address {
-        Some(address) => Some(CertHashServer::bind(address, certificate).await?),
-        None => None,
-    })
-}
-
 fn self_signed_webtransport_identity() -> Result<TlsIdentity> {
-    let (cert, key) = generate_loopback_tls_identity(time::Duration::days(13))?;
+    let (cert, key) = generate_loopback_tls_identity(GENERATED_VALIDITY)?;
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
     Ok((vec![cert.der().clone()], key.into()))
 }
@@ -306,9 +353,11 @@ impl StreamListener {
     async fn bind(router: Router, config: &Transport) -> Result<Self> {
         // Parse credentials before reserving a socket, so startup errors unwind cleanly.
         let tls = config.tls.as_ref().map(tls_config).transpose()?.map(TlsAcceptor::from);
+        let mut local = None;
         let (socket, address, unix_path) = match config.listener.as_str() {
             "tcp" => {
                 let socket = xconn::server::bind_tcp(&config.address).await?;
+                local = Some(socket.local_addr()?);
                 let address = socket.local_addr()?.to_string();
                 (Socket::Tcp(socket), address, None)
             }
@@ -359,7 +408,7 @@ impl StreamListener {
                                 } else {
                                     stream
                                 };
-                                negotiate(stream, &config).await
+                                negotiate(stream, &config, local).await
                             };
 
                             match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
@@ -370,6 +419,7 @@ impl StreamListener {
                                 Ok(Ok(Established::Session(peer, codec))) => {
                                     let _ = router.accept_with_permit(peer, Box::new(codec), Some(handshake)).await;
                                 }
+                                Ok(Ok(Established::Answered)) => {}
                                 Ok(Err(error)) => tracing::debug!(%error,"connection handshake rejected"),
                                 Err(_) => tracing::debug!("connection handshake timed out"),
                             }
@@ -406,7 +456,11 @@ fn codecs(config: &Transport) -> Vec<Codec> {
         .collect()
 }
 
-async fn negotiate(mut stream: BoxStream, config: &Transport) -> Result<Established> {
+async fn negotiate(
+    mut stream: BoxStream,
+    config: &Transport,
+    local: Option<std::net::SocketAddr>,
+) -> Result<Established> {
     if config.kind == "yamux" {
         return Ok(Established::Yamux(stream));
     }
@@ -424,6 +478,12 @@ async fn negotiate(mut stream: BoxStream, config: &Transport) -> Result<Establis
         }
         if config.kind == "universal" {
             websocket = first != Some(0x7f);
+        }
+    }
+    if websocket && let Some(certificate) = local.and_then(cert_hash::generated) {
+        match cert_hash::answer(stream, certificate).await? {
+            Some(rewound) => stream = rewound,
+            None => return Ok(Established::Answered),
         }
     }
     let allowed = codecs(config);

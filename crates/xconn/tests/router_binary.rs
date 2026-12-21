@@ -309,19 +309,40 @@ async fn xconn_router_initializes_validates_and_starts() {
     assert!(!run(&["init", "router"]).status.success());
     assert!(run(&["validate"]).status.success());
 
+    // Every transport shares one port; move it off 8080 so the test runs beside a router.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let path = files.0.join("xconn/xconn.yaml");
-    let mut text = std::fs::read_to_string(&path).unwrap();
-    for port in [8080, 8081] {
-        text = text.replace(&format!("127.0.0.1:{port}"), "127.0.0.1:0");
-    }
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("127.0.0.1:8080", &format!("127.0.0.1:{port}"));
     std::fs::write(&path, text).unwrap();
     let (mut child, listeners) = start_listeners(&path).await;
     let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
-    assert_eq!(kinds, ["WebSocket", "RawSocket", "Yamux", "QUIC"]);
-    let _session = client(Box::new(Codec::Json))
-        .connect(&listeners[0].1, "realm1")
+    assert_eq!(kinds, ["WebSocket", "RawSocket", "Yamux", "QUIC", "WebTransport"]);
+    for (_, endpoint) in &listeners {
+        assert!(endpoint.contains(&format!("127.0.0.1:{port}")), "{endpoint}");
+    }
+    let session = client(Box::new(Codec::Json))
+        .connect(&format!("xconn://127.0.0.1:{port}"), "realm1")
         .await
         .unwrap();
+    session
+        .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+        .send()
+        .await
+        .unwrap();
+    let caller = client(Box::new(Codec::Json))
+        .connect(&format!("ws://127.0.0.1:{port}"), "realm1")
+        .await
+        .unwrap();
+    assert_eq!(
+        caller.call("echo").arg(1).send().await.unwrap().args.unwrap(),
+        vec![Value::Int(1)]
+    );
     child.kill().await.unwrap();
 }
 
@@ -1128,6 +1149,83 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
                 Box::new(Codec::Json),
                 Box::new(AnonymousAuthenticator::default()),
             )
+            .await
+            .unwrap();
+        callee
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .send()
+            .await
+            .unwrap();
+        let browser = Connection::connect(&listeners[1].1, client_config_with_certificate_hashes([hash]))
+            .await
+            .unwrap();
+        let caller = browser
+            .open_session(
+                "realm",
+                Box::new(Codec::Json),
+                Box::new(AnonymousAuthenticator::default()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            caller.call("echo").arg(5).send().await.unwrap().args.unwrap(),
+            vec![Value::Int(5)]
+        );
+        child.kill().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_on_the_webtransport_address_serves_the_certificate_hash() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let files = Files::new();
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let path = files.0.join("config.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "version: '1'\nloglevel: info\nlisten:
+  websocket: 127.0.0.1:{port}
+  webtransport: 127.0.0.1:{port}
+{REALM}"
+            ),
+        )
+        .unwrap();
+        let (mut child, listeners) = start_listeners(&path).await;
+        let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds, ["WebSocket", "WebTransport"]);
+
+        let request = |request: &'static str| async move {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        };
+        let response = request("GET /wt-cert-hash HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
+        assert!(headers.contains("access-control-allow-origin: *"));
+        let encoded = body
+            .strip_prefix(r#"{"hash":""#)
+            .unwrap()
+            .strip_suffix(r#""}"#)
+            .unwrap();
+        let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
+
+        // WebSocket still answers on the port, and WebTransport presents the certificate.
+        let callee = Client::default()
+            .connect(&format!("ws://127.0.0.1:{port}"), "realm")
             .await
             .unwrap();
         callee

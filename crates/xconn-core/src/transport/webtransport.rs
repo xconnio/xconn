@@ -11,6 +11,8 @@ use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
 };
 use std::{
     net::SocketAddr,
@@ -313,16 +315,72 @@ pub fn server_config(
     certificates: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<quinn::ServerConfig, Error> {
+    served_config(Arc::new(ServedCertificate::new(certificates, key)?))
+}
+
+fn served_config(certificate: Arc<ServedCertificate>) -> Result<quinn::ServerConfig, Error> {
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| Error::new(e.to_string()))?
         .with_no_client_auth()
-        .with_single_cert(certificates, key)
-        .map_err(|e| Error::new(e.to_string()))?;
+        .with_cert_resolver(certificate);
     tls.alpn_protocols = vec![ALPN.to_vec()];
     Ok(with_limits(quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
     ))))
+}
+
+/// The certificate a WebTransport listener presents. Replacing it affects only new connections,
+/// so a listener can renew a short-lived certificate while it runs.
+#[derive(Debug)]
+pub struct ServedCertificate(std::sync::RwLock<Arc<CertifiedKey>>);
+
+impl ServedCertificate {
+    pub fn new(certificates: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Result<Self, Error> {
+        Ok(Self(std::sync::RwLock::new(certified(certificates, key)?)))
+    }
+
+    /// Present `certificates` and `key` to new connections.
+    pub fn replace(
+        &self,
+        certificates: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<(), Error> {
+        *self.0.write().unwrap() = certified(certificates, key)?;
+        Ok(())
+    }
+
+    /// The end-entity certificate, DER encoded.
+    pub fn leaf(&self) -> Vec<u8> {
+        self.0
+            .read()
+            .unwrap()
+            .end_entity_cert()
+            .map(|cert| cert.to_vec())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn current(&self) -> Arc<CertifiedKey> {
+        self.0.read().unwrap().clone()
+    }
+}
+
+impl ResolvesServerCert for ServedCertificate {
+    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.current())
+    }
+}
+
+fn certified(
+    certificates: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<CertifiedKey>, Error> {
+    if certificates.is_empty() {
+        return Err(Error::new("empty certificate chain"));
+    }
+    CertifiedKey::from_der(certificates, key, &rustls::crypto::ring::default_provider())
+        .map(Arc::new)
+        .map_err(|e| Error::new(e.to_string()))
 }
 
 /// Bounds the handshakes an endpoint queues and the memory they buffer.
@@ -371,6 +429,7 @@ impl Drop for PendingHandshake {
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
+    served: Option<Arc<ServedCertificate>>,
     connections: Arc<StdMutex<Vec<backend::Connection>>>,
     endpoint: quinn::Endpoint,
     task: tokio::task::JoinHandle<()>,
@@ -414,9 +473,18 @@ impl Listener {
             .first()
             .ok_or_else(|| Error::new("empty certificate chain"))?
             .to_vec();
-        let endpoint = super::udp::endpoint(addr, Some(server_config(certificates, key)?))
-            .map_err(|e| Error::new(e.to_string()))?;
-        Self::with_source(router, endpoint, Source::Endpoint, certificate, path, serializers)
+        let served = Arc::new(ServedCertificate::new(certificates, key)?);
+        let endpoint =
+            super::udp::endpoint(addr, Some(served_config(served.clone())?)).map_err(|e| Error::new(e.to_string()))?;
+        Self::with_source(
+            router,
+            endpoint,
+            Source::Endpoint,
+            certificate,
+            Some(served),
+            path,
+            serializers,
+        )
     }
 
     /// Serve WebTransport on an endpoint whose server configuration negotiates [`ALPN`].
@@ -431,7 +499,7 @@ impl Listener {
         certificate: Vec<u8>,
         path: Option<String>,
     ) -> Result<Self, Error> {
-        Self::with_source(router, endpoint, Source::Endpoint, certificate, path, Vec::new())
+        Self::with_source(router, endpoint, Source::Endpoint, certificate, None, path, Vec::new())
     }
 
     pub(crate) fn with_source(
@@ -439,6 +507,7 @@ impl Listener {
         endpoint: quinn::Endpoint,
         mut source: Source,
         certificate: Vec<u8>,
+        served: Option<Arc<ServedCertificate>>,
         path: Option<String>,
         serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
@@ -473,10 +542,17 @@ impl Listener {
         Ok(Self {
             local_addr,
             certificate,
+            served,
             connections,
             endpoint,
             task,
         })
+    }
+
+    /// The certificate the listener presents, unless its endpoint came with its own
+    /// server configuration. `certificate` keeps the one it started with.
+    pub fn served_certificate(&self) -> Option<Arc<ServedCertificate>> {
+        self.served.clone()
     }
 
     /// Raw streams are reserved and always disabled.

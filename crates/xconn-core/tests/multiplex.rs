@@ -236,6 +236,43 @@ async fn quic_and_webtransport_share_a_port_with_their_own_certificates() {
                 .is_err()
         );
 
+        // A replaced WebTransport certificate reaches new connections only.
+        let renewed = identity();
+        let renewed_der = renewed.certificates[0].to_vec();
+        let trusting_renewed = || {
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(rustls::pki_types::CertificateDer::from(renewed_der.clone()))
+                .unwrap();
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        };
+        let url = format!("https://localhost:{}/xconn", server.local_addr().port());
+        assert!(
+            webtransport::Connection::connect_with_tls(&url, trusting_renewed())
+                .await
+                .is_err()
+        );
+        let served = server.webtransport.served_certificate().unwrap();
+        served.replace(renewed.certificates, renewed.key).unwrap();
+        assert_eq!(served.leaf(), renewed_der);
+        let renewed_connection = webtransport::Connection::connect_with_tls(&url, trusting_renewed())
+            .await
+            .unwrap();
+        assert_eq!(renewed_connection.certificates[0], renewed_der);
+        assert_eq!(
+            caller.call("echo").arg(8).send().await.unwrap().args.unwrap(),
+            vec![Value::Int(8)]
+        );
+        quic::Connection::connect(server.local_addr(), "localhost", server.quic.client_config().unwrap())
+            .await
+            .unwrap()
+            .close();
+        renewed_connection.connection.close();
+
         caller.leave().await.unwrap();
         callee.leave().await.unwrap();
         browser.close();
