@@ -39,6 +39,11 @@ pub fn register(address: SocketAddr, certificate: &Arc<ServedCertificate>) {
     generated.push((address, Arc::downgrade(certificate)));
 }
 
+/// The base64-encoded SHA-256 fingerprint of the certificate `certificate` serves now.
+pub fn hash(certificate: &ServedCertificate) -> String {
+    STANDARD.encode(Sha256::digest(certificate.leaf()))
+}
+
 /// The generated WebTransport certificate at `address`, if there is one.
 pub fn generated(address: SocketAddr) -> Option<Arc<ServedCertificate>> {
     let generated = GENERATED.lock().unwrap();
@@ -142,7 +147,7 @@ fn response(request: Request<Incoming>, certificate: &ServedCertificate) -> Resp
             .header("cache-control", "no-store, no-cache, must-revalidate, max-age=0")
             .header("pragma", "no-cache")
             .header("expires", "0");
-        let hash = STANDARD.encode(Sha256::digest(certificate.leaf()));
+        let hash = hash(certificate);
         Bytes::from(format!(r#"{{"hash":"{hash}"}}"#))
     };
     response.body(Full::new(body)).expect("valid static response headers")

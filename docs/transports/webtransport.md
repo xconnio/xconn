@@ -151,7 +151,14 @@ listen:
   webtransport: 127.0.0.1:8080
 ```
 
-Without a certificate, the router makes the short-lived one browsers accept. A WebSocket
+Without a certificate, the router makes the short-lived one browsers accept. It prints the
+fingerprint when it starts and again each time it renews the certificate:
+
+```text
+INFO Listening on https://192.168.1.20:8080 (WebTransport, --cert-hash YSyJs2B3k+Gv59C0zr7hO3omEZadw3GsJCwcOnK9xD8=)
+```
+
+A native client on another machine passes it with `--cert-hash`. A WebSocket
 listener at the same address serves its fingerprint at `/wt-cert-hash`. To serve the
 fingerprint on a port of its own, set `cert_hash_address`:
 
