@@ -593,6 +593,7 @@ impl Realm {
         let Some(client) = self.clients.remove(&id) else {
             return;
         };
+        tracing::debug!("Session {id} left realm {}", client.details.realm);
         let codec = client.codec;
         if let Some(count) = self.codecs.get_mut(&codec) {
             *count -= 1;
@@ -929,6 +930,7 @@ impl Realm {
                     }),
                 });
             }
+            tracing::debug!("Session {id} registered {}", registration.procedure);
             let updates = self.probes.join(registration.into(), &self.broker);
             self.notify_watches(updates);
             if let Some((uri, policy, _)) = pattern {
@@ -974,6 +976,7 @@ impl Realm {
         if let Some(subscribed) = routed.message.as_any().downcast_ref::<Subscribed>()
             && let Some(subscription) = self.broker.subscription(subscribed.subscription_id)
         {
+            tracing::debug!("Session {id} subscribed to {}", subscription.topic);
             #[cfg(feature = "cluster")]
             if let Some(cluster) = &mut self.cluster {
                 cluster.subscribe(subscription);
@@ -1734,6 +1737,12 @@ impl Router {
         welcome: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         let id = details.id;
+        tracing::debug!(
+            "Session {id} joined realm {} (authid {}, role {})",
+            details.realm,
+            details.authid,
+            details.auth_role
+        );
         let session = details.clone();
         let attachment = Arc::new(());
         let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
