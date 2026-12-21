@@ -212,7 +212,7 @@ func TestRPCStreamRejectedCallClosesTheTransferredSource(t *testing.T) {
 	ctx, _, caller := rpcStreamSessions(t, "quic")
 	for procedure, expected := range map[string]string{
 		"app.missing":    "wamp.error.no_such_procedure",
-		"private.upload": "wamp.error.authorization_failed",
+		"private.upload": "wamp.error.not_authorized",
 	} {
 		source := &streamFile{Reader: bytes.NewReader([]byte("upload"))}
 		result := caller.Call(procedure).Arg(api.ReadStream(source)).SendContext(ctx)

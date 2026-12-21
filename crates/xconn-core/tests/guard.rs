@@ -18,7 +18,7 @@ use xconn_core::{
     session::Session,
 };
 
-const DENIED: &str = "wamp.error.authorization_failed";
+const DENIED: &str = "wamp.error.not_authorized";
 const OVERLAP: &str = "io.xconn.error.guard_overlap";
 const ORDERS: &str = "com.example.orders.";
 const ORDER: &str = "com.example.orders.123";

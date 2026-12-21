@@ -66,7 +66,7 @@ In terminal 3, repeat the publication with the dashboard credentials.
 xconn publish --url ws://127.0.0.1:8082 --authid display --ticket demo-display home.temperature 99
 ```
 
-Expect `wamp.error.authorization_failed`. The dashboard can log in, but its role
+Expect `wamp.error.not_authorized`. The dashboard can log in, but its role
 only allows subscriptions. Terminal 2 should receive no new reading.
 Press Ctrl+C in terminals 2 and 1 when you finish.
 

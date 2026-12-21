@@ -708,7 +708,7 @@ impl Realm {
                             message_type: Value::Int(code),
                             request_id,
                             options: HashMap::new(),
-                            uri: "wamp.error.authorization_failed".into(),
+                            uri: "wamp.error.not_authorized".into(),
                             payload: Payload::default(),
                         },
                     )?;
@@ -1109,7 +1109,7 @@ impl Realm {
                 message_type: Value::Int(32),
                 request_id: subscribe.request_id,
                 options: HashMap::new(),
-                uri: "wamp.error.authorization_failed".into(),
+                uri: "wamp.error.not_authorized".into(),
                 payload: Payload::default(),
             }
         } else {

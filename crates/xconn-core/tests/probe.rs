@@ -521,7 +521,7 @@ async fn probe_needs_its_own_permission() {
         .send()
         .await
         .unwrap();
-    assert_eq!(reserved.error.unwrap().uri, "wamp.error.authorization_failed");
+    assert_eq!(reserved.error.unwrap().uri, "wamp.error.not_authorized");
 }
 
 #[tokio::test]

@@ -199,7 +199,7 @@ pub(super) async fn register(
                 async move {
                     let role = inv.details.get("caller_authrole");
                     if managed && !matches!(role, Some(Value::Str(role)) if role == "xconn.controller") {
-                        return RpcResult::error("wamp.error.authorization_failed");
+                        return RpcResult::error("wamp.error.not_authorized");
                     }
                     let Some(control) = state.upgrade() else {
                         return RpcResult::error("wamp.error.unavailable");

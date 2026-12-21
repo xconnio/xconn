@@ -55,7 +55,7 @@ the router so it reads the new file.
 | Error | What to check |
 | --- | --- |
 | `wamp.error.authentication_failed` | Check the realm, `authid`, authentication method and credential. For ticket login, compare the client's ticket with the configured user's ticket. |
-| `wamp.error.authorization_failed` | Check the user's role in that realm. Verify the operation and the URI match rule. Permission to subscribe does not grant permission to publish. |
+| `wamp.error.not_authorized` | Check the user's role in that realm. Verify the operation and the URI match rule. Permission to subscribe does not grant permission to publish. |
 
 Use the [permissions example](permissions.md) to reproduce an allowed operation
 and a denied one. If only a subscription fails, also check whether a
