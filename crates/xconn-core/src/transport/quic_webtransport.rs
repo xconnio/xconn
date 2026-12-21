@@ -24,6 +24,7 @@ pub struct Identity {
 }
 
 /// QUIC and WebTransport listeners sharing one endpoint.
+/// `webtransport.served_certificate()` replaces the WebTransport certificate.
 /// Closing either listener closes the endpoint, and so both.
 pub struct Listener {
     pub quic: quic::Listener,
@@ -53,9 +54,13 @@ impl Listener {
         let quic_certificate = leaf(&quic)?;
         let webtransport_certificate = leaf(&webtransport)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let served = Arc::new(webtransport::ServedCertificate::new(
+            webtransport.certificates,
+            webtransport.key,
+        )?);
         let identities = Arc::new(IdentityByAlpn {
             quic: certified(quic, &provider)?,
-            webtransport: certified(webtransport, &provider)?,
+            webtransport: served.clone(),
         });
         let mut tls = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -82,6 +87,7 @@ impl Listener {
             endpoint.clone(),
             webtransport::Source::Routed(routed_webtransport),
             webtransport_certificate,
+            Some(served),
             path,
             webtransport_serializers,
         )?;
@@ -170,7 +176,7 @@ fn certified(identity: Identity, provider: &CryptoProvider) -> Result<Arc<Certif
 #[derive(Debug)]
 struct IdentityByAlpn {
     quic: Arc<CertifiedKey>,
-    webtransport: Arc<CertifiedKey>,
+    webtransport: Arc<webtransport::ServedCertificate>,
 }
 
 impl ResolvesServerCert for IdentityByAlpn {
@@ -181,7 +187,7 @@ impl ResolvesServerCert for IdentityByAlpn {
         Some(if quic {
             self.quic.clone()
         } else {
-            self.webtransport.clone()
+            self.webtransport.current()
         })
     }
 }

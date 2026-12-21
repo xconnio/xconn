@@ -7,17 +7,18 @@ loglevel: info
 #   cert: tls-cert.pem
 #   key: tls-key.pem
 
-# The transports to serve. TCP and UDP ports are separate, so QUIC and WebTransport reuse the numbers.
+# The transports to serve. TCP and UDP ports are separate, so every transport shares one port,
+# and clients reach all of them with one xconn:// URL.
 # An address with a slash is a Unix socket, which never uses TLS.
 listen:
-  websocket: 127.0.0.1:8080       # TCP 8080, shared with RawSocket
+  websocket: 127.0.0.1:8080       # TCP, shared with RawSocket and Yamux
   rawsocket: 127.0.0.1:8080
-  yamux: 127.0.0.1:8081           # TCP 8081
-  quic:                           # UDP 8080, with its own certificate; cert and key are both required
+  yamux: 127.0.0.1:8080
+  quic:                           # UDP, with its own certificate; cert and key are both required
     address: 127.0.0.1:8080
     cert: tls-cert.pem
     key: tls-key.pem
-  # webtransport: 127.0.0.1:8081  # UDP 8081, uses tls: or generates a short-lived certificate
+  webtransport: 127.0.0.1:8080    # UDP, shared with QUIC; uses tls: or generates a short-lived certificate
 
 realms:
   realm1:

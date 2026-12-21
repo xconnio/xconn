@@ -77,6 +77,7 @@ impl Runtime {
 
     async fn listen(&mut self, config: &Config) -> Result<Option<String>> {
         let mut connect = None;
+        let mut suggests_xconn = false;
         let shared = config.shared_udp_ports();
         for (index, transport) in config.transports.iter().enumerate() {
             // WebTransport sharing a port is bound with its QUIC listener.
@@ -90,20 +91,44 @@ impl Runtime {
             match self.bind(transport, webtransport).await {
                 Ok(listener) => {
                     let endpoint = announce(transport, webtransport, &listener);
-                    if connect.is_none()
-                        && let Some(realm) = config.anonymous_realm()
-                    {
-                        let trust = match (&transport.tls, listener.certificate_hash()) {
-                            (Some(tls), _) => format!(" --ca-cert {}", tls.cert.display()),
-                            (None, Some(hash)) => format!(" --cert-hash {hash}"),
-                            (None, None) => String::new(),
-                        };
+                    if let Some(realm) = config.anonymous_realm() {
                         // A wildcard address is where the router listens, not one a client can reach.
                         let url =
                             endpoint
                                 .replacen("://0.0.0.0:", "://127.0.0.1:", 1)
                                 .replacen("://[::]:", "://[::1]:", 1);
-                        connect = Some(format!("--url {url}{trust} --realm {realm}"));
+                        // Clients trust any certificate on a loopback address, so xconn:// needs no flags.
+                        let local_quic = url
+                            .strip_prefix("quic://")
+                            .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
+                            .filter(|address| address.ip().is_loopback());
+                        if let Some(address) = local_quic.filter(|_| !suggests_xconn) {
+                            connect = Some(format!("--url xconn://{address} --realm {realm}"));
+                            suggests_xconn = true;
+                        } else if connect.is_none() {
+                            // These schemes trust any certificate on a loopback address. A generated
+                            // WebTransport certificate is renewed daily, so its hash would go stale.
+                            let trusted = ["quic://", "https://", "yamuxs://"]
+                                .iter()
+                                .any(|scheme| url.starts_with(scheme))
+                                && url::Url::parse(&url)
+                                    .ok()
+                                    .and_then(|url| url.host_str().map(str::to_owned))
+                                    .is_some_and(|host| {
+                                        host == "localhost"
+                                            || host
+                                                .trim_matches(['[', ']'])
+                                                .parse::<std::net::IpAddr>()
+                                                .is_ok_and(|ip| ip.is_loopback())
+                                    });
+                            let trust = match (&transport.tls, listener.certificate_hash()) {
+                                _ if trusted => String::new(),
+                                (Some(tls), _) => format!(" --ca-cert {}", tls.cert.display()),
+                                (None, Some(hash)) => format!(" --cert-hash {hash}"),
+                                (None, None) => String::new(),
+                            };
+                            connect = Some(format!("--url {url}{trust} --realm {realm}"));
+                        }
                     }
                     self.listeners.push(Bound {
                         transport: transport.clone(),

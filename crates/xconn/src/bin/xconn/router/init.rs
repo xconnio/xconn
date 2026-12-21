@@ -33,7 +33,7 @@ pub enum Mode {
     Router {
         #[command(flatten)]
         output: Output,
-        /// Address of the starter listeners. Yamux uses the next port.
+        /// Address of the starter listeners, on TCP and UDP.
         #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
         /// Name of the starter realm.
@@ -191,21 +191,8 @@ fn router(listen: SocketAddr, realm: &str) -> Result<Starter> {
     if realm.is_empty() {
         return Err("the realm name must not be empty".into());
     }
-    let mut yamux = listen;
-    yamux.set_port(
-        listen
-            .port()
-            .checked_add(1)
-            .ok_or("the listen port must be below 65535")?,
-    );
-    let (port, next) = (listen.port().to_string(), yamux.port().to_string());
     let config = include_str!("config.yaml")
         .replace("127.0.0.1:8080", &yaml_address(listen))
-        .replace("127.0.0.1:8081", &yaml_address(yamux))
-        .replace("TCP 8080", &format!("TCP {port}"))
-        .replace("UDP 8080", &format!("UDP {port}"))
-        .replace("TCP 8081", &format!("TCP {next}"))
-        .replace("UDP 8081", &format!("UDP {next}"))
         .replace("  realm1:\n", &format!("  {realm}:\n"));
     let (public_key, private_key) = generate_cryptosign_keypair()?;
     let mut files = vec![File::private("xconn.yaml", config)];

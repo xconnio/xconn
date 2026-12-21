@@ -1484,8 +1484,8 @@ mod tests {
             sample.replace("anonymous_role: anonymous", "anonymous_role: absent"),
             sample.replace("  websocket: 127.0.0.1:8080", "  nonsense: 127.0.0.1:8080"),
             sample.replace("    cert: tls-cert.pem\n    key: tls-key.pem\n", ""),
-            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: xconn.sock"),
-            sample.replace("  yamux: 127.0.0.1:8081", "  yamux: [127.0.0.1:8081, 127.0.0.1:8081]"),
+            sample.replace("  yamux: 127.0.0.1:8080", "  yamux: xconn.sock"),
+            sample.replace("  yamux: 127.0.0.1:8080", "  yamux: [127.0.0.1:8080, 127.0.0.1:8080]"),
             sample.replace(
                 "  rawsocket: 127.0.0.1:8080",
                 "  rawsocket: [127.0.0.1:8080, 127.0.0.1:8080]",
