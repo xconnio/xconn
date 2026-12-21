@@ -181,35 +181,30 @@ remain caller-owned, so free them when all connections using them have finished.
 
 ## Browser QUIC connectivity through WebTransport
 
-Open a connection first, then open a session on it. Close both when finished.
+`connect("xconn://router:443", realm)` uses WebTransport where the browser has it, and falls
+back to WebSocket at the same address when WebTransport is missing or doesn't connect in time.
+`connect("https://router:443/xconn", realm)` uses WebTransport only.
 
 ```typescript
-import { WebTransportConnection } from "@xconnio/xconn";
+import { connect } from "@xconnio/xconn";
 
-const connection = await WebTransportConnection.connect("https://router:443/xconn");
+const session = await connect("xconn://router:443", "realm");
 
 try {
-    const session = await connection.openSession("realm");
-
-    try {
-        console.log((await session.call("echo").arg("hello").send()).args);
-    } finally {
-        await session.close();
-    }
+    console.log((await session.call("echo").arg("hello").send()).args);
 } finally {
-    await connection.close();
+    await session.close();
 }
 ```
 
 Networking uses the browser's native WebTransport API; WAMP joining, codecs and
 RawSocket framing use Rust/WASM. A WebTransport listener is required; arbitrary
 QUIC listeners cannot accept browser connections. The XConn router defaults to
-`/xconn`. Use the listener's configured path if it differs. Browser certificate validation
-is mandatory. For development certificates, pass the standard
-`serverCertificateHashes` option with SHA-256 hashes obtained through a trusted
-channel. Every session can offer and receive RPC streams. Raw streams are
-reserved. Share connections only among mutually trusted sessions.
-`connectTimeout` and `signal` bound connection setup.
+`/xconn`. Browser certificate validation is mandatory. For a loopback host, `xconn://` fetches
+the fingerprint of the router's generated certificate from `/wt-cert-hash`. Otherwise, pass
+the standard `serverCertificateHashes` option with SHA-256 hashes obtained through a trusted
+channel. Sessions over WebTransport can offer and receive RPC streams; sessions over the
+WebSocket fallback can't. `connectTimeout` and `signal` bound connection setup.
 
 ## Browser WebRTC
 

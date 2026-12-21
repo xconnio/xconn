@@ -35,19 +35,19 @@ WebTransport and renews it every day. For a loopback host such as `localhost`, t
 asks the router for that certificate's fingerprint at `http://localhost:8080/wt-cert-hash`, then
 trusts it with `serverCertificateHashes`.
 
-To use WebTransport only, without the WebSocket fallback, connect with `WebTransportConnection`:
+To use WebTransport only, without the WebSocket fallback, connect to an `https://` URL. Pass
+the fingerprint yourself:
 
 ```js
-import { WebTransportConnection } from "@xconnio/xconn";
+import { connect } from "@xconnio/xconn";
 
 // Only for local development: trust the router's short-lived certificate.
 const { hash } = await (await fetch("http://localhost:8080/wt-cert-hash")).json();
 const value = Uint8Array.from(atob(hash), (character) => character.charCodeAt(0));
 
-const connection = await WebTransportConnection.connect("https://localhost:8080/xconn", {
+const session = await connect("https://localhost:8080/xconn", "realm1", {
     serverCertificateHashes: [{ algorithm: "sha-256", value }],
 });
-const session = await connection.openSession("realm1");
 ```
 
 ## Connect from a native program

@@ -201,7 +201,8 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
         }
         if (${JSON.stringify(transportPeer)} !== undefined) {
             const {exerciseWebTransport} = await import(${JSON.stringify(`${base}/webtransport.mjs`)});
-            result.webtransport = await exerciseWebTransport(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
+            const {ByteStream} = await import(${JSON.stringify(`${base}/webtransport.js`)});
+            result.webtransport = await exerciseWebTransport(module, ByteStream, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             const {exerciseWebRTC} = await import(${JSON.stringify(`${base}/webrtc.mjs`)});
             result.webrtc = await exerciseWebRTC(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             if (${JSON.stringify(variant)} !== "json") {

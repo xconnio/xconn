@@ -117,19 +117,12 @@ export class CustomSerializer implements Serializer {
 
 // Compile the transport surface exactly as an application would consume it.
 export async function transportApi(signaling: Session, url: string, realm: string): Promise<void> {
-    const { WebTransportConnection, WebRTCConnection } = await import("../src/index.js");
-    const transport = await WebTransportConnection.connect(url);
+    const { connect, WebRTCConnection } = await import("../src/index.js");
+    const session = await connect(url, realm, { serverCertificateHashes: [] });
     try {
-        const session = await transport.openSession(realm);
         await session.call("echo").arg("WebTransport").send();
-        await session.close();
-        const stream = await transport.openStream();
-        await stream.write(new Uint8Array([1]));
-        await stream.writeEof();
-        await stream.read();
-        await stream.close();
     } finally {
-        await transport.close();
+        await session.close();
     }
     const peer = await WebRTCConnection.connect(signaling, realm, {
         offerProcedure: "offer",
