@@ -62,6 +62,12 @@ impl MatchPolicy {
         }
     }
 
+    /// Whether `uri` is well formed: components without spaces or `#`, which only a pattern can leave empty.
+    pub fn is_valid(self, uri: &str) -> bool {
+        !uri.contains(|c: char| c == '#' || c.is_whitespace())
+            && (self != Self::Exact || uri.split('.').all(|component| !component.is_empty()))
+    }
+
     pub fn matches(self, pattern: &str, uri: &str) -> bool {
         match self {
             Self::Exact => pattern == uri,

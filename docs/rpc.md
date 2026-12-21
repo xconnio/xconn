@@ -183,6 +183,9 @@ Start this first. It keeps running and answers calls:
 
     Run it with `node --import ./setup.mjs callee.mjs`.
 
+A URI is made of components separated by dots, without spaces or `#`. Only a prefix or wildcard
+pattern can have empty components; anything else fails with `wamp.error.invalid_uri`.
+
 URIs below `wamp.` are reserved for the router. Registering one fails with
 `wamp.error.not_authorized`, and a prefix or wildcard registration never receives calls to them.
 

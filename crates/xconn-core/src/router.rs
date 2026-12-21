@@ -707,7 +707,14 @@ impl Realm {
                 Action::Publish => is_reserved(request.uri),
                 _ => false,
             };
-            if !allowed || reserved {
+            let refusal = if !request.matching.is_valid(request.uri) {
+                Some("wamp.error.invalid_uri")
+            } else if !allowed || reserved {
+                Some("wamp.error.not_authorized")
+            } else {
+                None
+            };
+            if let Some(uri) = refusal {
                 let ack = code != 16
                     || msg
                         .as_any()
@@ -720,7 +727,7 @@ impl Realm {
                             message_type: Value::Int(code),
                             request_id,
                             options: HashMap::new(),
-                            uri: "wamp.error.not_authorized".into(),
+                            uri: uri.into(),
                             payload: Payload::default(),
                         },
                     )?;
