@@ -12,6 +12,7 @@ import { exerciseEdges, exerciseQueue } from "./edge.mjs";
 import { exercisePayload } from "./payload.mjs";
 import { exerciseDiscovery } from "./discovery.mjs";
 import { exerciseCrypto } from "./crypto.mjs";
+import { exerciseXConnURL } from "./xconn-url.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const artifacts = path.resolve(process.argv[2] ?? path.join(root, "bindings/js/dist"));
@@ -239,6 +240,7 @@ try {
     await module.initializeWasm(await readFile(path.join(artifacts, "wasm/xconn_browser_bg.wasm")));
     const result = await exercise(module, variant, uri);
     result.edges = await exerciseEdges(module, uri);
+    result.xconnURL = await exerciseXConnURL(module, uri);
     const { SocketInbox } = await import(pathToFileURL(path.join(artifacts, "transport.js")));
     result.queue = await exerciseQueue(SocketInbox);
     result.payload = exercisePayload(module, payloadCases);

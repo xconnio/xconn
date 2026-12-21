@@ -86,13 +86,15 @@ export class Session {
 
     offerStream() {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
-        if (!this.streamOpener) throw new ProtocolError("Session transport does not support RPC streams");
+        if (!this.streamOpener)
+            throw new ProtocolError("RPC streams need WebTransport or WebRTC, and this session uses WebSocket");
         return this.streamOpener.offer();
     }
 
     openStreamArgument(reference: unknown) {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
-        if (!this.streamOpener) throw new ProtocolError("Session transport does not support RPC streams");
+        if (!this.streamOpener)
+            throw new ProtocolError("RPC streams need WebTransport or WebRTC, and this session uses WebSocket");
         return this.streamOpener.take(reference);
     }
 

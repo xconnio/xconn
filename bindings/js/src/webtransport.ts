@@ -234,34 +234,68 @@ export class WebTransportConnection {
         }
     }
 
+    /**
+     * @internal Connect and open one WAMP peer, whose close also closes the connection.
+     * The returned streams carry the session's RPC streams.
+     */
+    static async connectPeer(
+        url: string,
+        options: WebTransportOptions,
+        serializer: Serializer,
+        signal: AbortSignal,
+    ): Promise<{ peer: MessagePeer; streams: MultiplexedStreams }> {
+        const connection = await WebTransportConnection.connect(url, { ...options, signal });
+        try {
+            const peer = await connection.openPeer(serializer, signal);
+            return {
+                peer: {
+                    send: (data) => peer.send(data),
+                    receive: () => peer.receive(),
+                    onDisconnect: (callback) => peer.onDisconnect(callback),
+                    isConnected: () => peer.isConnected(),
+                    close: async () => {
+                        await peer.close().catch(() => undefined);
+                        await connection.close();
+                    },
+                },
+                streams: connection.streams,
+            };
+        } catch (error) {
+            await connection.close();
+            throw error;
+        }
+    }
+
     openSession(realm: string, options: ClientOptions = {}): Promise<Session> {
         const streamOpener = this.streams;
         return connectPeer(
-            async (serializer, signal) => {
-                const stream = await abortable(
-                    this.openTransportStream().then(async (value) => {
-                        if (signal.aborted) {
-                            await value.close();
-                            signal.throwIfAborted();
-                        }
-
-                        return value;
-                    }),
-                    signal,
-                );
-                const peer = new RawSocketPeer(stream, serializer);
-                try {
-                    await peer.negotiate(signal);
-                    return peer;
-                } catch (error) {
-                    await peer.close();
-                    throw error;
-                }
-            },
+            (serializer, signal) => this.openPeer(serializer, signal),
             realm,
             options,
             (base, config) => new Session(base, { ...config, streamOpener }),
         );
+    }
+
+    private async openPeer(serializer: Serializer, signal: AbortSignal): Promise<MessagePeer> {
+        const stream = await abortable(
+            this.openTransportStream().then(async (value) => {
+                if (signal.aborted) {
+                    await value.close();
+                    signal.throwIfAborted();
+                }
+
+                return value;
+            }),
+            signal,
+        );
+        const peer = new RawSocketPeer(stream, serializer);
+        try {
+            await peer.negotiate(signal);
+            return peer;
+        } catch (error) {
+            await peer.close();
+            throw error;
+        }
     }
 
     async openStream(): Promise<ByteStream> {
