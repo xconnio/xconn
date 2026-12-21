@@ -1,11 +1,24 @@
 # AGENTS.md
 
-## Working principles
+## Think before coding
+This applies to small tasks too.
 - Understand the relevant code before making changes.
-- Make the smallest correct change.
-- Follow existing architecture, naming, style, and patterns.
-- Avoid unrelated refactors or formatting changes.
-- Prefer simple solutions over clever abstractions.
+- State your assumptions. If a request can mean more than one thing, say so instead of
+  picking one silently.
+- If something is unclear, stop and ask before writing code.
+- If a simpler approach exists, say so and push back.
+
+## Working principles
+- Make the smallest correct change. Every changed line should trace back to the task.
+- Follow existing architecture, naming, style, and patterns, even where you would write
+  it differently.
+- Avoid unrelated refactors or formatting changes. Mention unrelated bugs or dead code
+  instead of fixing them in the same change.
+- Remove imports, functions, and variables that your change made unused.
+- Prefer simple solutions over clever abstractions. Do not add features or options the
+  task did not ask for, or abstractions for code used only once.
+- Do not add error handling for cases that cannot happen. Still validate input at API,
+  protocol, and user boundaries.
 - Avoid unnecessary allocations and copies. Borrow or move existing data when practical,
   especially in hot paths.
 - Add dependencies only when clearly justified.
@@ -35,9 +48,15 @@
   Run them with `cargo test --locked -p xconn --all-features`.
 
 ## Validation
+Define how you will check the work before you start:
+- For a bug fix, first write a test that fails, then make it pass, when practical.
+- For a refactor, run the relevant tests before and after.
+- For multi-step work, write a short plan with a check for each step.
+
 Before finishing:
 1. Run relevant tests.
-2. Run lint/type checks if configured.
+2. After Rust changes, run `cargo fmt --all -- --check` and
+   `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`.
 3. Review the diff for regressions and unnecessary changes.
 
 If you cannot run a check, say so.
