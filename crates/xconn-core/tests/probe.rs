@@ -125,17 +125,18 @@ async fn probe_finds_the_router_behind_its_own_procedures() {
     router.add_realm("realm", config).unwrap();
 
     let (plain, full) = (connect_to(&router, "plain").await, connect(&router).await);
-    // Expected answers before and after a callee registers for everything below `wamp.` and `io.xconn.`.
+    // Expected answers before and after a callee registers for everything, which excludes `wamp.`.
     let cases = [
         (&plain, "io.xconn.probe", true, true),
         (&plain, HISTORY, false, false),
-        (&plain, EVENTS, false, true),
-        (&plain, META, false, true),
+        (&plain, EVENTS, false, false),
+        (&plain, META, false, false),
         (&full, "io.xconn.probe", true, true),
         (&full, HISTORY, true, true),
         (&full, EVENTS, true, true),
         (&full, META, true, true),
-        (&full, "wamp.session.other", false, true),
+        (&full, "wamp.session.other", false, false),
+        (&full, "com.a", false, true),
     ];
     for (session, uri, before, _) in cases {
         assert_eq!(session.probe(uri).callees().await.unwrap(), before, "{uri}");
@@ -143,9 +144,7 @@ async fn probe_finds_the_router_behind_its_own_procedures() {
     let mut callees = Vec::new();
     for realm in ["plain", "realm"] {
         let callee = connect_to(&router, realm).await;
-        for uri in ["wamp.", "io.xconn."] {
-            register(&callee, uri, &[("match", "prefix")]).await;
-        }
+        register(&callee, "", &[("match", "prefix")]).await;
         callees.push(callee);
     }
     for (session, uri, _, after) in cases {
@@ -310,13 +309,11 @@ async fn a_watch_follows_procedures_the_router_answers() {
         watches.push((watch, updates));
     }
 
-    // The router answers only the last two with the meta API, and until then a callee can.
-    let registration = register(&peer, "wamp.session.list", &[]).await;
-    assert!(next(&mut watches[3].1).await);
+    // The router answers the last two only with the meta API, and a callee never does.
+    register(&peer, "", &[("match", "prefix")]).await;
     router.enable_meta_api("realm").unwrap();
     assert!(next(&mut watches[2].1).await);
-    peer.unregister(registration).await.unwrap();
-    register(&peer, "io.xconn.", &[("match", "prefix")]).await;
+    assert!(next(&mut watches[3].1).await);
     peer.close().await.unwrap();
 
     // Updates would arrive before this later reply.

@@ -183,6 +183,9 @@ Start this first. It keeps running and answers calls:
 
     Run it with `node --import ./setup.mjs callee.mjs`.
 
+URIs below `wamp.` are reserved for the router. Registering one fails with
+`wamp.error.not_authorized`, and a prefix or wildcard registration never receives calls to them.
+
 ## Call it
 
 Run this in another terminal. It prints `Hello, Alice!`:

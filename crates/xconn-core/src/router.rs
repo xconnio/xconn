@@ -115,6 +115,12 @@ const SESSION_PROCEDURES: &[&str] = &[
     "wamp.session.kill_by_authrole",
     "wamp.session.kill_all",
 ];
+
+/// Whether a URI or pattern is below `wamp.`, where only the router answers and publishes.
+fn is_reserved(uri: &str) -> bool {
+    uri.split('.').next() == Some("wamp")
+}
+
 /// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
 const MAX_QUEUED_MESSAGES: usize = 65_536;
 
@@ -663,6 +669,7 @@ impl Realm {
             HISTORY => Some(history),
             GET_EVENTS if history => Some(true),
             _ if self.config.meta_api && SESSION_PROCEDURES.contains(&procedure) => Some(true),
+            _ if is_reserved(procedure) => Some(false),
             _ => None,
         }
     }
@@ -695,7 +702,12 @@ impl Realm {
                 }),
                 None => dynamic_authorized || request.allowed_by(&self.config.roles, role),
             };
-            if !allowed || (request.action == Action::Register && matches!(request.uri, HISTORY | PROBE)) {
+            let reserved = match request.action {
+                Action::Register => is_reserved(request.uri) || matches!(request.uri, HISTORY | PROBE),
+                Action::Publish => is_reserved(request.uri),
+                _ => false,
+            };
+            if !allowed || reserved {
                 let ack = code != 16
                     || msg
                         .as_any()
@@ -1142,6 +1154,15 @@ impl Realm {
     }
 
     fn rpc(&self, id: i64, msg: Box<dyn Message>) -> Result<Dispatch, Error> {
+        // A callee's pattern can match these, but the router has already answered those it serves.
+        if let Some(call) = msg.as_any().downcast_ref::<Call>()
+            && is_reserved(&call.procedure)
+        {
+            return Ok(Dispatch::Deliver(RoutedMessage {
+                recipient: id,
+                message: Box::new(call_error(call.request_id, "wamp.error.no_such_procedure")),
+            }));
+        }
         #[cfg(feature = "rpc-streams")]
         {
             if let Some(reply) = msg.as_any().downcast_ref::<wampproto::messages::yield_::Yield>() {
