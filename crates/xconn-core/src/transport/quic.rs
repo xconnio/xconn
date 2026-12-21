@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{Mutex, mpsc, watch},
+    sync::mpsc,
     task::JoinHandle,
 };
 use wampproto::serializers::codec::Codec;
@@ -190,16 +190,9 @@ pub(crate) async fn connect_uri(
     connection.open_session(realm, serializer, auth).await
 }
 
-pub struct AuthenticatedConnection {
-    pub connection: Connection,
-    pub session: wampproto::types::SessionDetails,
-}
-
 pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
-    authenticated: Mutex<mpsc::Receiver<AuthenticatedConnection>>,
-    notifications_enabled: Arc<std::sync::atomic::AtomicBool>,
     endpoint: quinn::Endpoint,
     task: JoinHandle<()>,
 }
@@ -303,9 +296,6 @@ impl Listener {
     ) -> Result<Self, Error> {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let incoming = endpoint.clone();
-        let (notifications, authenticated_connections) = mpsc::channel(64);
-        let notifications_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let enabled = notifications_enabled.clone();
         let serializers: Arc<[Codec]> = serializers.into();
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
@@ -316,14 +306,11 @@ impl Listener {
                         let Some(connection) = connection else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();
-                        let notifications = notifications.clone();
-                        let enabled = enabled.clone();
                         let endpoint = incoming.clone();
                         connections.spawn(async move {
                             let Ok(connection) = connection.await else {
                                 return;
                             };
-                            let (authenticated, mut identity) = watch::channel(None);
                             let accepted = Connection {
                                 #[cfg(feature = "rpc-streams")]
                                 streams: crate::stream_ids::Streams::new(opener(connection.clone(),false)),
@@ -331,34 +318,14 @@ impl Listener {
                                 _endpoint: endpoint,
                             };
                             let transport = crate::router::SessionTransport {
-                                authenticated: Some(authenticated),
+                                authenticated: None,
                                 #[cfg(feature = "rpc-streams")]
                                 streams: Some(accepted.streams.clone()),
                             };
-                            let mut identified = false;
-                            let mut pending_notification = None;
                             let mut streams = tokio::task::JoinSet::new();
 
                             loop {
                                 tokio::select! {
-                                    changed = identity.changed(), if !identified => {
-                                        if changed.is_err() { break; }
-                                        let session = identity.borrow_and_update().clone();
-                                        if let Some(session) = session {
-                                            if enabled.load(std::sync::atomic::Ordering::Acquire) {
-                                                pending_notification = Some(AuthenticatedConnection {
-                                                    connection: accepted.clone(),
-                                                    session,
-                                                });
-                                            }
-                                            identified = true;
-                                        }
-                                    }
-                                    // A full notification queue must not block stream acceptance.
-                                    permit = notifications.reserve(), if pending_notification.is_some() => {
-                                        let Ok(permit) = permit else { break };
-                                        permit.send(pending_notification.take().unwrap());
-                                    }
                                     incoming = connection.accept_bi() => {
                                         let Ok((send, recv)) = incoming else { break };
                                         let router = router.clone();
@@ -380,21 +347,9 @@ impl Listener {
         Ok(Self {
             local_addr,
             certificate,
-            authenticated: Mutex::new(authenticated_connections),
-            notifications_enabled,
             endpoint,
             task,
         })
-    }
-
-    /// Enable bounded authenticated-connection events before accepting clients.
-    pub fn enable_connection_notifications(&self) {
-        self.notifications_enabled
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    pub async fn accept_connection(&self) -> Option<AuthenticatedConnection> {
-        self.authenticated.lock().await.recv().await
     }
 
     /// Raw streams are reserved and always disabled.

@@ -1,97 +1,26 @@
-//! QUIC ownership and I/O adapters. Transport and WAMP remain in xconn.
+//! QUIC listeners. Clients connect through the main connect API.
 use crate::{
     ByteArray, Result, Value,
-    callbacks::{authenticator, codec, server_router},
-    resources::{ForeignSession, Output, Resource as BridgeResource, get_resource},
-    tls::{self, Trust},
-    values::{handle_field, session_fields, string_field},
+    callbacks::server_router,
+    resources::{Output, Resource as BridgeResource},
+    values::string_field,
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::quic::{Connection, Listener};
-
-// Used only when the host explicitly owns certificate verification. TLS
-// handshake signatures are still checked by Rust before exporting the chain.
-#[derive(Debug)]
-pub(super) struct HostVerification {
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl HostVerification {
-    pub(super) fn new() -> Self {
-        Self {
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
-        }
-    }
-}
-
-impl rustls::client::danger::ServerCertVerifier for HostVerification {
-    fn verify_server_cert(
-        &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &rustls::pki_types::ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        certificate: &rustls::pki_types::CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            certificate,
-            signature,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        certificate: &rustls::pki_types::CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            certificate,
-            signature,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
-    }
-}
+use xconn::quic::Listener;
 
 pub(super) enum Resource {
-    Connection(Connection),
     Listener(Arc<Listener>),
 }
 
 impl Resource {
     pub(super) fn close(&self) {
         match self {
-            Self::Connection(connection) => connection.close(),
             Self::Listener(listener) => listener.close(),
         }
     }
 }
 
-fn connection(handle: u64) -> Result<Connection> {
-    match get_resource(handle)?.as_ref() {
-        BridgeResource::Quic(Resource::Connection(connection)) => Ok(connection.clone()),
-        _ => Err("expected QUIC connection".into()),
-    }
-}
-
 pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
-    let plain = |value| Ok(Output::plain(value));
     match method {
         "quic_listen" => {
             let router = server_router(&f)?;
@@ -114,7 +43,6 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 Listener::bind(router, address).await
             }
             .map_err(|e| e.to_string())?;
-            listener.enable_connection_notifications();
             let fields = HashMap::from([
                 ("address".into(), Value::Str(listener.local_addr.to_string())),
                 (
@@ -127,118 +55,6 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 fields,
             ))
         }
-        "quic_dial" => {
-            let trust = if f.get("host_verification") == Some(&Value::Bool(true)) {
-                // The host verifies the chain before exposing the connection.
-                Trust::Host(Arc::new(HostVerification::new()))
-            } else if let Some(Value::Bytes(certificate)) = f.get("certificate") {
-                Trust::Certificates(vec![rustls::pki_types::CertificateDer::from(certificate.0.clone())])
-            } else if let Some(Value::List(certificates)) = f.get("roots") {
-                let mut roots = Vec::with_capacity(certificates.len());
-                for certificate in certificates {
-                    let Value::Bytes(certificate) = certificate else {
-                        return Err("expected DER root certificate".into());
-                    };
-                    roots.push(rustls::pki_types::CertificateDer::from(certificate.0.clone()));
-                }
-                Trust::Certificates(roots)
-            } else {
-                Trust::System
-            };
-            let mut tls = tls::client_config(trust)?;
-            tls.alpn_protocols = vec![xconn::quic::ALPN.to_vec()];
-            let mut config = quinn::ClientConfig::new(Arc::new(
-                quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| e.to_string())?,
-            ));
-            let mut transport = xconn::quic::transport_config();
-            transport.keep_alive_interval(Some(std::time::Duration::from_secs(15)));
-            config.transport_config(Arc::new(transport));
-            let addresses = tokio::net::lookup_host(string_field(&f, "address")?)
-                .await
-                .map_err(|e| e.to_string())?
-                .take(8)
-                .collect::<Vec<_>>();
-            let name = string_field(&f, "server_name")?;
-            let mut attempts = tokio::task::JoinSet::new();
-            for (index, address) in addresses.into_iter().enumerate() {
-                let config = config.clone();
-                let name = name.clone();
-                attempts.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(250 * index as u64)).await;
-                    Connection::connect(address, &name, config).await
-                });
-            }
-            let mut last_error = "QUIC address resolved to no addresses".to_string();
-            let connection = loop {
-                match attempts.join_next().await {
-                    Some(Ok(Ok(connection))) => break connection,
-                    Some(Ok(Err(error))) => last_error = error.to_string(),
-                    Some(Err(error)) => last_error = error.to_string(),
-                    None => return Err(last_error),
-                }
-            };
-            // Dropping the remaining attempts closes their unclaimed endpoints.
-            drop(attempts);
-            let certificates = connection
-                .connection
-                .peer_identity()
-                .and_then(|identity| {
-                    identity
-                        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
-                        .ok()
-                })
-                .ok_or("QUIC peer did not supply a certificate chain")?;
-            let fields = HashMap::from([(
-                "certificates".into(),
-                Value::List(
-                    certificates
-                        .iter()
-                        .map(|certificate| Value::Bytes(ByteArray(certificate.to_vec())))
-                        .collect(),
-                ),
-            )]);
-            let mut fields = fields;
-            fields.insert(
-                "local_address".into(),
-                Value::Str(connection.local_addr().map_err(|e| e.to_string())?.to_string()),
-            );
-            fields.insert(
-                "remote_address".into(),
-                Value::Str(connection.connection.remote_address().to_string()),
-            );
-            Ok(Output::resource(
-                BridgeResource::Quic(Resource::Connection(connection)),
-                fields,
-            ))
-        }
-        "quic_session" => {
-            let session = connection(handle_field(&f, "handle")?)?
-                .open_session(&string_field(&f, "realm")?, codec(&f)?, authenticator(&f)?)
-                .await
-                .map_err(|e| e.to_string())?;
-            let fields = session_fields(session.details());
-            Ok(Output::resource(
-                BridgeResource::Session(Arc::new(ForeignSession::new(session))),
-                fields,
-            ))
-        }
-        "quic_accept_connection" => {
-            let resource = get_resource(handle_field(&f, "handle")?)?;
-            let BridgeResource::Quic(Resource::Listener(listener)) = resource.as_ref() else {
-                return Err("expected QUIC listener".into());
-            };
-            let accepted = listener.accept_connection().await.ok_or("QUIC listener closed")?;
-            let fields = session_fields(&xconn::SessionDetails::from_protocol(&accepted.session));
-            Ok(Output::resource(
-                BridgeResource::Quic(Resource::Connection(accepted.connection)),
-                fields,
-            ))
-        }
-        "quic_wait" => {
-            connection(handle_field(&f, "handle")?)?.connection.closed().await;
-            plain(Value::Null)
-        }
-        "quic_open" | "quic_accept_remote" | "quic_accept" => Err("raw streams are reserved".into()),
         _ => Err(format!("unknown QUIC operation {method}")),
     }
 }

@@ -230,10 +230,7 @@ func TestRPCStreamBridgeCallerLeaveOnlyClosesItsOwnedTarget(t *testing.T) {
 	listener, err := remote.ListenQUIC(ctx, "127.0.0.1:0")
 	require.NoError(t, err)
 	connectRemote := func() *api.Session {
-		connection, dialErr := api.DialQUIC(ctx, listener.Address, "localhost", listener.Certificate)
-		require.NoError(t, dialErr)
-		t.Cleanup(func() { _ = connection.Close() })
-		session, joinErr := connection.OpenSession(ctx, "remote", nil)
+		session, joinErr := api.ConnectAnonymous(ctx, "quic://"+listener.Address, "remote")
 		require.NoError(t, joinErr)
 		t.Cleanup(func() { _ = session.Close() })
 		return session

@@ -2,11 +2,8 @@ package xconn_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"testing"
@@ -34,18 +31,7 @@ func TestWebTransportOriginalGoInterop(t *testing.T) {
 		defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
 		var addresses map[string]string
 		require.NoError(t, json.NewDecoder(stdout).Decode(&addresses))
-		trust := &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true,
-			VerifyConnection: func(state tls.ConnectionState) error {
-				hash := sha256.Sum256(state.PeerCertificates[0].Raw)
-				if hex.EncodeToString(hash[:]) != addresses["wt_hash"] {
-					return fmt.Errorf("certificate pin mismatch")
-				}
-				return nil
-			}}
-		connection, err := xconn.DialWebTransport(ctx, addresses["wt"], trust)
-		require.NoError(t, err)
-		defer connection.Close()
-		_, err = connection.OpenSession(ctx, "realm", nil)
+		_, err = xconn.ConnectAnonymous(ctx, addresses["wt"], "realm")
 		require.Error(t, err, "legacy RawSocket peer accepted a multiplexed session")
 	})
 	t.Run("Go client to Rust server", func(t *testing.T) {

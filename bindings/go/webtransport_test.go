@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"math/big"
 	"net"
 	"testing"
@@ -18,7 +17,7 @@ import (
 	xconn "github.com/xconnio/xconn/bindings/go"
 )
 
-func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
+func TestWebTransportListenerServesURLSessions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -29,10 +28,6 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	roots := x509.NewCertPool()
-	roots.AddCert(cert)
 	router, err := xconn.NewRouter(nil)
 	require.NoError(t, err)
 	defer router.Close()
@@ -63,29 +58,11 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 	require.NoError(t, err)
 	defer listener.Close()
 	address := "https://" + listener.Address + "/wamp"
-	_, err = xconn.DialWebTransport(ctx, address, nil)
-	require.Error(t, err, "untrusted certificates must be rejected")
-	config := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
-	config.VerifyConnection = func(tls.ConnectionState) error { return errors.New("pin rejected") }
-	_, err = xconn.DialWebTransport(ctx, address, config)
-	require.ErrorContains(t, err, "pin rejected")
-	verified := false
-	config.VerifyConnection = func(state tls.ConnectionState) error {
-		verified = state.NegotiatedProtocol == "h3" && len(state.VerifiedChains) == 1
-		return nil
-	}
-	connection, err := xconn.DialWebTransport(ctx, address, config)
-	require.NoError(t, err)
-	defer connection.Close()
-	require.True(t, verified)
-	session, err := connection.OpenSession(ctx, "realm", nil)
+	// Clients trust any certificate on a loopback address.
+	session, err := xconn.ConnectAnonymous(ctx, address, "realm")
 	require.NoError(t, err)
 	defer session.Close()
-	second, err := connection.OpenSession(
-		ctx,
-		"realm",
-		&xconn.Client{SerializerSpec: xconn.CBORSerializerSpec},
-	)
+	second, err := (&xconn.Client{SerializerSpec: xconn.CBORSerializerSpec}).Connect(ctx, address, "realm")
 	require.NoError(t, err)
 	defer second.Close()
 	require.NoError(
@@ -99,12 +76,10 @@ func TestWebTransportSessionsStreamsAndTLS(t *testing.T) {
 		"hello",
 		session.Call("echo").Arg("hello").SendContext(ctx).ArgStringOr(0, ""),
 	)
-	_, err = connection.OpenStream(ctx)
-	require.ErrorContains(t, err, "raw streams are reserved")
 	require.NoError(t, session.Close())
 	require.NoError(t, second.Call("echo").SendContext(ctx).Err)
 	wrongPath, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
-	_, err = xconn.DialWebTransport(wrongPath, "https://"+listener.Address+"/other", config)
+	_, err = xconn.ConnectAnonymous(wrongPath, "https://"+listener.Address+"/other", "realm")
 	require.Error(t, err)
 }

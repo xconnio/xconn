@@ -115,7 +115,7 @@ func (c *Client) connect(ctx context.Context, method string, fields map[string]a
 		session = newSession(ctx, nativeFields(result))
 	}
 	// Explicit WebRTC sessions keep their existing transport-specific ownership.
-	if c.RoutedOnly || (method != "connect" && method != "quic_session" && method != "webtransport_session") {
+	if c.RoutedOnly || method != "connect" {
 		return session, nil
 	}
 	options := DirectConfig{Authenticator: c.Authenticator, Serializer: c.SerializerSpec}

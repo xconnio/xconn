@@ -128,45 +128,23 @@ async with await session.call("example.process").arg("input").stream(timeout=30)
 Each loop receives progress updates and the final result. Enable input chunks
 with `stream(progressive_input=True)`, then use `write(...)` and `end(...)`.
 
-## QUIC connections
+## QUIC and WebTransport
+
+Connect with `xconn://host:port`, which uses QUIC and falls back to Yamux on TCP, or with
+`quic://host:port` or `https://host:port/path` for QUIC or WebTransport only:
 
 ```python
-from xconn.quic import QUICConnection
+from xconn import Client
 
-with QUICConnection.connect("host:443", server_name="host") as connection:
-    session = connection.open_session("realm")
-
-    try:
-        print(session.call("echo").arg("hello").send().args)
-    finally:
-        session.close()
+session = Client().connect("xconn://host:443", "realm")
+try:
+    print(session.call("echo").arg("hello").send().args)
+finally:
+    session.close()
 ```
 
-TLS uses system roots, or an explicit DER `certificate`. `AsyncQUICConnection`
-provides the same operations with `await` and `async with`. Connections own their
-sessions. Closing a session leaves the connection usable. Raw streams are
-reserved. Calling `open_stream()` or `accept_stream()` raises an error.
-
-## WebTransport
-
-`xconn.webtransport.WebTransportConnection` and
-`AsyncWebTransportConnection` provide the same session operations
-as QUIC. Connect using an HTTPS URL:
-
-```python
-from xconn.webtransport import AsyncWebTransportConnection
-
-async with await AsyncWebTransportConnection.connect("https://host:443/wamp") as connection:
-    session = await connection.open_session("realm")
-
-    try:
-        print((await session.call("echo").arg("hello").send()).args)
-    finally:
-        await session.close()
-```
-
-Rust verifies the server hostname and certificate chain using system roots, or
-an explicitly supplied DER `certificate`. Certificate verification is mandatory.
+A client trusts any certificate from a loopback host such as `localhost`. For another host,
+Rust checks the certificate against the system's certificate authorities.
 
 ## WebRTC
 

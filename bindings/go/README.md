@@ -160,43 +160,27 @@ with explicit defaults and consistent numeric/binary conversion rules.
 [Result construction and received values](../../docs/results.md) use one payload
 type for handler replies, progressive results and completed calls.
 
-## Initial QUIC transport API
+## QUIC and WebTransport
 
-The default native SDK now includes QUIC. `Router.ListenQUIC(ctx, "127.0.0.1:0")`
-creates a listener with a generated localhost certificate.
-`ListenQUICWithCertificate(ctx, address, tls.Certificate)` instead accepts an
-application-supplied DER certificate chain and exportable private key. Pass its DER
-`Certificate` to `DialQUIC(ctx, listener.Address, "localhost", certificate)`;
-certificate and hostname verification remain enabled. Configure trust through a
-trusted channel rather than downloading a certificate from an untrusted endpoint.
+Connect with `xconn://host:port`, which uses QUIC and falls back to Yamux on TCP, or with
+`quic://host:port` or `https://host:port/path` for QUIC or WebTransport only. A client trusts
+any certificate from a loopback host such as `localhost`. For another host, it uses the
+system's certificate authorities.
 
-A `QUICConnection` opens WAMP sessions with `OpenSession(ctx, realm, client)`.
-Every session supports RPC stream arguments and results. Raw streams are
-reserved. `OpenStream` and `AcceptStream` return an error.
+`Router.ListenQUIC(ctx, "127.0.0.1:0")` serves QUIC with a generated localhost certificate.
+`ListenQUICWithCertificate(ctx, address, tls.Certificate)` serves an application-supplied DER
+certificate chain and exportable private key. `Server.ListenQUIC` and
+`Server.ListenWebTransport(ctx, address, path, certificate)` serve with the server's
+authentication policy. The WebTransport listener rejects CONNECT requests for other paths.
 
-`ConnectQUIC(ctx, address, realm, config)` and `ConnectWebTransport(ctx, url,
-realm, config)` retain the multiplexed-session convenience API. Closing a
-session leaves its connection and sibling sessions open. Share a connection
-only among mutually trusted sessions.
+Every session supports RPC stream arguments and results. Cancelling a write can leave a
+partial payload on the wire; close that stream rather than retry the payload blindly.
 
 Server `KeepAliveInterval` and `KeepAliveTimeout` configure native transport
 PING probes; peers that do not answer are disconnected. Network queue tuning,
 TLS client certificates and arbitrary TLS algorithm configuration remain
 unsupported. Upgrade QUIC and WebTransport clients and routers together.
 Older peers expect a RawSocket handshake and cannot join.
-
-Cancellation of a write can leave a partial payload on the wire; applications
-must close that stream rather than retry the payload blindly.
-
-`AcceptConnection(ctx)` returns the connection and its first authenticated WAMP
-identity. `Wait(ctx)` observes
-transport disconnection, allowing relay connection maps to remove stale entries.
-Closing any connection handle closes the shared connection. Listener connection
-notifications use a bounded queue; consumers should drain it continuously.
-
-Rust listeners opt into these notifications with
-`enable_connection_notifications()` before clients connect. The Go bridge enables
-them automatically.
 
 Raw WebRTC channels now preserve text/binary metadata through
 `ReadDataPacketContext` and `OnMessage`, including legacy classification packets.
@@ -212,30 +196,6 @@ WAMP WebRTC providers deliver raw application channels only after a WAMP session
 on the connection has authenticated. A failed initial join cannot expose a raw
 channel. An authenticated channel may outlive its initial WAMP session. The
 lower-level Rust `Connection` transport remains usable without WAMP.
-
-`DialQUICWithOptions` supports DNS names with staggered IPv4/IPv6 connection
-attempts and uses platform trust roots when no DER roots are supplied.
-`DialQUICWithTLS` supports Go certificate pools, verification time, hostname
-verification, explicit development verification settings, and certificate
-verification callbacks. Custom Go trust callbacks run before a connection is
-returned or WAMP application data is sent. Connection-state callbacks receive
-certificate chains, verified chains, SNI, ALPN and TLS version; other Go TLS
-connection-state fields are not synthesized. TLS client certificates are not
-supported. Default dialing keeps TLS verification entirely in Rust.
-
-### Native WebTransport
-
-`DialWebTransport(ctx, "https://host:port/wamp", tlsConfig)` opens an HTTP/3
-connection backed by Rust. `OpenSession` joins independent WAMP sessions with
-RPC streams. `Server.ListenWebTransport(ctx, address, path, certificate)` serves
-these sessions.
-
-TLS trust uses Go certificate pools and verification callbacks before the
-connection is returned or WAMP data is sent. Rust verifies handshake signatures.
-The listener rejects CONNECT requests for other paths. Streams reuse the bounded
-native QUIC stream adapter, including context cancellation and `CloseWrite`.
-The native SDK's default features include WebTransport; custom SDK builds must
-enable the `webtransport` feature.
 
 ## Static Linux linking
 
