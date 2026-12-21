@@ -203,8 +203,12 @@ QUIC listeners cannot accept browser connections. The XConn router defaults to
 `/xconn`. Browser certificate validation is mandatory. For a loopback host, `xconn://` fetches
 the fingerprint of the router's generated certificate from `/wt-cert-hash`. Otherwise, pass
 the standard `serverCertificateHashes` option with SHA-256 hashes obtained through a trusted
-channel. Sessions over WebTransport can offer and receive RPC streams; sessions over the
-WebSocket fallback can't. `connectTimeout` and `signal` bound connection setup.
+channel. `connectTimeout` and `signal` bound connection setup.
+
+On WebSocket connections the client offers `io.xconn.1` first, then the configured
+serializer's WAMP subprotocol. When the router selects `io.xconn.1`, `session.transport`
+is `"yamux"` and RPC byte streams work in browsers and Node.js. With standard WAMP,
+`session.transport` is `"websocket"` and RPC byte streams are unavailable.
 
 ## Browser WebRTC
 

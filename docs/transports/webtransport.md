@@ -5,7 +5,8 @@ byte streams next to your calls. Native programs can use it too, but [QUIC](quic
 simpler choice there.
 
 In a browser, an [`xconn://` URL](README.md) uses WebTransport, and falls back to WebSocket when
-the browser lacks WebTransport or UDP is blocked.
+the browser lacks WebTransport or UDP is blocked. The JavaScript client can still use RPC
+byte streams if the router accepts [Yamux over WebSocket](websocket.md#carry-rpc-byte-streams-over-websocket).
 
 Before you start, [run a router and set up a project](../README.md), then start the
 [RPC service](../rpc.md#register-a-procedure) in any language.

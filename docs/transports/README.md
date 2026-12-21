@@ -9,11 +9,11 @@ The client picks the best transport the router and the network allow:
 | Client | First choice | Fallback | Byte streams on the fallback |
 | --- | --- | --- | --- |
 | Rust, Go, Python, Dart | [QUIC](quic.md) on UDP | [Yamux](yamux.md) on TCP | Yes |
-| Browsers | [WebTransport](webtransport.md) on UDP | [WebSocket](websocket.md) on TCP | No |
-| Node.js | [WebSocket](websocket.md) on TCP | None | No |
+| Browsers | [WebTransport](webtransport.md) on UDP | [WebSocket](websocket.md) on TCP | Yes, with Yamux |
+| Node.js | [Yamux over WebSocket](websocket.md) | Standard WAMP over WebSocket | No |
 
-The client tries UDP first. If that hasn't connected within 300 ms, it tries TCP at the same
-address too, and uses whichever connects first. Some networks block UDP, so this keeps clients
+Clients with UDP support try UDP first. After 300 ms they also try TCP at the same
+address and use whichever connects first. Some networks block UDP, so this keeps clients
 working there. Without a port, `xconn://` uses 443. An address without a scheme, such as
 `localhost:8080`, is an `xconn://` URL. Put an IPv6 address in brackets, as in `[::1]:8080`.
 
@@ -26,8 +26,8 @@ own computer.
 
 After connecting, read `session.transport()` in Rust, `session.Transport()` in Go, or
 `session.transport` in Python, Dart and JavaScript. For an `xconn://` URL, native clients
-report `quic` or `yamux`. Browsers report `webtransport` or `websocket`. If a browser reports
-`websocket`, calls and events still work, but the session cannot carry RPC byte streams.
+report `quic` or `yamux`. Browsers report `webtransport`, `yamux` for Yamux over WebSocket,
+or `websocket` for standard WAMP over WebSocket. Only the first two carry RPC byte streams.
 
 With the [example service](../rpc.md#register-a-procedure) running, use
 `xconn call com.example.greet World --show-transport`. The CLI prints a line such as
@@ -53,7 +53,7 @@ Use `Client::connect(url, realm)` for both async and blocking sessions. Use a
 | [QUIC](quic.md) | Native programs, especially on mobile or unreliable networks | `quic://` (UDP) | Yes |
 | [WebTransport](webtransport.md) | Browsers | `https://` (UDP) | Yes |
 | [Yamux](yamux.md) | Byte streams over TCP or Unix sockets | `yamux://`, `yamuxs://` | Yes |
-| [WebSocket](websocket.md) | Node.js, and networks where only HTTP gets through | `ws://`, `wss://` | No |
+| [WebSocket](websocket.md) | Node.js, and networks where only HTTP gets through | `ws://`, `wss://` | With Yamux |
 | [RawSocket](rawsocket.md) | Backend services, with less overhead | `rs://` | No |
 | [WebRTC](webrtc.md) | Direct access to an edge router | Set up through a router | Yes |
 
@@ -67,7 +67,7 @@ Byte streams let a call carry files or other raw data. See
 | `xconn://` | Yes | Yes | Yes | Yes | Yes |
 | QUIC | Yes | Yes | Yes | Yes | No |
 | WebTransport | `webtransport` feature | Yes | Yes | Yes | Browser only |
-| Yamux | Yes | Yes | Yes | Yes | No |
+| Yamux | Yes | Yes | Yes | Yes | Over WebSocket |
 | WebSocket | Yes | Yes | Yes | Yes | Yes |
 | RawSocket | Yes | Yes | Yes | Yes | No |
 | WebRTC | `webrtc` feature | Yes | Yes | Yes | Browser only |

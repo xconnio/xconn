@@ -97,3 +97,49 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn websocket_yamux_preserves_bytes_and_serializer_policy() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tungstenite::{ClientRequestBuilder, Message};
+    use xconn_core::server::{WebSocketConnection, accept_websocket, websocket_protocols_for};
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (client, server) = tokio::io::duplex(4096);
+        let request = ClientRequestBuilder::new("ws://localhost/".parse().unwrap())
+            .with_sub_protocol("io.xconn.1")
+            .with_sub_protocol("wamp.2.json");
+        let (client, server) = tokio::join!(
+            tokio_tungstenite::client_async(request, client),
+            accept_websocket(server, || websocket_protocols_for(&[Codec::Json])),
+        );
+        let (mut client, response) = client.unwrap();
+        assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "io.xconn.1");
+        let WebSocketConnection::Yamux(mut stream, allowed) = server.unwrap() else {
+            panic!("expected yamux");
+        };
+        assert_eq!(allowed, [Codec::Json]);
+        for bytes in [b"ab".as_slice(), b"", b"cdef"] {
+            client.send(Message::binary(bytes)).await.unwrap();
+        }
+        let mut data = [0; 3];
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"abc");
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"def");
+        stream.write_all(b"reply").await.unwrap();
+        stream.flush().await.unwrap();
+        assert_eq!(
+            client.next().await.unwrap().unwrap(),
+            Message::binary(b"reply".as_slice())
+        );
+        client.send(Message::text("invalid")).await.unwrap();
+        assert_eq!(
+            stream.read_u8().await.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    })
+    .await
+    .unwrap();
+}

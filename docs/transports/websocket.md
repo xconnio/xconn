@@ -1,8 +1,28 @@
 # WebSocket
 
 WebSocket works in every language, in browsers and in Node.js, and passes through most firewalls
-and proxies. It can't carry [byte streams](../byte-streams.md). In browsers, an
-[`xconn://` URL](README.md) falls back to WebSocket when WebTransport can't connect.
+and proxies. In browsers, an [`xconn://` URL](README.md) falls back to WebSocket when
+WebTransport can't connect. Use `ws://` or `wss://` to go straight to WebSocket.
+
+## Carry RPC byte streams over WebSocket
+
+The JavaScript client in browsers and Node.js offers `io.xconn.1` first, followed by
+the standard WAMP subprotocol for the configured serializer, such as `wamp.2.json`.
+The XConn router accepts both on the same WebSocket listener. No extra port or
+separate Yamux listener is needed. A reverse proxy must forward the WebSocket
+upgrade and the `Sec-WebSocket-Protocol` header.
+
+* With `io.xconn.1`, the client runs [Yamux](yamux.md) over binary WebSocket messages.
+  The WAMP session and [RPC byte streams](../byte-streams.md) share one connection.
+  Each session selects its serializer from those enabled on the listener.
+  Check for `session.transport === "yamux"` in JavaScript.
+* If the router selects standard WAMP, `session.transport` is `"websocket"`.
+  Calls and events still work, but RPC byte streams are unavailable. Native clients
+  using `ws://` or `wss://` also use standard WAMP.
+
+For an embedded Rust router, enable the `yamux` and `rpc-streams` features to carry
+RPC byte streams. If you provide a custom WebSocket protocol list, include
+`io.xconn.1` and at least one enabled WAMP subprotocol.
 
 Before you start, [run a router and set up a project](../README.md), then start the
 [RPC service](../rpc.md#register-a-procedure) in any language.

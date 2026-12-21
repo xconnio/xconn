@@ -1,11 +1,8 @@
 //! Network listeners for the shared router runtime.
 use super::{rawsocket::server_handshake, router::Router, websocket::WebSocketPeer};
-use crate::{Error, Serializer};
+use crate::{Error, peer::Peer};
 use futures_util::StreamExt;
-use std::{
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::{
     net::{TcpListener, TcpSocket},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
@@ -48,14 +45,91 @@ pub fn websocket_config() -> tungstenite::protocol::WebSocketConfig {
 }
 
 pub fn websocket_protocols() -> Vec<String> {
-    Codec::ALL.map(|codec| codec.subprotocol().to_string()).to_vec()
+    websocket_protocols_for(&Codec::ALL)
+}
+
+/// Include io.xconn.1 only when the listener can serve at least one WAMP codec.
+pub fn websocket_protocols_for(codecs: &[Codec]) -> Vec<String> {
+    let mut protocols = Vec::with_capacity(codecs.len() + 1);
+    #[cfg(feature = "yamux")]
+    if !codecs.is_empty() {
+        protocols.push(crate::yamux_websocket::PROTOCOL.to_owned());
+    }
+    protocols.extend(codecs.iter().map(|codec| codec.subprotocol().to_owned()));
+    protocols
 }
 
 pub fn select_websocket_protocol<'a>(offered: &'a str, supported: &[String]) -> Option<&'a str> {
-    offered
-        .split(',')
-        .map(str::trim)
-        .find(|protocol| Codec::from_subprotocol(protocol).is_some() && supported.iter().any(|value| value == protocol))
+    offered.split(',').map(str::trim).find(|protocol| {
+        if !supported.iter().any(|value| value == protocol) {
+            return false;
+        }
+        #[cfg(feature = "yamux")]
+        if *protocol == crate::yamux_websocket::PROTOCOL {
+            return supported.iter().any(|name| Codec::from_subprotocol(name).is_some());
+        }
+        Codec::from_subprotocol(protocol).is_some()
+    })
+}
+
+/// The protocol selected by the WebSocket upgrade.
+pub enum WebSocketConnection {
+    Session(Box<dyn Peer>, Codec),
+    #[cfg(feature = "yamux")]
+    Yamux(crate::rawsocket::BoxStream, Vec<Codec>),
+}
+
+/// Negotiate the first supported protocol in client preference order. On a
+/// multiplexed connection, check the serializer on every WAMP stream.
+#[allow(clippy::result_large_err)]
+pub async fn accept_websocket<S>(
+    stream: S,
+    protocols: impl FnOnce() -> Vec<String> + Unpin,
+) -> Result<WebSocketConnection, Error>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut selected = None;
+    let callback = |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
+        let supported = protocols();
+        let offered = request
+            .headers()
+            .get("Sec-WebSocket-Protocol")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let Some(name) = select_websocket_protocol(offered, &supported) else {
+            return Err(tungstenite::http::Response::builder()
+                .status(400)
+                .body(Some("enabled WebSocket subprotocol required".into()))
+                .unwrap());
+        };
+        response
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", name.parse().unwrap());
+        selected = Some((Codec::from_subprotocol(name), supported));
+        Ok(response)
+    };
+    let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(websocket_config()))
+        .await
+        .map_err(|e| Error::new(e.to_string()))?;
+    let (codec, _supported) = selected.ok_or_else(|| Error::new("missing WebSocket subprotocol"))?;
+    #[cfg(feature = "yamux")]
+    if codec.is_none() {
+        let allowed = _supported
+            .iter()
+            .filter_map(|name| Codec::from_subprotocol(name))
+            .collect();
+        return Ok(WebSocketConnection::Yamux(
+            Box::new(crate::yamux_websocket::Socket::new(ws)),
+            allowed,
+        ));
+    }
+    let id = codec.ok_or_else(|| Error::new("missing serializer"))?;
+    let (writer, reader) = ws.split();
+    Ok(WebSocketConnection::Session(
+        WebSocketPeer::new(reader, writer, id.is_binary()),
+        id,
+    ))
 }
 
 #[derive(Clone)]
@@ -185,60 +259,29 @@ async fn serve_connection<S>(
     let websocket = matches!(transport, Transport::WebSocket);
     let session = async {
         if websocket {
-            let selected = Arc::new(Mutex::new(None));
-            let output = selected.clone();
-            let protocols_provider = protocols;
-            let callback = move |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
-                let protocols = request
-                    .headers()
-                    .get("Sec-WebSocket-Protocol")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                let supported = match &protocols_provider {
-                    Some(provider) => provider().unwrap_or_default(),
-                    None => websocket_protocols(),
-                };
-                let found = select_websocket_protocol(protocols, &supported)
-                    .and_then(|protocol| Some((protocol, Codec::from_subprotocol(protocol)?)));
-
-                if let Some((protocol, id)) = found {
-                    response
-                        .headers_mut()
-                        .insert("Sec-WebSocket-Protocol", protocol.parse().unwrap());
-                    *output.lock().unwrap() = Some(id);
-                    Ok(response)
-                } else {
-                    Err(tungstenite::http::Response::builder()
-                        .status(400)
-                        .body(Some("WAMP subprotocol required".into()))
-                        .unwrap())
-                }
-            };
-            let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(websocket_config()))
-                .await
-                .map_err(|e| Error::new(e.to_string()))?;
-            let id = selected
-                .lock()
-                .unwrap()
-                .take()
-                .ok_or_else(|| Error::new("missing serializer"))?;
-            let (writer, reader) = ws.split();
-            Ok::<_, Error>((
-                WebSocketPeer::new(reader, writer, id.is_binary()),
-                Box::new(id) as Box<dyn Serializer>,
-            ))
+            accept_websocket(stream, move || match protocols {
+                Some(provider) => provider().unwrap_or_default(),
+                None => websocket_protocols(),
+            })
+            .await
         } else {
             let (peer, id) = server_handshake(Box::new(stream)).await?;
-            Ok((peer, Box::new(id) as Box<dyn Serializer>))
+            Ok(WebSocketConnection::Session(peer, id))
         }
     };
 
-    if let Ok(Ok((peer, serializer))) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(session)).await
-    {
-        let _ = router
-            .accept_transport(peer, serializer, Default::default(), permit)
-            .await;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(session)).await {
+        Ok(Ok(WebSocketConnection::Session(peer, codec))) => {
+            let _ = router
+                .accept_transport(peer, Box::new(codec), Default::default(), permit)
+                .await;
+        }
+        #[cfg(feature = "yamux")]
+        Ok(Ok(WebSocketConnection::Yamux(stream, allowed))) => {
+            drop(permit);
+            let _ = super::yamux::serve_with_serializers((*router).clone(), stream, &allowed).await;
+        }
+        _ => {}
     }
 }
 

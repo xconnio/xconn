@@ -13,7 +13,7 @@ export async function exerciseXConnURL(api, uri) {
     await roundTrip(session, "xconn.url.websocket");
     await rejects(
         () => session.offerStream(),
-        (error) => error.message.includes("need WebTransport or WebRTC"),
+        (error) => error.message.includes("need WebTransport, Yamux or WebRTC"),
         "a WebSocket session offered an RPC stream",
     );
     await session.close();

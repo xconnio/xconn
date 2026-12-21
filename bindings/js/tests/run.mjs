@@ -13,6 +13,7 @@ import { exercisePayload } from "./payload.mjs";
 import { exerciseDiscovery } from "./discovery.mjs";
 import { exerciseCrypto } from "./crypto.mjs";
 import { exerciseXConnURL } from "./xconn-url.mjs";
+import { exerciseYamux } from "./yamux.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const artifacts = path.resolve(process.argv[2] ?? path.join(root, "bindings/js/dist"));
@@ -96,6 +97,7 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
                 "/streaming.mjs",
                 "/streaming-interop.mjs",
                 "/webtransport.mjs",
+                "/yamux.mjs",
                 "/webrtc.mjs",
                 "/managed.mjs",
                 "/rpc-streams.mjs",
@@ -200,6 +202,8 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
             result.discovery = await exerciseDiscovery(module, ${JSON.stringify(discoveryUri)});
         }
         if (${JSON.stringify(transportPeer)} !== undefined) {
+            const {exerciseYamux} = await import(${JSON.stringify(`${base}/yamux.mjs`)});
+            result.yamux = await exerciseYamux(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             const {exerciseWebTransport} = await import(${JSON.stringify(`${base}/webtransport.mjs`)});
             const {ByteStream} = await import(${JSON.stringify(`${base}/webtransport.js`)});
             result.webtransport = await exerciseWebTransport(module, ByteStream, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
@@ -242,6 +246,7 @@ try {
     const result = await exercise(module, variant, uri);
     result.edges = await exerciseEdges(module, uri);
     result.xconnURL = await exerciseXConnURL(module, uri);
+    if (transportPeer) result.yamux = await exerciseYamux(module, transportPeer, variant);
     const { SocketInbox } = await import(pathToFileURL(path.join(artifacts, "transport.js")));
     result.queue = await exerciseQueue(SocketInbox);
     result.payload = exercisePayload(module, payloadCases);
