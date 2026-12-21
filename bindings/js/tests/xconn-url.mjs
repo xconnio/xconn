@@ -17,6 +17,15 @@ export async function exerciseXConnURL(api, uri) {
     );
     await session.close();
 
+    session = await api.connect(address, "realm");
+    await roundTrip(session, "xconn.url.bare");
+    await session.close();
+    await rejects(
+        () => api.connect("::1:8080", "realm"),
+        (error) => error.message.includes("in brackets"),
+        "an IPv6 address without brackets was accepted",
+    );
+
     const original = globalThis.WebTransport;
     const originalFetch = globalThis.fetch;
     // A loopback client fetches the certificate hash first. Node's fetch keeps the connection

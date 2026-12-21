@@ -35,10 +35,18 @@ export class Client {
 
 /**
  * Connect and join `realm`. An `xconn://host[:port]` URL uses WebTransport where the browser
- * has it, and WebSocket otherwise or when WebTransport doesn't connect in time. Other URLs
- * are WebSocket URLs.
+ * has it, and WebSocket otherwise or when WebTransport doesn't connect in time. An address
+ * without a scheme, such as `localhost:8080`, is an `xconn://` URL. Other URLs are WebSocket URLs.
  */
 export async function connect(uri: string, realm: string, options: ClientOptions = {}): Promise<Session> {
+    if (!uri.includes("://")) {
+        if (!uri.startsWith("[") && uri.split(":").length > 2) {
+            throw new ProtocolError(`Put an IPv6 address in brackets, as in [::1]:8080: ${uri}`);
+        }
+
+        uri = `xconn://${uri}`;
+    }
+
     if (uri.startsWith("xconn://")) {
         return connectXConn(uri, realm, options);
     }

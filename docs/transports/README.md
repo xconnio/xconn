@@ -14,7 +14,8 @@ The client picks the best transport the router and the network allow:
 
 The client tries UDP first. If that hasn't connected within 300 ms, it tries TCP at the same
 address too, and uses whichever connects first. Some networks block UDP, so this keeps clients
-working there. Without a port, `xconn://` uses 443.
+working there. Without a port, `xconn://` uses 443. An address without a scheme, such as
+`localhost:8080`, is an `xconn://` URL. Put an IPv6 address in brackets, as in `[::1]:8080`.
 
 On TCP, `xconn://` uses TLS. A loopback host, `localhost` or an address such as `127.0.0.1`,
 is the exception: its traffic never leaves your computer, so the client also accepts plaintext

@@ -49,7 +49,14 @@ impl Trust {
         serializer: Box<dyn Serializer>,
         authenticator: Box<dyn ClientAuthenticator>,
     ) -> Result<Session> {
-        let url = Url::parse(uri)?;
+        // An address without a scheme, such as localhost:8080, is an xconn:// URL.
+        let url = if uri.contains("://") {
+            Url::parse(uri)?
+        } else if !uri.starts_with('[') && uri.matches(':').count() > 1 {
+            return Err(format!("Put an IPv6 address in brackets, as in [::1]:8080: {uri}").into());
+        } else {
+            Url::parse(&format!("xconn://{uri}"))?
+        };
         let secure = matches!(url.scheme(), "xconn" | "quic" | "https" | "rss" | "wss" | "yamuxs");
         if self.cert_hash.is_some() && url.scheme() != "https" {
             return Err("--cert-hash requires an https:// WebTransport URL".into());
