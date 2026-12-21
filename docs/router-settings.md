@@ -26,7 +26,7 @@ A port conflict can still prevent startup.
 | `listen` | Required | Define at least one listener. |
 | `realms` | Required | Define at least one realm. With `management` enabled, `realms: {}` is valid. |
 | `tls` | No shared certificate | Set `cert` and `key` to PEM file paths. |
-| `loglevel` | `info` | Choose `trace`, `debug`, `info`, `warn` or `error`. Override with `xconn serve --log-level debug`. |
+| `loglevel` | `info` | Choose `trace`, `debug`, `info`, `warn` or `error`. `debug` adds the router's own details, and `trace` adds output from every library. Override with `xconn serve --log-level debug`. |
 | `clients` | [Default limits](#client-limits) | Control handshakes, queues and timeouts. |
 | `management` | Disabled | Define management `roles` and `users`. [Remote configuration](management.md#manage-configuration-over-wamp) requires `runtime_config: true`. |
 | `iam` | Disabled | Configure the [account service](https://github.com/xconnio/xconn/blob/main/crates/xconn/CLI.md#accounts). |
