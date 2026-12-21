@@ -46,6 +46,14 @@ An `xconn://` URL needs UDP for QUIC or WebTransport, and TCP for the fallback, 
 address. When both fail, the error names each one. If only TCP connects, the client still
 works, but UDP is blocked somewhere between the client and the router.
 
+To see each step of the connection, add `-v` to the client command. It prints the URL,
+how the certificate is trusted, each address tried and why it failed, and the transport and
+session the client joined with. Add `-vv` for debug output from every library.
+
+```sh
+xconn call com.example.echo hello -v
+```
+
 ## Certificate verification failed
 
 Use `wss://` for WebSocket over TLS. Check that the hostname in the URL

@@ -83,6 +83,11 @@ unless you pass `--ca-cert`. Use `--ca-cert <PEM>`
 to trust an additional certificate. For WebTransport, you can instead verify a
 certificate using its base64-encoded SHA-256 fingerprint with `--cert-hash`.
 
+Add `-v` to a client command to print connection details to stderr: the URL, how
+the certificate is trusted, each address tried and why it failed, and the
+transport, session ID, authid, authrole and authmethod it joined with. `-vv`
+adds debug output from every library, and `-vvv` trace output.
+
 ### Scripting
 
 `call`, `register`, and `subscribe` write JSON objects to stdout. Objects may

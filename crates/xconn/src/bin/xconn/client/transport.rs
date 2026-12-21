@@ -65,6 +65,19 @@ impl Trust {
         let tls = (secure && self.cert_hash.is_none() && !library_trust)
             .then(|| self.checked_tls())
             .transpose()?;
+        let mut shown = url.clone();
+        let _ = shown.set_password(None);
+        tracing::debug!("Connecting to {shown}");
+        tracing::debug!(
+            "Trust: {}",
+            match (&self.cert_hash, &self.ca_cert) {
+                (Some(_), _) => "the certificate with the --cert-hash fingerprint".to_owned(),
+                _ if !secure => "none, the URL is not encrypted".to_owned(),
+                _ if library_trust => "any certificate, the host is loopback".to_owned(),
+                (_, Some(path)) => format!("system certificate authorities and {}", path.display()),
+                (_, None) => "system certificate authorities".to_owned(),
+            }
+        );
         let check = tls.as_ref().map(|(_, check)| check.clone());
         let result = tokio::time::timeout(
             Duration::from_secs(20),

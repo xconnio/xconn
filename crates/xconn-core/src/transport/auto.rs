@@ -58,7 +58,13 @@ pub(crate) async fn connect_uri(
             let failure = match handshake.join_answered(realm, serializer.clone(), auth).await {
                 Ok(session) => return Ok(session),
                 Err(failure) if failure.answered => return Err(failure.error),
-                Err(failure) => failure.error,
+                Err(failure) => {
+                    tracing::debug!(
+                        "xconn: TCP peer is not a WAMP router ({}); waiting for QUIC",
+                        failure.error
+                    );
+                    failure.error
+                }
             };
             // Something that isn't a WAMP router took the TCP connection. QUIC may still connect.
             match quic {
@@ -86,9 +92,15 @@ async fn connect<'a>(
     let quic_error = tokio::select! {
         result = &mut quic => match result {
             Ok(connection) => return Ok(Transport::Quic(connection)),
-            Err(error) => Some(error),
+            Err(error) => {
+                tracing::debug!("xconn: QUIC on UDP failed ({error}); trying yamux on TCP");
+                Some(error)
+            }
         },
-        _ = tokio::time::sleep(FALLBACK_DELAY) => None,
+        _ = tokio::time::sleep(FALLBACK_DELAY) => {
+            tracing::debug!("xconn: QUIC has not connected after {FALLBACK_DELAY:?}; trying yamux on TCP too");
+            None
+        }
     };
 
     let tcp = tcp(host, port, Arc::new(tls), allow_plaintext, codec);
@@ -131,16 +143,31 @@ async fn tcp(
         .map_err(|e| Error::new(e.to_string()))?;
     let secure = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await;
     match secure {
-        Ok(stream) => yamux::handshake(Box::new(stream), codec).await,
-        Err(_) if allow_plaintext => yamux::handshake(Box::new(tcp_stream(host, port).await?), codec).await,
-        Err(error) => Err(Error::new(error.to_string())),
+        Ok(stream) => {
+            tracing::debug!("xconn: yamux on TCP connected with TLS");
+            yamux::handshake(Box::new(stream), codec).await
+        }
+        Err(error) if allow_plaintext => {
+            tracing::debug!("xconn: TLS on TCP failed ({error}); trying plaintext on the loopback host");
+            yamux::handshake(Box::new(tcp_stream(host, port).await?), codec).await
+        }
+        Err(error) => {
+            tracing::debug!("xconn: TLS on TCP failed: {error}");
+            Err(Error::new(error.to_string()))
+        }
     }
 }
 
 async fn tcp_stream(host: &str, port: u16) -> Result<tokio::net::TcpStream, Error> {
     let stream = tokio::net::TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port))
         .await
-        .map_err(|e| Error::new(e.to_string()))?;
+        .map_err(|e| {
+            tracing::debug!("xconn: TCP to {host}:{port} failed: {e}");
+            Error::new(e.to_string())
+        })?;
+    if let Ok(address) = stream.peer_addr() {
+        tracing::debug!("xconn: TCP connected to {address}");
+    }
     stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
     Ok(stream)
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     future::ready,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     ops::Range,
     sync::Arc,
     time::Instant,
@@ -27,9 +27,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Args)]
 pub struct Connection {
-    /// Print the selected transport to standard error.
-    #[arg(long)]
-    show_transport: bool,
+    /// Print connection details to standard error. Repeat for debug output from all libraries.
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
     /// Router URL.
     #[arg(long, default_value = "xconn://localhost:8080")]
     url: String,
@@ -88,6 +88,7 @@ impl Connection {
             Box::new(AnonymousAuthenticator::new(authid, extra))
         };
 
+        tracing::debug!("Serializer: {}", self.serializer.to_ascii_lowercase());
         self.trust
             .connect(&self.url, &self.realm, serializer, authenticator)
             .await
@@ -254,6 +255,9 @@ pub fn run(
         sessions: 1,
         max_concurrent_sessions: 1,
     });
+    if connection.verbose > 0 {
+        init_logging(connection.verbose)?;
+    }
     // Keep the WebSocket reader and caller on the same thread to avoid cross-worker wakeups.
     let mut runtime = if sessions.sessions == 1
         && matches!(operation, Operation::Call { in_flight, quiet: true, .. } if in_flight > 1)
@@ -267,6 +271,32 @@ pub fn run(
         .enable_all()
         .build()?
         .block_on(run_sessions(connection, operation, sessions))
+}
+
+/// `-v` shows the CLI's connection details and the connect steps of xconn-core.
+/// `-vv` shows debug output from every library, and `-vvv` trace output.
+fn init_logging(verbose: u8) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use tracing_subscriber::{
+        filter::{LevelFilter, Targets},
+        fmt::time::Uptime,
+        layer::SubscriberExt,
+        util::SubscriberInitExt,
+    };
+    let filter = match verbose {
+        1 => Targets::new()
+            .with_target("xconn", LevelFilter::DEBUG)
+            .with_target("xconn_core", LevelFilter::DEBUG),
+        2 => Targets::new().with_default(LevelFilter::DEBUG),
+        _ => Targets::new().with_default(LevelFilter::TRACE),
+    };
+    let output = tracing_subscriber::fmt::layer()
+        .with_timer(Uptime::default())
+        .with_level(verbose > 1)
+        .with_target(verbose > 1)
+        .with_ansi(io::stderr().is_terminal())
+        .with_writer(io::stderr);
+    tracing_subscriber::registry().with(filter).with(output).try_init()?;
+    Ok(())
 }
 
 async fn run_sessions(
@@ -339,16 +369,25 @@ async fn run_session(
         operation,
         Operation::Call { time: true, .. } | Operation::Publish { time: true, .. }
     );
-    let start = timed.then(Instant::now);
+    let started = Instant::now();
+    let start = timed.then_some(started);
     let session = tokio::select! {
         result = connection.connect() => result?,
         _ = stop.changed() => return Ok(None),
     };
     let connected = timed.then(Instant::now);
-    if connection.show_transport
-        && let Some(transport) = session.transport()
-    {
-        eprintln!("Connected over {transport}");
+    if connection.verbose > 0 {
+        let details = session.details();
+        tracing::debug!(
+            "Joined realm {} over {} in {:.1?} as session {} (authid {:?}, authrole {:?}, authmethod {:?})",
+            details.realm(),
+            session.transport().unwrap_or("an unknown transport"),
+            started.elapsed(),
+            details.id(),
+            details.authid(),
+            details.auth_role(),
+            details.auth_method(),
+        );
     }
     let result = tokio::select! {
         Some(error) = output_errors.recv() => Err(error.into()),

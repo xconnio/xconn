@@ -30,8 +30,9 @@ report `quic` or `yamux`. Browsers report `webtransport`, `yamux` for Yamux over
 or `websocket` for standard WAMP over WebSocket. Only the first two carry RPC byte streams.
 
 With the [example service](../rpc.md#register-a-procedure) running, use
-`xconn call com.example.greet World --show-transport`. The CLI prints a line such as
-`Connected over quic` to standard error and the call result to standard output.
+`xconn call com.example.greet World -v`. The CLI prints connection details, including a line
+such as `Joined realm realm1 over quic`, to standard error and the call result to standard
+output.
 
 ## Configure trust in Rust
 
