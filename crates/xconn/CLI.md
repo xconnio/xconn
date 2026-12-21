@@ -73,7 +73,8 @@ then pass `--authid <ID> --private-key-file my-key` to a client command.
 
 An `xconn://` URL tries QUIC first and falls back to Yamux on TCP at the same
 address when QUIC hasn't connected within 300 ms. Without a port it uses 443.
-TCP uses TLS, but a loopback host such as `localhost` may also use plaintext.
+TCP uses TLS, but a loopback host such as `localhost` may also use plaintext. A
+`--url` without a scheme, such as `localhost:8080`, is an `xconn://` URL.
 
 The client uses system certificate trust with `wss://`, `rss://`,
 `yamuxs://`, `quic://`, `xconn://` and WebTransport (`https://`). With `xconn://`,

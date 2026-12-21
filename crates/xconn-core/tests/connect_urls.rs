@@ -235,6 +235,33 @@ async fn xconn_url_rejects_a_path() {
 }
 
 #[tokio::test]
+async fn an_address_without_a_scheme_is_an_xconn_url() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let server = quic::Listener::bind(router(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        for address in [
+            format!("127.0.0.1:{}", server.local_addr.port()),
+            format!("localhost:{}", server.local_addr.port()),
+        ] {
+            let session = Client::default().connect(&address, "realm1").await.unwrap();
+            call_self(&session).await;
+            session.leave().await.unwrap();
+        }
+        let ipv6 = quic::Listener::bind(router(), "[::1]:0".parse().unwrap()).await;
+        if let Ok(ipv6) = ipv6 {
+            let address = format!("[::1]:{}", ipv6.local_addr.port());
+            let session = Client::default().connect(&address, "realm1").await.unwrap();
+            call_self(&session).await;
+        }
+        let error = Client::default().connect("::1:8080", "realm1").await.err().unwrap();
+        assert!(error.to_string().contains("in brackets"), "{error}");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn idle_url_sessions_outlast_the_quic_idle_timeout() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let quic = quic::Listener::bind(router(), "127.0.0.1:0".parse().unwrap())

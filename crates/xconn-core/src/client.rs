@@ -43,6 +43,19 @@ impl Client {
     }
 
     async fn connect_inner(self, uri: &str, realm: &str) -> Result<Session, Error> {
+        // An address without a scheme, such as localhost:8080, is an xconn:// URL.
+        let with_scheme;
+        let uri = if uri.contains("://") {
+            uri
+        } else {
+            if !uri.starts_with('[') && uri.matches(':').count() > 1 {
+                return Err(Error::new(format!(
+                    "put an IPv6 address in brackets, as in [::1]:8080: {uri}"
+                )));
+            }
+            with_scheme = format!("xconn://{uri}");
+            &with_scheme
+        };
         if uri.starts_with("xconn://") {
             #[cfg(all(feature = "quic", feature = "yamux"))]
             return crate::transport::auto::connect_uri(uri, realm, self.serializer, self.authenticator).await;

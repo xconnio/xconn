@@ -343,6 +343,21 @@ async fn xconn_router_initializes_validates_and_starts() {
         caller.call("echo").arg(1).send().await.unwrap().args.unwrap(),
         vec![Value::Int(1)]
     );
+    // An address without a scheme is an xconn:// URL.
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+        .args([
+            "call",
+            "echo",
+            "2",
+            "--realm",
+            "realm1",
+            "--url",
+            &format!("localhost:{port}"),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     child.kill().await.unwrap();
 }
 
