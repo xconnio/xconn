@@ -1,8 +1,6 @@
 import "dart:async";
 
-import "package:xconn/src/callbacks.dart";
 import "package:xconn/src/native.dart" as native;
-import "package:xconn/src/session.dart";
 
 final _finalizer = Finalizer<int>((handle) {
   native.execute("close", {"handle": handle});
@@ -36,34 +34,6 @@ abstract class NativeTransportResource {
   }
 }
 
-/// A transport attempt owns any native handle until delivered to its caller.
-Future<T> dialNative<T extends NativeTransportResource>(
-  String method,
-  Map<String, Object?> args,
-  Duration timeout,
-  T Function(Map<String, dynamic>) create,
-) {
-  if (timeout.isNegative) {
-    throw ArgumentError.value(timeout, "timeout", "must not be negative");
-  }
-  final operation = native.NativeOperation(method, {...args, "operation_timeout": seconds(timeout)});
-  T? resource;
-  var cancelled = false;
-  final future = operation.future.then((value) {
-    final response = fields(value);
-    if (cancelled) {
-      native.execute("close", {"handle": response["handle"]});
-      throw StateError("Connection attempt cancelled");
-    }
-    return resource = create(response);
-  });
-  return CancellableFuture<T>(future, () {
-    cancelled = true;
-    operation.cancel();
-    resource?.close().ignore();
-  });
-}
-
 // Future.timeout normally leaves its source running. A connect attempt owns native
 // resources, so direct timeouts must relinquish that ownership as well.
 class CancellableFuture<T> implements Future<T> {
@@ -95,11 +65,4 @@ class CancellableFuture<T> implements Future<T> {
       throw TimeoutException("Connection timed out", timeLimit);
     },
   );
-}
-
-/// A live session retains its transport even if the caller drops the parent variable.
-class NativeTransportSession extends Session {
-  NativeTransportSession(super.response, this.owner, {super.callbacks}) : super.fromNative();
-
-  final NativeTransportResource owner;
 }

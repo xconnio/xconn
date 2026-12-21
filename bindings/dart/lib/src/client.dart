@@ -134,7 +134,7 @@ class Client {
           Session.fromNative(response, callbacks: retained ? callbacks : null);
       attempt.session = session;
       if (_config.direct != null) {
-        if (const {"connect", "quic_session", "webtransport_session"}.contains(method)) {
+        if (method == "connect") {
           unawaited(_startDirect(session));
         } else {
           directFailed(session, "direct paths are not supported for this transport");

@@ -142,39 +142,26 @@ call `receive()` again to read from the same RPC. The timeout passed to `stream(
 limits the entire RPC. Use `await for` with `call.results()` to await work for each
 result before processing the next one.
 
-## QUIC
+## QUIC and WebTransport
+
+Connect with `xconn://host:port`, which uses QUIC and falls back to Yamux on TCP, or with
+`quic://host:port` or `https://host:port/path` for QUIC or WebTransport only:
 
 ```dart
-import 'package:xconn/quic.dart';
+import 'package:xconn/xconn.dart';
 
-final connection = await QUICConnection.connect('host:443', serverName: 'host');
+final session = await connectAnonymous('xconn://host:443', 'realm');
 
 try {
-  final session = await connection.openSession('realm');
-
-  try {
-    print((await session.call('echo').arg('hello').send()).args);
-  } finally {
-    await session.close();
-  }
+  print((await session.call('echo').arg('hello').send()).args);
 } finally {
-  await connection.close();
+  await session.close();
 }
 ```
 
-TLS verifies the hostname and system roots, or an explicit DER `certificate`.
-Pass `verifyPeerCertificate` to verify the server yourself instead, for example by
-pinning a self-signed certificate's SHA-256; it receives the DER chain, leaf first.
-Every session can offer and receive RPC streams. Share connections only among
-mutually trusted sessions. Raw streams are reserved. Closing one WAMP session
-leaves its siblings open.
-
-## WebTransport
-
-Import `package:xconn/webtransport.dart` and use
-`WebTransportConnection.connect('https://host:443/xconn')`. The connection exposes
-`openSession`, RPC streams and `close`, like QUIC. Rust verifies
-the server identity using system roots or an explicit DER `certificate`.
+A client trusts any certificate from a loopback host such as `localhost`. For another host,
+Rust checks the certificate against the system's certificate authorities. Every session can
+offer and receive RPC streams.
 
 ## WebRTC
 

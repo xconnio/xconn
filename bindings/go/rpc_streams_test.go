@@ -3,8 +3,6 @@ package xconn_test
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"net"
 	"path/filepath"
@@ -78,16 +76,13 @@ func rpcStreamSessions(t *testing.T, transport string) (context.Context, *api.Se
 	}
 	listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
 	require.NoError(t, err)
-	connect := func() *api.Session {
-		connection, dialErr := api.DialQUIC(ctx, listener.Address, "localhost", listener.Certificate)
-		require.NoError(t, dialErr)
-		t.Cleanup(func() { _ = connection.Close() })
-		session, joinErr := connection.OpenSession(ctx, "streams", nil)
-		require.NoError(t, joinErr)
+	connect := func(url string) *api.Session {
+		session, connectErr := api.ConnectAnonymous(ctx, url, "streams")
+		require.NoError(t, connectErr)
 		t.Cleanup(func() { _ = session.Close() })
 		return session
 	}
-	backend := connect()
+	backend := connect("quic://" + listener.Address)
 	if transport == "webtransport" {
 		tlsConfig, _, tlsErr := api.GenerateWebTransportTLSConfig()
 		require.NoError(t, tlsErr)
@@ -95,21 +90,9 @@ func rpcStreamSessions(t *testing.T, transport string) (context.Context, *api.Se
 		t.Cleanup(func() { _ = server.Close() })
 		web, listenErr := server.ListenWebTransport(ctx, "127.0.0.1:0", "/wamp", tlsConfig.Certificates[0])
 		require.NoError(t, listenErr)
-		certificate, parseErr := x509.ParseCertificate(web.Certificate)
-		require.NoError(t, parseErr)
-		roots := x509.NewCertPool()
-		roots.AddCert(certificate)
-		connection, dialErr := api.DialWebTransport(ctx, "https://"+web.Address+"/wamp", &tls.Config{
-			RootCAs: roots, MinVersion: tls.VersionTLS13,
-		})
-		require.NoError(t, dialErr)
-		t.Cleanup(func() { _ = connection.Close() })
-		caller, joinErr := connection.OpenSession(ctx, "streams", nil)
-		require.NoError(t, joinErr)
-		t.Cleanup(func() { _ = caller.Close() })
-		return ctx, backend, caller
+		return ctx, backend, connect("https://" + web.Address + "/wamp")
 	}
-	return ctx, backend, connect()
+	return ctx, backend, connect("quic://" + listener.Address)
 }
 
 func TestRPCStreamUploadUsesTheOrdinaryArgumentIndex(t *testing.T) {
@@ -432,52 +415,4 @@ func TestRPCStreamsPreserveMultiplePositionalStreams(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestEverySessionOnAQUICConnectionCarriesRPCStreams(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	router, err := api.NewRouter(nil)
-	require.NoError(t, err)
-	t.Cleanup(router.Close)
-	require.NoError(t, router.AddRealm("streams", &api.RealmConfig{Roles: []api.RealmRole{{
-		Name: "anonymous", Permissions: []api.Permission{{
-			URI: "app.", MatchPolicy: "prefix", AllowCall: true, AllowRegister: true,
-		}},
-	}}}))
-	listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
-	require.NoError(t, err)
-	connection, err := api.DialQUIC(ctx, listener.Address, "localhost", listener.Certificate)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = connection.Close() })
-	primary, err := connection.OpenSession(ctx, "streams", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = primary.Close() })
-	secondary, err := connection.OpenSession(ctx, "streams", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = secondary.Close() })
-	require.NoError(t, primary.Register("app.upload", func(_ context.Context, inv *api.Invocation) *api.Result {
-		stream, openErr := inv.ArgStream(0)
-		if openErr != nil {
-			return api.NewResultError("app.bad_stream", openErr.Error())
-		}
-		defer func() { _ = stream.Close() }()
-		body, readErr := io.ReadAll(stream)
-		if readErr != nil {
-			return api.NewResultError("app.read_failed", readErr.Error())
-		}
-		return api.NewResult(string(body))
-	}).SendContext(ctx).Err)
-	source := &streamFile{Reader: bytes.NewReader([]byte("input"))}
-	result := secondary.Call("app.upload").Arg(api.ReadStream(source)).SendContext(ctx)
-	require.NoError(t, result.Err)
-	require.Equal(t, "input", result.ArgStringOr(0, ""))
-	require.EqualValues(t, 1, source.closed.Load())
-	caller, err := api.ConnectInMemory(router, "streams")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = caller.Close() })
-	result = caller.Call("app.upload").
-		Arg(api.ReadStream(io.NopCloser(bytes.NewBufferString("input")))).SendContext(ctx)
-	require.NoError(t, result.Err)
-	require.Equal(t, "input", result.ArgStringOr(0, ""))
 }

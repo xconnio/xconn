@@ -31,12 +31,7 @@ func TestQUICOriginalGoInterop(t *testing.T) {
 		defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
 		var addresses map[string]string
 		require.NoError(t, json.NewDecoder(stdout).Decode(&addresses))
-		certificate, err := hex.DecodeString(addresses["quic_cert"])
-		require.NoError(t, err)
-		connection, err := xconn.DialQUIC(ctx, addresses["quic"], "localhost", certificate)
-		require.NoError(t, err)
-		defer connection.Close()
-		_, err = connection.OpenSession(ctx, "realm", nil)
+		_, err = xconn.ConnectAnonymous(ctx, "quic://"+addresses["quic"], "realm")
 		require.Error(t, err, "legacy RawSocket peer accepted a multiplexed session")
 	})
 	t.Run("Go client to Rust server", func(t *testing.T) {

@@ -1,33 +1,22 @@
-//! WebTransport handles reuse the bounded native stream I/O adapter.
+//! WebTransport listeners. Clients connect through the main connect API.
 use crate::{
     ByteArray, Result, Value,
-    callbacks::{authenticator, codec, server_router},
-    quic::HostVerification,
-    resources::{ForeignSession, Output, Resource as BridgeResource, get_resource},
-    tls::{self, Trust},
-    values::{handle_field, session_fields, string_field},
+    callbacks::server_router,
+    resources::{Output, Resource as BridgeResource},
+    values::string_field,
 };
 use std::{collections::HashMap, sync::Arc};
-use xconn::webtransport::{Connection, Listener};
+use xconn::webtransport::Listener;
 
 pub(super) enum Resource {
-    Connection(Arc<Connection>),
     Listener(Arc<Listener>),
 }
 
 impl Resource {
     pub(super) fn close(&self) {
         match self {
-            Self::Connection(connection) => connection.close(),
             Self::Listener(listener) => listener.close(),
         }
-    }
-}
-
-fn connection(handle: u64) -> Result<Arc<Connection>> {
-    match get_resource(handle)?.as_ref() {
-        BridgeResource::WebTransport(Resource::Connection(connection)) => Ok(connection.clone()),
-        _ => Err("expected WebTransport connection".into()),
     }
 }
 
@@ -70,57 +59,6 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
                 BridgeResource::WebTransport(Resource::Listener(Arc::new(listener))),
                 fields,
             ))
-        }
-        "webtransport_dial" => {
-            let trust = if fields.get("verify_server") == Some(&Value::Bool(true)) {
-                if let Some(Value::Bytes(certificate)) = fields.get("certificate") {
-                    Trust::Certificates(vec![rustls::pki_types::CertificateDer::from(certificate.0.clone())])
-                } else {
-                    Trust::System
-                }
-            } else {
-                // The existing Go adapter verifies this captured chain itself.
-                Trust::Host(Arc::new(HostVerification::new()))
-            };
-            let tls = tls::client_config(trust)?;
-            let connected = Connection::connect_with_tls(&string_field(&fields, "url")?, tls)
-                .await
-                .map_err(|e| e.to_string())?;
-            let certificates = connected
-                .certificates
-                .into_iter()
-                .map(|cert| Value::Bytes(ByteArray(cert)))
-                .collect();
-            Ok(Output::resource(
-                BridgeResource::WebTransport(Resource::Connection(Arc::new(connected.connection))),
-                HashMap::from([
-                    ("certificates".into(), Value::List(certificates)),
-                    ("local_address".into(), Value::Str(connected.local_addr.to_string())),
-                    ("remote_address".into(), Value::Str(connected.remote_addr.to_string())),
-                ]),
-            ))
-        }
-        "webtransport_session" => {
-            let session = connection(handle_field(&fields, "handle")?)?
-                .open_session(
-                    &string_field(&fields, "realm")?,
-                    codec(&fields)?,
-                    authenticator(&fields)?,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            let fields = session_fields(session.details());
-            Ok(Output::resource(
-                BridgeResource::Session(Arc::new(ForeignSession::new(session))),
-                fields,
-            ))
-        }
-        "webtransport_open" | "webtransport_accept_remote" | "webtransport_accept" => {
-            Err("raw streams are reserved".into())
-        }
-        "webtransport_wait" => {
-            connection(handle_field(&fields, "handle")?)?.connection.closed().await;
-            Ok(Output::plain(Value::Null))
         }
         _ => Err(format!("unknown WebTransport operation {method}")),
     }

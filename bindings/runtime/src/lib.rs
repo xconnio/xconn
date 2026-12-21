@@ -11,8 +11,6 @@ mod router;
 mod services;
 #[cfg(feature = "quic")]
 mod streams;
-#[cfg(feature = "quic")]
-mod tls;
 mod values;
 #[cfg(feature = "webtransport")]
 mod webtransport;

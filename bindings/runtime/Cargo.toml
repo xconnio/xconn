@@ -10,7 +10,7 @@ publish = false
 default = []
 rpc-streams = ["quic", "xconn/rpc-streams", "xconn-webrtc?/rpc-streams"]
 yamux = ["xconn/yamux", "dep:rustls"]
-quic = ["xconn/quic", "dep:quinn", "dep:rustls", "dep:rustls-native-certs"]
+quic = ["xconn/quic", "dep:rustls"]
 webtransport = ["quic", "xconn/webtransport"]
 webrtc = ["dep:xconn-webrtc", "xconn-webrtc/services"]
 
@@ -23,10 +23,7 @@ hex = "0.4"
 base64 = "0.23"
 xconn-webrtc = { path = "../../crates/xconn-webrtc", optional = true }
 
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
-
-rustls-native-certs = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-std"] }
@@ -38,5 +35,3 @@ time = "0.3"
 name = "transport_peer"
 required-features = ["quic", "webtransport", "webrtc"]
 
-[target.'cfg(target_os = "ios")'.dependencies]
-rustls-platform-verifier = "0.7"

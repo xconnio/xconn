@@ -7,9 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"math/big"
-	"net"
 	"testing"
 	"time"
 
@@ -18,7 +16,7 @@ import (
 	xconn "github.com/xconnio/xconn/bindings/go"
 )
 
-func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
+func TestQUICListenerServesURLSessions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	router, err := xconn.NewRouter(nil)
@@ -33,20 +31,9 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 	listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
-	_, err = xconn.DialQUIC(ctx, listener.Address, "wrong.example", listener.Certificate)
-	require.Error(t, err, "TLS must reject a mismatched server name")
-	connection, err := xconn.DialQUIC(ctx, listener.Address, "localhost", listener.Certificate)
+	session, err := xconn.ConnectAnonymous(ctx, "quic://"+listener.Address, "quic")
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, connection.Close()) })
-	session, err := connection.OpenSession(ctx, "quic", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, session.Close()) })
-	accepted, identity, err := listener.AcceptConnection(ctx)
-	require.NoError(t, err)
-	require.Equal(t, session.ID(), identity.ID())
-	t.Cleanup(func() { _ = session.Close(); require.NoError(t, accepted.Close()) })
-	_, err = accepted.OpenStream(ctx)
-	require.ErrorContains(t, err, "raw streams are reserved")
+	t.Cleanup(func() { _ = session.Close() })
 
 	require.NoError(
 		t,
@@ -57,13 +44,7 @@ func TestQUICSessionsAndAuthenticatedStreams(t *testing.T) {
 	response := session.Call("test.echo").Arg("hello").SendContext(ctx)
 	require.NoError(t, response.Err)
 	require.Equal(t, "hello", response.ArgStringOr(0, ""))
-
-	_, err = connection.OpenStream(ctx)
-	require.ErrorContains(t, err, "raw streams are reserved")
-	require.NoError(t, session.Call("test.echo").SendContext(ctx).Err)
 	require.NoError(t, session.Close())
-	require.NoError(t, connection.Close())
-	require.NoError(t, accepted.Wait(ctx))
 }
 
 func TestQUICSuppliedCertificate(t *testing.T) {
@@ -81,16 +62,17 @@ func TestQUICSuppliedCertificate(t *testing.T) {
 	router, err := xconn.NewRouter(nil)
 	require.NoError(t, err)
 	defer router.Close()
+	require.NoError(t, router.AddRealm("realm", nil))
 	listener, err := router.ListenQUICWithCertificate(ctx, "127.0.0.1:0", tls.Certificate{
 		Certificate: [][]byte{der}, PrivateKey: key,
 	})
 	require.NoError(t, err)
 	defer listener.Close()
 	require.Equal(t, der, listener.Certificate)
-	connection, err := xconn.DialQUIC(ctx, listener.Address, "edge.example", der)
+	// Clients trust any certificate on a loopback address.
+	session, err := xconn.ConnectAnonymous(ctx, "quic://"+listener.Address, "realm")
 	require.NoError(t, err)
-	require.NoError(t, connection.Close())
-	require.NoError(t, connection.Wait(ctx))
+	require.NoError(t, session.Close())
 	wrongKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	_, err = router.ListenQUICWithCertificate(ctx, "127.0.0.1:0", tls.Certificate{
@@ -99,44 +81,8 @@ func TestQUICSuppliedCertificate(t *testing.T) {
 	require.Error(t, err, "a mismatched certificate and private key must be rejected")
 }
 
-func TestQUICTLSCallbacksAndDNS(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	router, err := xconn.NewRouter(nil)
-	require.NoError(t, err)
-	defer router.Close()
-	listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
-	certificate, err := x509.ParseCertificate(listener.Certificate)
-	require.NoError(t, err)
-	roots := x509.NewCertPool()
-	roots.AddCert(certificate)
-	verified := false
-	config := &tls.Config{
-		MinVersion: tls.VersionTLS13, ServerName: "localhost", RootCAs: roots,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			verified = state.HandshakeComplete && len(state.VerifiedChains) == 1 && state.ServerName == "localhost"
-			return nil
-		},
-	}
-	_, port, err := net.SplitHostPort(listener.Address)
-	require.NoError(t, err)
-	connection, err := xconn.DialQUICWithTLS(ctx, net.JoinHostPort("localhost", port), config)
-	require.NoError(t, err)
-	require.True(t, verified)
-	require.NoError(t, connection.Close())
-	config.VerifyConnection = func(tls.ConnectionState) error { return errors.New("pin rejected") }
-	_, err = xconn.DialQUICWithTLS(ctx, listener.Address, config)
-	require.ErrorContains(t, err, "pin rejected")
-	config.VerifyConnection = nil
-	config.ServerName = "wrong.example"
-	_, err = xconn.DialQUICWithTLS(ctx, listener.Address, config)
-	require.Error(t, err)
-}
-
-func TestQUICIdleConnectionRemainsAlive(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+func TestQUICIdleSessionRemainsAlive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	router, err := xconn.NewRouter(nil)
 	require.NoError(t, err)
@@ -145,15 +91,12 @@ func TestQUICIdleConnectionRemainsAlive(t *testing.T) {
 	listener, err := router.ListenQUIC(ctx, "127.0.0.1:0")
 	require.NoError(t, err)
 	defer listener.Close()
-	connection, err := xconn.DialQUIC(ctx, listener.Address, "localhost", listener.Certificate)
-	require.NoError(t, err)
-	defer connection.Close()
-	session, err := connection.OpenSession(ctx, "idle", nil)
+	session, err := xconn.ConnectAnonymous(ctx, "quic://"+listener.Address, "idle")
 	require.NoError(t, err)
 	defer session.Close()
 	// Exceed QUIC's default 30-second idle timeout without sending WAMP traffic.
-	idle, stop := context.WithTimeout(ctx, 35*time.Second)
-	defer stop()
-	require.ErrorIs(t, connection.Wait(idle), context.DeadlineExceeded)
+	time.Sleep(35 * time.Second)
 	require.True(t, session.Connected())
+	// A WAMP error is a reply from the router, so the connection is open.
+	require.ErrorContains(t, session.Call("idle.missing").SendContext(ctx).Err, "wamp.error.")
 }
