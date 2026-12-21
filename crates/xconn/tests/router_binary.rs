@@ -356,7 +356,7 @@ async fn xconn_router_initializes_validates_and_starts() {
         .args([
             "call",
             "echo",
-            "--show-transport",
+            "-v",
             "2",
             "--realm",
             "realm1",
@@ -366,7 +366,8 @@ async fn xconn_router_initializes_validates_and_starts() {
         .output()
         .await
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "Connected over quic");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Joined realm realm1 over quic in "), "{stderr}");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     child.kill().await.unwrap();
 }

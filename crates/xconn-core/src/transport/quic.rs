@@ -99,11 +99,16 @@ impl Connection {
         let bind = if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
         let mut endpoint = super::udp::endpoint(bind.parse().unwrap(), None).map_err(|e| Error::new(e.to_string()))?;
         endpoint.set_default_client_config(config);
+        tracing::debug!("QUIC: connecting to {addr}");
         let connection = endpoint
             .connect(addr, name)
             .map_err(|e| Error::new(e.to_string()))?
             .await
-            .map_err(|e| Error::new(e.to_string()))?;
+            .map_err(|e| {
+                tracing::debug!("QUIC: {addr} failed: {e}");
+                Error::new(e.to_string())
+            })?;
+        tracing::debug!("QUIC: connected to {addr}");
         Ok(Self {
             #[cfg(feature = "rpc-streams")]
             streams: crate::stream_ids::Streams::client(
