@@ -13,7 +13,7 @@ the listeners and services used by the executable.
 | `xconn register example.echo` | `xconn call example.echo 42 --kwarg ready=true` |
 | `xconn subscribe example.events` | `xconn publish example.events hello` |
 
-The client defaults to `ws://localhost:8080`, realm `realm1`, and MessagePack.
+The client defaults to `xconn://localhost:8080`, realm `realm1`, and MessagePack.
 Change these with `--url`, `--realm`, and `--serializer`. Run a command with
 `--help` to see all its options.
 
