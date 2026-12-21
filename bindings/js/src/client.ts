@@ -23,6 +23,8 @@ export interface ClientOptions {
     closeTimeout?: number;
     signal?: AbortSignal;
     webSocketFactory?: (uri: string, protocols: string[]) => WebSocket;
+    /** Trust a WebTransport certificate by its SHA-256 hash, as `new WebTransport()` does. */
+    serverCertificateHashes?: WebTransportHash[];
 }
 
 export class Client {
@@ -36,7 +38,8 @@ export class Client {
 /**
  * Connect and join `realm`. An `xconn://host[:port]` URL uses WebTransport where the browser
  * has it, and WebSocket otherwise or when WebTransport doesn't connect in time. An address
- * without a scheme, such as `localhost:8080`, is an `xconn://` URL. Other URLs are WebSocket URLs.
+ * without a scheme, such as `localhost:8080`, is an `xconn://` URL. An `https://` URL uses
+ * WebTransport only. Other URLs are WebSocket URLs.
  */
 export async function connect(uri: string, realm: string, options: ClientOptions = {}): Promise<Session> {
     if (!uri.includes("://")) {
@@ -49,6 +52,10 @@ export async function connect(uri: string, realm: string, options: ClientOptions
 
     if (uri.startsWith("xconn://")) {
         return connectXConn(uri, realm, options);
+    }
+
+    if (uri.startsWith("https://")) {
+        return connectWebTransport(uri, realm, options);
     }
 
     return connectPeer((serializer, signal) => webSocketPeer(uri, serializer, signal, options), realm, options);
@@ -89,6 +96,25 @@ async function webSocketPeer(
 
         throw error;
     }
+}
+
+function connectWebTransport(uri: string, realm: string, options: ClientOptions): Promise<Session> {
+    let streams: MultiplexedStreams | undefined;
+    return connectPeer(
+        async (serializer, signal) => {
+            const connected = await WebTransportConnection.connectPeer(
+                uri,
+                { serverCertificateHashes: options.serverCertificateHashes, connectTimeout: 0 },
+                serializer,
+                signal,
+            );
+            streams = connected.streams;
+            return connected.peer;
+        },
+        realm,
+        options,
+        (base, config) => new Session(base, { ...config, streamOpener: streams }),
+    );
 }
 
 interface Connected {
@@ -157,9 +183,9 @@ async function race(
 
     try {
         const overWebTransport = (async () => {
-            const serverCertificateHashes = loopback
-                ? await certificateHashes(authority, webTransport.signal)
-                : undefined;
+            const serverCertificateHashes =
+                options.serverCertificateHashes ??
+                (loopback ? await certificateHashes(authority, webTransport.signal) : undefined);
             return WebTransportConnection.connectPeer(
                 `https://${authority}/xconn`,
                 { serverCertificateHashes, connectTimeout: 0 },

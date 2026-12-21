@@ -1,8 +1,8 @@
 import { check } from "./helpers.mjs";
 import { exerciseRPCStreams } from "./rpc-streams.mjs";
 
-export async function exerciseWebTransport(api, peer, variant) {
-    const buffered = new api.ByteStream({
+export async function exerciseWebTransport(api, ByteStream, peer, variant) {
+    const buffered = new ByteStream({
         readable: new ReadableStream({ start: (controller) => controller.enqueue(Uint8Array.of(1, 128, 1, 42)) }),
         writable: new WritableStream(),
     });
@@ -16,32 +16,24 @@ export async function exerciseWebTransport(api, peer, variant) {
     const cert = Uint8Array.from(peer.webtransport_certificate.match(/../g), (v) => parseInt(v, 16));
     const hash = await globalThis.crypto.subtle.digest("SHA-256", cert);
     const options = { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }], connectTimeout: 5000 };
-    const invalid = new AbortController();
-    let listenersAdded = 0;
-    invalid.signal.addEventListener = () => listenersAdded++;
     try {
-        await api.WebTransportConnection.connect(peer.webtransport, {
-            ...options,
-            signal: invalid.signal,
-            connectTimeout: -1,
-        });
+        await api.connect(peer.webtransport, "realm", { ...options, connectTimeout: -1 });
         throw new Error("invalid WebTransport timeout was accepted");
     } catch (error) {
         check(error instanceof RangeError, "wrong error for invalid WebTransport timeout");
-        check(listenersAdded === 0, "invalid WebTransport timeout attached an abort listener");
     }
     const aborted = new AbortController();
     aborted.abort();
     let rejected = false;
     try {
-        await api.WebTransportConnection.connect(peer.webtransport, { ...options, signal: aborted.signal });
+        await api.connect(peer.webtransport, "realm", { ...options, signal: aborted.signal });
     } catch {
         rejected = true;
     }
     check(rejected, "pre-aborted WebTransport attempt succeeded");
     let untrusted = false;
     try {
-        await api.WebTransportConnection.connect(peer.webtransport, {
+        await api.connect(peer.webtransport, "realm", {
             connectTimeout: 1000,
             serverCertificateHashes: [{ algorithm: "sha-256", value: new Uint8Array(32) }],
         });
@@ -49,7 +41,6 @@ export async function exerciseWebTransport(api, peer, variant) {
         untrusted = true;
     }
     check(untrusted, "WebTransport accepted an incorrect certificate hash");
-    const connection = await api.WebTransportConnection.connect(peer.webtransport, options);
     const sessions = [];
     try {
         const serializers =
@@ -57,7 +48,7 @@ export async function exerciseWebTransport(api, peer, variant) {
                 ? [new api.JSONSerializer()]
                 : [new api.JSONSerializer(), new api.CBORSerializer(), new api.MsgPackSerializer()];
         for (const serializer of serializers) {
-            const session = await connection.openSession("realm", { serializer });
+            const session = await api.connect(peer.webtransport, "realm", { ...options, serializer });
             sessions.push(session);
             await exerciseRPCStreams(session);
             const large = "x".repeat(200000);
@@ -72,7 +63,7 @@ export async function exerciseWebTransport(api, peer, variant) {
             );
         }
         const subscriber = sessions[0];
-        const callee = await connection.openSession("realm");
+        const callee = await api.connect(peer.webtransport, "realm", options);
         sessions.push(callee);
         await exerciseRPCStreams(callee);
         const registration = await callee
@@ -97,14 +88,8 @@ export async function exerciseWebTransport(api, peer, variant) {
             "WebTransport progressive results failed",
         );
         await progressive.unregister();
-        await subscriber.close();
-        check(
-            (await callee.call("echo").arg("sibling").send()).args[0] === "sibling",
-            "closing a session closed its connection",
-        );
         return { codecs: serializers.length, concurrentRPC: true, callee: true, rpcStreams: true, abort: true };
     } finally {
         await Promise.allSettled(sessions.map((s) => s.close()));
-        await connection.close();
     }
 }

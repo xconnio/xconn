@@ -1,12 +1,10 @@
-import type { ClientOptions } from "./client.js";
 import { ProtocolError } from "./exception.js";
 import { getNative, rustCall } from "./native.js";
-import { connectPeer, payloadBytes } from "./peer.js";
+import { payloadBytes } from "./peer.js";
 import type { MessagePeer } from "./peer.js";
 import { getSubProtocol } from "./serializers.js";
 import type { Payload, Serializer } from "./serializers.js";
 import { IncomingStream, MultiplexedStreams } from "./rpc-streams.js";
-import { Session } from "./session.js";
 import { abortable, timeoutValue } from "./util.js";
 import type { RawSocketFraming } from "./wasm/xconn_browser.js";
 
@@ -184,7 +182,7 @@ class RawSocketPeer implements MessagePeer {
     }
 }
 
-/** Browser QUIC connectivity uses HTTP/3 WebTransport, not arbitrary QUIC sockets. */
+/** Browsers reach QUIC through HTTP/3 WebTransport. `connect("xconn://...")` uses this connection. */
 export class WebTransportConnection {
     private readonly streams = new MultiplexedStreams(() => this.openTransportStream());
     private readonly incoming: ReadableStreamDefaultReader<WebTransportBidirectionalStream>;
@@ -200,7 +198,7 @@ export class WebTransportConnection {
             });
     }
 
-    static async connect(url: string, options: WebTransportOptions = {}): Promise<WebTransportConnection> {
+    private static async connect(url: string, options: WebTransportOptions): Promise<WebTransportConnection> {
         if (typeof WebTransport === "undefined") {
             throw new ProtocolError("WebTransport is unavailable in this browser");
         }
@@ -235,7 +233,7 @@ export class WebTransportConnection {
     }
 
     /**
-     * @internal Connect and open one WAMP peer, whose close also closes the connection.
+     * Connect and open one WAMP peer, whose close also closes the connection.
      * The returned streams carry the session's RPC streams.
      */
     static async connectPeer(
@@ -266,16 +264,6 @@ export class WebTransportConnection {
         }
     }
 
-    openSession(realm: string, options: ClientOptions = {}): Promise<Session> {
-        const streamOpener = this.streams;
-        return connectPeer(
-            (serializer, signal) => this.openPeer(serializer, signal),
-            realm,
-            options,
-            (base, config) => new Session(base, { ...config, streamOpener }),
-        );
-    }
-
     private async openPeer(serializer: Serializer, signal: AbortSignal): Promise<MessagePeer> {
         const stream = await abortable(
             this.openTransportStream().then(async (value) => {
@@ -296,14 +284,6 @@ export class WebTransportConnection {
             await peer.close();
             throw error;
         }
-    }
-
-    async openStream(): Promise<ByteStream> {
-        throw new ProtocolError("Raw streams are reserved");
-    }
-
-    async acceptStream(): Promise<ByteStream> {
-        throw new ProtocolError("Raw streams are reserved");
     }
 
     private async openTransportStream(): Promise<ByteStream> {
