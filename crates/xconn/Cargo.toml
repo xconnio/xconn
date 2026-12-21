@@ -123,6 +123,9 @@ name = "pubsub_throughput"
 [[example]]
 name = "probe_watches"
 
+[[example]]
+name = "realm_isolation"
+
 [[test]]
 name = "doctor"
 required-features = ["cli"]

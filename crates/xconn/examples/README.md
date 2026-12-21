@@ -13,3 +13,4 @@ exercises progressive RPCs across languages. Build it with
 
 The [RPC](../../../benchmarks/rpc-throughput.md) and
 [PubSub](../../../benchmarks/pubsub-throughput.md) throughput examples start their own routers.
+The [realm isolation](../../../benchmarks/realm-isolation.md) example is run by its own script.
