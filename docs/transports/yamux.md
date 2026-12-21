@@ -2,7 +2,8 @@
 
 Yamux carries several streams over one TCP connection or Unix socket. Use it when you need byte
 streams but can't use UDP, such as between services on one machine. It works in Rust, Go,
-Python and Dart. The JavaScript package doesn't include it.
+Python and Dart. In browsers and Node.js, JavaScript runs Yamux over
+[WebSocket](websocket.md#carry-rpc-byte-streams-over-websocket).
 
 An [`xconn://` URL](README.md) falls back to Yamux when QUIC can't connect.
 
@@ -103,8 +104,7 @@ RawSocket. This prints `Hello, Yamux!`:
 | `yamux://localhost:8080` | TCP | Plaintext; use on trusted connections |
 | `yamuxs://example.org:8443` | TCP with TLS | Server certificate and hostname validation |
 
-The URI and listener explicitly select yamux. Existing RawSocket and WebSocket
-connections do not change, and TLS connections never fall back to plaintext.
+These URLs select Yamux directly. A `yamuxs://` connection always requires TLS.
 WAMP authentication and realm permissions apply as usual.
 
 ## Listen in Go

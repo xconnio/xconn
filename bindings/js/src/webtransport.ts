@@ -19,7 +19,10 @@ export class ByteStream extends IncomingStream {
     private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
     private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
     private closing?: Promise<void>;
-    constructor(stream: WebTransportBidirectionalStream) {
+    constructor(
+        stream: WebTransportBidirectionalStream,
+        private readonly release?: () => void,
+    ) {
         super();
         this.reader = stream.readable.getReader();
         this.writer = stream.writable.getWriter();
@@ -53,6 +56,7 @@ export class ByteStream extends IncomingStream {
     close(): Promise<void> {
         this.remaining = undefined;
         return (this.closing ??= (async () => {
+            this.release?.();
             await Promise.allSettled([this.reader.cancel(), this.writer.abort()]);
             this.reader.releaseLock();
             this.writer.releaseLock();
@@ -91,7 +95,7 @@ class ByteReader {
     }
 }
 
-class RawSocketPeer implements MessagePeer {
+export class RawSocketPeer implements MessagePeer {
     private readonly input: ByteReader;
     private readonly framing: RawSocketFraming;
     private closed = false;
@@ -100,6 +104,7 @@ class RawSocketPeer implements MessagePeer {
     constructor(
         private readonly stream: ByteStream,
         serializer: Serializer,
+        private readonly closeConnection?: () => void,
     ) {
         this.input = new ByteReader(stream);
         this.framing = new (getNative().RawSocketFraming)(getSubProtocol(serializer).slice("wamp.2.".length));
@@ -171,6 +176,7 @@ class RawSocketPeer implements MessagePeer {
         }
 
         this.closed = true;
+        this.closeConnection?.();
         this.input.clear();
         this.framing.free();
         for (const callback of this.listeners) {

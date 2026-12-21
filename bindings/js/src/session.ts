@@ -42,7 +42,7 @@ interface Subscribed {
 }
 
 export interface SessionOptions {
-    transport?: "websocket" | "webtransport" | "webrtc";
+    transport?: "websocket" | "webtransport" | "yamux" | "webrtc";
     closeTimeout?: number;
     streamOpener?: MultiplexedStreams;
 }
@@ -89,15 +89,13 @@ export class Session {
 
     offerStream() {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
-        if (!this.streamOpener)
-            throw new ProtocolError("RPC streams need WebTransport or WebRTC, and this session uses WebSocket");
+        if (!this.streamOpener) throw new ProtocolError("RPC streams need WebTransport, Yamux or WebRTC");
         return this.streamOpener.offer();
     }
 
     openStreamArgument(reference: unknown) {
         if (this.closed || this.closing) throw new ProtocolError("Session closed");
-        if (!this.streamOpener)
-            throw new ProtocolError("RPC streams need WebTransport or WebRTC, and this session uses WebSocket");
+        if (!this.streamOpener) throw new ProtocolError("RPC streams need WebTransport, Yamux or WebRTC");
         return this.streamOpener.take(reference);
     }
 

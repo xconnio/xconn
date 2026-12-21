@@ -1277,6 +1277,22 @@ fn websocket_negotiation_honors_offered_order_and_supported_filter() {
         select_websocket_protocol("wamp.2.cbor, wamp.2.json", &["wamp.2.json".into()]),
         Some("wamp.2.json")
     );
+    let offered = "io.xconn.1, wamp.2.json";
+    let expected = if cfg!(feature = "yamux") {
+        "io.xconn.1"
+    } else {
+        "wamp.2.json"
+    };
+    assert_eq!(select_websocket_protocol(offered, &supported), Some(expected));
+    assert_eq!(
+        select_websocket_protocol(offered, &["wamp.2.json".into()]),
+        Some("wamp.2.json")
+    );
+    assert_eq!(select_websocket_protocol(offered, &["io.xconn.1".into()]), None);
+    assert_eq!(
+        select_websocket_protocol("io.xconn.2, wamp.2.json", &supported),
+        Some("wamp.2.json")
+    );
     assert_eq!(select_websocket_protocol("", &supported), None);
     assert_eq!(select_websocket_protocol("unknown", &["unknown".into()]), None);
     assert_eq!(select_websocket_protocol("wamp.2.json", &[]), None);

@@ -19,3 +19,5 @@ pub mod stun;
 pub mod webtransport;
 #[cfg(feature = "yamux")]
 pub mod yamux;
+#[cfg(feature = "yamux")]
+pub(crate) mod yamux_websocket;

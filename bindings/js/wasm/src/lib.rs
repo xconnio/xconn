@@ -1,4 +1,5 @@
 //! Browser value and ownership adapters. WAMP algorithms remain in wampproto.
+mod multiplex;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

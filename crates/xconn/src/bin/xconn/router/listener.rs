@@ -2,12 +2,7 @@ use super::{
     cert_hash::{self, CertHashServer},
     config::{Result, Tls, Transport},
 };
-use futures_util::StreamExt;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncReadExt,
     sync::watch,
@@ -21,7 +16,7 @@ use xconn::{
     quic_webtransport::{self, Identity},
     rawsocket::{BoxStream, RawSocketPeer},
     router::Router,
-    websocket::WebSocketPeer,
+    server::{WebSocketConnection, accept_websocket, websocket_protocols_for},
     webtransport::{self, ServedCertificate},
 };
 
@@ -234,7 +229,7 @@ impl Listener {
 }
 
 enum Established {
-    Yamux(BoxStream),
+    Yamux(BoxStream, Vec<Codec>),
     Session(Box<dyn xconn::peer::Peer>, Codec),
     /// An HTTP request for a WebTransport certificate fingerprint, already answered.
     Answered,
@@ -412,9 +407,9 @@ impl StreamListener {
                             };
 
                             match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
-                                Ok(Ok(Established::Yamux(stream))) => {
+                                Ok(Ok(Established::Yamux(stream, allowed))) => {
                                     drop(handshake);
-                                    let _ = xconn::yamux::serve_with_serializers((*router).clone(), stream, &codecs(&config)).await;
+                                    let _ = xconn::yamux::serve_with_serializers((*router).clone(), stream, &allowed).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
                                     let _ = router.accept_with_permit(peer, Box::new(codec), Some(handshake)).await;
@@ -462,7 +457,7 @@ async fn negotiate(
     local: Option<std::net::SocketAddr>,
 ) -> Result<Established> {
     if config.kind == "yamux" {
-        return Ok(Established::Yamux(stream));
+        return Ok(Established::Yamux(stream, codecs(config)));
     }
 
     let mut websocket = config.kind == "websocket";
@@ -474,7 +469,7 @@ async fn negotiate(
 
         // Keep HTTP methods and RawSocket on the WAMP path. Yamux validates its own version byte.
         if config.yamux && !matches!(first, Some(byte) if byte == 0x7f || byte.is_ascii_alphabetic()) {
-            return Ok(Established::Yamux(stream));
+            return Ok(Established::Yamux(stream, codecs(config)));
         }
         if config.kind == "universal" {
             websocket = first != Some(0x7f);
@@ -509,42 +504,10 @@ async fn negotiate(
         ));
     }
 
-    let selected = Arc::new(Mutex::new(None));
-    let output = selected.clone();
-
-    #[allow(clippy::result_large_err)]
-    let callback = move |request: &tungstenite::handshake::server::Request,
-                         mut response: tungstenite::handshake::server::Response|
-          -> std::result::Result<_, tungstenite::handshake::server::ErrorResponse> {
-        let proposed = request
-            .headers()
-            .get("Sec-WebSocket-Protocol")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let found = proposed.split(',').map(str::trim).find_map(|name| {
-            let id = Codec::from_subprotocol(name)?;
-            allowed.contains(&id).then_some((name, id))
-        });
-
-        if let Some((name, id)) = found {
-            response
-                .headers_mut()
-                .insert("Sec-WebSocket-Protocol", name.parse().unwrap());
-            *output.lock().unwrap() = Some(id);
-            Ok(response)
-        } else {
-            Err(tungstenite::http::Response::builder()
-                .status(400)
-                .body(Some("enabled WAMP subprotocol required".into()))
-                .unwrap())
-        }
-    };
-    let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(xconn::server::websocket_config()))
-        .await?;
-    let id = selected.lock().unwrap().take().ok_or("missing serializer")?;
-    let (writer, reader) = ws.split();
-    Ok(Established::Session(
-        WebSocketPeer::new(reader, writer, id.is_binary()),
-        id,
-    ))
+    Ok(
+        match accept_websocket(stream, move || websocket_protocols_for(&allowed)).await? {
+            WebSocketConnection::Session(peer, codec) => Established::Session(peer, codec),
+            WebSocketConnection::Yamux(stream, allowed) => Established::Yamux(stream, allowed),
+        },
+    )
 }

@@ -166,6 +166,14 @@ async fn executable_routes_and_enforces_serializer_policy() {
                 _ => vec!["ws", "rs"],
             } {
                 let uri = format!("{scheme}://{address}");
+                if scheme == "ws" {
+                    let request = tungstenite::ClientRequestBuilder::new(uri.parse().unwrap())
+                        .with_sub_protocol("io.xconn.1")
+                        .with_sub_protocol("wamp.2.json");
+                    let (mut ws, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+                    assert_eq!(response.headers()["Sec-WebSocket-Protocol"], "io.xconn.1");
+                    ws.close(None).await.unwrap();
+                }
                 let callee = client(Box::new(Codec::Json)).connect(&uri, "realm").await.unwrap();
                 assert!(
                     callee

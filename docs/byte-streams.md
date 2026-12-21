@@ -20,8 +20,9 @@ sequenceDiagram
 Both ends of the call need stream support. For a local Go project, connect
 both the caller and the service to `xconn://localhost:8080` on the
 [starter router](router.md). It uses QUIC, or Yamux when UDP is blocked, and
-both carry byte streams. Plain WebSocket and RawSocket cannot carry byte streams,
-so a browser that falls back to WebSocket can't either.
+both carry byte streams. Browsers use WebTransport first and can also carry byte
+streams over [Yamux over WebSocket](transports/websocket.md#carry-rpc-byte-streams-over-websocket).
+In JavaScript, check that `session.transport` is `"webtransport"`, `"yamux"` or `"webrtc"`.
 
 | Task | Go sender | Go receiver |
 | --- | --- | --- |
