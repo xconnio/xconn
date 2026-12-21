@@ -28,7 +28,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Args)]
 pub struct Connection {
     /// Router URL.
-    #[arg(long, default_value = "ws://localhost:8080")]
+    #[arg(long, default_value = "xconn://localhost:8080")]
     url: String,
     #[command(flatten)]
     trust: transport::Trust,
