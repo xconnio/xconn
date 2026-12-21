@@ -41,7 +41,7 @@ import (
 )
 
 func callEcho(ctx context.Context) error {
-    session, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+    session, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
     if err != nil {
         return err
     }

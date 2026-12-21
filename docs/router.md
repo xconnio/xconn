@@ -30,8 +30,8 @@ xconn serve
 
 The first command creates `xconn/xconn.yaml` and local keys and certificates.
 Validation should print `Configuration valid`. Leave the router running.
-Look for the WebSocket listener on `127.0.0.1:8080` and the realm `realm1`
-in the startup log.
+The startup log lists every transport on port 8080 and the realm `realm1`.
+Clients reach all of them at `xconn://localhost:8080`, which the CLI uses by default.
 
 The starter configuration allows anonymous access on loopback. Before exposing
 the router to other machines, [configure TLS](transports/websocket.md#use-tls)

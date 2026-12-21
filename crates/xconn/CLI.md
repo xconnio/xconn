@@ -71,8 +71,14 @@ mode measures delivery to subscribers.
 to create `my-key` and `my-key.pub`. Configure the router with the public key,
 then pass `--authid <ID> --private-key-file my-key` to a client command.
 
+An `xconn://` URL tries QUIC first and falls back to Yamux on TCP at the same
+address when QUIC hasn't connected within 300 ms. Without a port it uses 443.
+TCP uses TLS, but a loopback host such as `localhost` may also use plaintext.
+
 The client uses system certificate trust with `wss://`, `rss://`,
-`yamuxs://`, `quic://`, and WebTransport (`https://`). Use `--ca-cert <PEM>`
+`yamuxs://`, `quic://`, `xconn://` and WebTransport (`https://`). With `xconn://`,
+`quic://`, `https://` and `yamuxs://`, it trusts any certificate from a loopback host
+unless you pass `--ca-cert`. Use `--ca-cert <PEM>`
 to trust an additional certificate. For WebTransport, you can instead verify a
 certificate using its base64-encoded SHA-256 fingerprint with `--cert-hash`.
 
@@ -131,13 +137,15 @@ xconn serve
 `xconn init` with no mode lists the modes: `router`, `controller` and
 `agent`. `init router` creates `xconn/xconn.yaml`, the hex-encoded cryptosign keys
 `router.key` and `router.pub`, and a local TLS certificate and key
-(`tls-cert.pem` and `tls-key.pem`). The starter config serves WebSocket and
-RawSocket on TCP port 8080 and Yamux on 8081 in plaintext, and QUIC on UDP port
-8080 with the generated certificate. Uncomment the `tls:` block to serve every
+(`tls-cert.pem` and `tls-key.pem`). The starter config serves WebSocket,
+RawSocket and Yamux on TCP port 8080 in plaintext, and QUIC and WebTransport on
+UDP port 8080, so `xconn://localhost:8080` reaches all of them. QUIC uses the
+generated certificate. WebTransport makes a short-lived one that browsers
+accept, renews it daily, and the WebSocket listener serves its fingerprint at
+`/wt-cert-hash`. Uncomment the `tls:` block to serve every
 listener over TLS.
 The certificate is valid for one year and covers `localhost`, `127.0.0.1`,
-`::1` and the `--listen` address. `--listen ADDR` moves the starter listeners,
-with Yamux on the next port, and `--realm NAME` renames `realm1`. `-d DIR`
+`::1` and the `--listen` address. `--listen ADDR` moves the starter listeners, and `--realm NAME` renames `realm1`. `-d DIR`
 writes the files to another directory. `init` refuses to overwrite existing
 files unless you pass `--force`, and lists the files it created.
 
@@ -293,11 +301,11 @@ listen:
 
 WebTransport uses the top-level `tls:` or its own `cert` and `key`. Without
 either, or with `cert_hash_address`, it uses a short-lived self-signed
-certificate generated on startup. The optional `cert_hash_address` serves
-`GET /wt-cert-hash` over HTTP with a base64 SHA-256 fingerprint in the JSON
-`hash` field. Serve this endpoint to browsers through a trusted HTTPS reverse
-proxy so they can use the fingerprint with `serverCertificateHashes`. Restart
-the router before its generated certificate expires. For a CA-issued
+certificate generated on startup and renewed daily. A WebSocket listener at the
+same address, and the optional `cert_hash_address`, serve `GET /wt-cert-hash`
+over HTTP with a base64 SHA-256 fingerprint in the JSON `hash` field. Browser
+clients fetch it for a loopback host and use it with `serverCertificateHashes`.
+For another host, serve this endpoint through a trusted HTTPS reverse proxy. For a CA-issued
 certificate, give it `cert` and `key` as in the QUIC example and omit
 `cert_hash_address`.
 

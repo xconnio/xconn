@@ -11,13 +11,14 @@ and C FFI are not shipped to browsers.
 
 ## Quick start
 
-Connect to a WebSocket router and call a procedure that is already registered.
-`connect()` uses anonymous authentication by default.
+Connect to a router and call a procedure that is already registered. An
+`xconn://` URL uses WebTransport where the browser has it, and WebSocket
+otherwise. `connect()` uses anonymous authentication by default.
 
 ```js
 import { connect } from "@xconnio/xconn";
 
-const session = await connect("ws://localhost:8080", "realm1");
+const session = await connect("xconn://localhost:8080", "realm1");
 
 try {
     const result = await session.call("com.example.echo").arg("hello");

@@ -53,7 +53,7 @@ sequenceDiagram
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
             session
                 .register_context("com.example.download", Default::default(), download)
                 .await?;
@@ -85,7 +85,7 @@ sequenceDiagram
         }
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
             session.register_context("com.example.download", Default::default(), download)?;
 
             println!("Waiting for calls");
@@ -122,7 +122,7 @@ sequenceDiagram
     }
 
     func main() {
-        session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+        session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
         if err != nil {
             log.Fatal(err)
         }
@@ -160,7 +160,7 @@ sequenceDiagram
         async def main() -> None:
             disconnected = asyncio.Event()
             async with await AsyncClient().connect(
-                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+                "xconn://localhost:8080", "realm1", disconnect_callback=disconnected.set
             ) as session:
                 await session.register("com.example.download", download)
                 print("Waiting for calls")
@@ -186,7 +186,7 @@ sequenceDiagram
             return Result.create("Download complete")
 
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             session.register("com.example.download", download).send()
             print("Waiting for calls")
             session.run_forever()
@@ -209,7 +209,7 @@ sequenceDiagram
     }
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
       await session.register("com.example.download", download);
       print("Waiting for calls");
     }
@@ -222,7 +222,7 @@ sequenceDiagram
     ```js title="progress_callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     await session.register("com.example.download", async (invocation) => {
         for (const percent of ["25%", "50%", "75%"]) {
@@ -250,7 +250,7 @@ sequenceDiagram
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
 
             let call = session.call("com.example.download").stream().await?;
             while let Some(result) = call.receive().await? {
@@ -273,7 +273,7 @@ sequenceDiagram
         use xconn::sync::client::connect_anonymous;
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
 
             let call = session.call("com.example.download").stream()?;
             while let Some(result) = call.receive()? {
@@ -305,7 +305,7 @@ sequenceDiagram
     func main() {
         ctx := context.Background()
 
-        session, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+        session, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
         if err != nil {
             log.Fatal(err)
         }
@@ -348,7 +348,7 @@ sequenceDiagram
 
 
         async def main() -> None:
-            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient().connect("xconn://localhost:8080", "realm1") as session:
                 async with await session.call("com.example.download").stream() as call:
                     async for result in call.results():
                         print("Progress:" if result.progress else "Result:", result.arg_str(0))
@@ -362,7 +362,7 @@ sequenceDiagram
         ```python title="progress_caller.py"
         from xconn import Client
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             with session.call("com.example.download").stream() as call:
                 for result in call.results():
                     print("Progress:" if result.progress else "Result:", result.arg_str(0))
@@ -376,7 +376,7 @@ sequenceDiagram
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         final call = await session.call("com.example.download").stream();
@@ -398,7 +398,7 @@ sequenceDiagram
     ```js title="progress_caller.mjs"
     import { connect } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     try {
         const call = await session.call("com.example.download").stream();
@@ -459,7 +459,7 @@ once for each chunk. While more are coming, it finishes without a final result.
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
             session
                 .register_context("com.example.upload", Default::default(), upload)
                 .await?;
@@ -494,7 +494,7 @@ once for each chunk. While more are coming, it finishes without a final result.
         }
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
             session.register_context("com.example.upload", Default::default(), upload)?;
 
             println!("Waiting for calls");
@@ -533,7 +533,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     }
 
     func main() {
-        session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+        session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
         if err != nil {
             log.Fatal(err)
         }
@@ -573,7 +573,7 @@ once for each chunk. While more are coming, it finishes without a final result.
         async def main() -> None:
             disconnected = asyncio.Event()
             async with await AsyncClient().connect(
-                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+                "xconn://localhost:8080", "realm1", disconnect_callback=disconnected.set
             ) as session:
                 await session.register("com.example.upload", upload)
                 print("Waiting for calls")
@@ -599,7 +599,7 @@ once for each chunk. While more are coming, it finishes without a final result.
             return Result.create("Upload complete")
 
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             session.register("com.example.upload", upload).send()
             print("Waiting for calls")
             session.run_forever()
@@ -624,7 +624,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     }
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
       await session.register("com.example.upload", upload);
       print("Waiting for calls");
     }
@@ -637,7 +637,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     ```js title="upload_callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     // Runs once for each chunk.
     await session.register("com.example.upload", async (invocation) => {
@@ -667,7 +667,7 @@ once for each chunk. While more are coming, it finishes without a final result.
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
 
             let options = StreamOptions {
                 progressive_input: true,
@@ -702,7 +702,7 @@ once for each chunk. While more are coming, it finishes without a final result.
         use xconn::{Payload, StreamOptions};
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
 
             let options = StreamOptions {
                 progressive_input: true,
@@ -741,7 +741,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     func main() {
         ctx := context.Background()
 
-        session, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+        session, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
         if err != nil {
             log.Fatal(err)
         }
@@ -791,7 +791,7 @@ once for each chunk. While more are coming, it finishes without a final result.
 
 
         async def main() -> None:
-            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient().connect("xconn://localhost:8080", "realm1") as session:
                 request = session.call("com.example.upload").arg("chunk 1")
                 async with await request.stream(progressive_input=True) as call:
                     await call.write("chunk 2")
@@ -809,7 +809,7 @@ once for each chunk. While more are coming, it finishes without a final result.
         ```python title="upload_caller.py"
         from xconn import Client
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             with session.call("com.example.upload").arg("chunk 1").stream(progressive_input=True) as call:
                 call.write("chunk 2")
                 call.end("chunk 3")
@@ -826,7 +826,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         final call = await session.call("com.example.upload").arg("chunk 1").stream(progressiveInput: true);
@@ -850,7 +850,7 @@ once for each chunk. While more are coming, it finishes without a final result.
     ```js title="upload_caller.mjs"
     import { connect } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     try {
         const call = await session.call("com.example.upload").arg("chunk 1").stream({ progressiveInput: true });

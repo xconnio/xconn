@@ -59,7 +59,7 @@ import (
 
 func main() {
     ctx := context.Background()
-    source, err := xconn.ConnectAnonymous(ctx, "ws://127.0.0.1:8080", "realm1")
+    source, err := xconn.ConnectAnonymous(ctx, "xconn://127.0.0.1:8080", "realm1")
     if err != nil {
         log.Fatal(err)
     }
@@ -89,7 +89,7 @@ Run `go run ./bridge`. When you see `Forwarding calls`, call the **source**
 router from another terminal.
 
 ```sh
-xconn call --url ws://127.0.0.1:8080 com.example.echo hello
+xconn call --url xconn://127.0.0.1:8080 com.example.echo hello
 ```
 
 The target terminal should show the invocation and the caller should receive

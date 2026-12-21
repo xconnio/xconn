@@ -1,7 +1,8 @@
 # WebSocket
 
-WebSocket is the default choice. It works in every language, in browsers, and through most
-firewalls and proxies.
+WebSocket works in every language, in browsers and in Node.js, and passes through most firewalls
+and proxies. It can't carry [byte streams](../byte-streams.md). In browsers, an
+[`xconn://` URL](README.md) falls back to WebSocket when WebTransport can't connect.
 
 Before you start, [run a router and set up a project](../README.md), then start the
 [RPC service](../rpc.md#register-a-procedure) in any language.

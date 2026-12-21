@@ -70,7 +70,7 @@ Start this first:
     	}
 
     	// The shared router only carries the messages that set up each connection.
-    	signaling, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+    	signaling, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -116,7 +116,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
     func main() {
     	ctx := context.Background()
 
-    	signaling, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+    	signaling, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -158,7 +158,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
         local_candidates_topic="com.example.webrtc.to_service",
     )
 
-    with Client().connect("ws://localhost:8080", "realm1") as signaling:
+    with Client().connect("xconn://localhost:8080", "realm1") as signaling:
         session = connect(signaling, "realm1", options)
 
         with session.connection:
@@ -182,7 +182,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
     );
 
     Future<void> main() async {
-      final signaling = await connectAnonymous("ws://localhost:8080", "realm1");
+      final signaling = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         final session = await WebRTCConnection.connect(signaling, "realm1", options);
@@ -207,7 +207,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
     ```js title="webrtc.mjs"
     import { connect, WebRTCConnection } from "@xconnio/xconn";
 
-    const signaling = await connect("ws://localhost:8080", "realm1");
+    const signaling = await connect("xconn://localhost:8080", "realm1");
 
     try {
         const session = await WebRTCConnection.connect(signaling, "realm1", {

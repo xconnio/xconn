@@ -31,7 +31,7 @@ Start this first. It keeps running and prints each event:
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
             session.subscribe("com.example.news", on_news).await?;
 
             println!("Waiting for events");
@@ -52,7 +52,7 @@ Start this first. It keeps running and prints each event:
         }
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
             session.subscribe("com.example.news", on_news).send()?;
 
             println!("Waiting for events");
@@ -81,7 +81,7 @@ Start this first. It keeps running and prints each event:
     }
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -115,7 +115,7 @@ Start this first. It keeps running and prints each event:
         async def main() -> None:
             disconnected = asyncio.Event()
             async with await AsyncClient().connect(
-                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+                "xconn://localhost:8080", "realm1", disconnect_callback=disconnected.set
             ) as session:
                 await session.subscribe("com.example.news", on_news)
                 print("Waiting for events")
@@ -135,7 +135,7 @@ Start this first. It keeps running and prints each event:
             print("News:", event.arg_str(0))
 
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             session.subscribe("com.example.news", on_news).send()
             print("Waiting for events")
             session.run_forever()
@@ -153,7 +153,7 @@ Start this first. It keeps running and prints each event:
     }
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
       await session.subscribe("com.example.news", onNews);
       print("Waiting for events");
     }
@@ -166,7 +166,7 @@ Start this first. It keeps running and prints each event:
     ```js title="subscriber.mjs"
     import { connect } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     await session.subscribe("com.example.news", (event) => {
         console.log("News:", event.argString(0));
@@ -193,7 +193,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
 
             session
                 .publish("com.example.news")
@@ -212,7 +212,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
         use xconn::sync::client::connect_anonymous;
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
 
             session
                 .publish("com.example.news")
@@ -241,7 +241,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
     )
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -269,7 +269,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
 
         async def main() -> None:
-            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient().connect("xconn://localhost:8080", "realm1") as session:
                 await session.publish("com.example.news").arg("XConn is running").option("acknowledge", True)
                 print("Published")
 
@@ -282,7 +282,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
         ```python title="publisher.py"
         from xconn import Client
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             session.publish("com.example.news").arg("XConn is running").option("acknowledge", True).send()
             print("Published")
         ```
@@ -295,7 +295,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         await session.publish("com.example.news").arg("XConn is running").option("acknowledge", true);
@@ -313,7 +313,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
     ```js title="publisher.mjs"
     import { connect } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     try {
         await session.publish("com.example.news").arg("XConn is running").acknowledge();

@@ -40,7 +40,7 @@ This prints `Logged in as bob`:
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
             let session = connect_wampcra(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "bob",
                 "bob-secret",
@@ -59,7 +59,7 @@ This prints `Logged in as bob`:
 
         fn main() -> Result<(), xconn::Error> {
             let session = connect_wampcra(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "bob",
                 "bob-secret",
@@ -87,7 +87,7 @@ This prints `Logged in as bob`:
 
     func main() {
     	session, err := xconn.ConnectCRA(
-    		context.Background(), "ws://localhost:8080", "realm1", "bob", "bob-secret",
+    		context.Background(), "xconn://localhost:8080", "realm1", "bob", "bob-secret",
     	)
     	if err != nil {
     		log.Fatal(err)
@@ -113,7 +113,7 @@ This prints `Logged in as bob`:
         async def main() -> None:
             authenticator = WAMPCRAAuthenticator("bob", "bob-secret")
 
-            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient(authenticator).connect("xconn://localhost:8080", "realm1") as session:
                 print("Logged in as", session.details.authid)
 
 
@@ -127,7 +127,7 @@ This prints `Logged in as bob`:
 
         authenticator = WAMPCRAAuthenticator("bob", "bob-secret")
 
-        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+        with Client(authenticator).connect("xconn://localhost:8080", "realm1") as session:
             print("Logged in as", session.details.authid)
         ```
 
@@ -139,7 +139,7 @@ This prints `Logged in as bob`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectCRA("ws://localhost:8080", "realm1", "bob", "bob-secret");
+      final session = await connectCRA("xconn://localhost:8080", "realm1", "bob", "bob-secret");
       print("Logged in as bob");
       await session.close();
     }
@@ -152,7 +152,7 @@ This prints `Logged in as bob`:
     ```js title="wampcra.mjs"
     import { connectCRA } from "@xconnio/xconn";
 
-    const session = await connectCRA("ws://localhost:8080", "realm1", "bob", "bob-secret");
+    const session = await connectCRA("xconn://localhost:8080", "realm1", "bob", "bob-secret");
     console.log("Logged in as", session.details.authid);
     await session.close();
     ```
