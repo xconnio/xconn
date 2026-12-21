@@ -40,7 +40,7 @@ This prints `Logged in as alice`:
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
             let session = connect_ticket(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "alice",
                 "alice-ticket",
@@ -59,7 +59,7 @@ This prints `Logged in as alice`:
 
         fn main() -> Result<(), xconn::Error> {
             let session = connect_ticket(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "alice",
                 "alice-ticket",
@@ -87,7 +87,7 @@ This prints `Logged in as alice`:
 
     func main() {
     	session, err := xconn.ConnectTicket(
-    		context.Background(), "ws://localhost:8080", "realm1", "alice", "alice-ticket",
+    		context.Background(), "xconn://localhost:8080", "realm1", "alice", "alice-ticket",
     	)
     	if err != nil {
     		log.Fatal(err)
@@ -113,7 +113,7 @@ This prints `Logged in as alice`:
         async def main() -> None:
             authenticator = TicketAuthenticator("alice", "alice-ticket")
 
-            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient(authenticator).connect("xconn://localhost:8080", "realm1") as session:
                 print("Logged in as", session.details.authid)
 
 
@@ -127,7 +127,7 @@ This prints `Logged in as alice`:
 
         authenticator = TicketAuthenticator("alice", "alice-ticket")
 
-        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+        with Client(authenticator).connect("xconn://localhost:8080", "realm1") as session:
             print("Logged in as", session.details.authid)
         ```
 
@@ -139,7 +139,7 @@ This prints `Logged in as alice`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectTicket("ws://localhost:8080", "realm1", "alice", "alice-ticket");
+      final session = await connectTicket("xconn://localhost:8080", "realm1", "alice", "alice-ticket");
       print("Logged in as alice");
       await session.close();
     }
@@ -152,7 +152,7 @@ This prints `Logged in as alice`:
     ```js title="ticket.mjs"
     import { connectTicket } from "@xconnio/xconn";
 
-    const session = await connectTicket("ws://localhost:8080", "realm1", "alice", "alice-ticket");
+    const session = await connectTicket("xconn://localhost:8080", "realm1", "alice", "alice-ticket");
     console.log("Logged in as", session.details.authid);
     await session.close();
     ```

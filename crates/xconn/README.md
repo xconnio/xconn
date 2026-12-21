@@ -19,7 +19,7 @@ use xconn::client::connect_anonymous;
 
 #[tokio::main]
 async fn main() -> Result<(), xconn::Error> {
-    let session = connect_anonymous("ws://localhost:8080/ws", "realm1").await?;
+    let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
 
     let result = session.call("example.echo").arg("hello").await?;
     println!("{:?}", result.args);

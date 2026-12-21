@@ -32,7 +32,7 @@ xconn serve -c xconn/xconn.yaml --log-level debug
 ## Connection refused or timed out
 
 Compare the client URL with the listener in the startup log. The CLI
-defaults to `ws://localhost:8080` and `realm1`. To check a local starter
+defaults to `xconn://localhost:8080` and `realm1`. To check a local starter
 router, repeat the [echo test](router.md#try-it) from the router host.
 
 If that works locally but a remote client fails, check the bind address.
@@ -41,6 +41,10 @@ The starter router listens on loopback. A device or container connecting to
 [TLS](transports/websocket.md#use-tls) and [authentication](authentication/README.md).
 Check that the network permits the [transport and port](transports/README.md#router-ports)
 you chose. For timeouts during a surge, check [pending handshakes](configuration.md#connection-bursts).
+
+An `xconn://` URL needs UDP for QUIC or WebTransport, and TCP for the fallback, at the same
+address. When both fail, the error names each one. If only TCP connects, the client still
+works, but UDP is blocked somewhere between the client and the router.
 
 ## Certificate verification failed
 
@@ -78,6 +82,12 @@ xconn call --option timeout=5000 com.example.echo hello
 
 A [probe](probe.md) can help check registration, but a service can leave
 between a successful probe and the next call.
+
+**A call waits for a service that has stopped.** When a service on QUIC or WebTransport stops
+without leaving, for example because it crashed or was killed, nothing tells the router. Its
+registrations stay until the connection times out, after about 30 seconds. Over TCP, the
+router notices at once. A service that leaves its session, as the CLI does on Ctrl+C, is gone
+at once on any transport.
 
 ## Subscriber receives nothing
 

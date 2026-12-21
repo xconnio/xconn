@@ -31,7 +31,7 @@ Start this first. It keeps running and answers calls:
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
             session.register("com.example.greet", greet).await?;
 
             println!("Waiting for calls");
@@ -53,7 +53,7 @@ Start this first. It keeps running and answers calls:
         }
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
             session.register("com.example.greet", greet).send()?;
 
             println!("Waiting for calls");
@@ -83,7 +83,7 @@ Start this first. It keeps running and answers calls:
     }
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -118,7 +118,7 @@ Start this first. It keeps running and answers calls:
         async def main() -> None:
             disconnected = asyncio.Event()
             async with await AsyncClient().connect(
-                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+                "xconn://localhost:8080", "realm1", disconnect_callback=disconnected.set
             ) as session:
                 await session.register("com.example.greet", greet)
                 print("Waiting for calls")
@@ -139,7 +139,7 @@ Start this first. It keeps running and answers calls:
             return Result.create(f"Hello, {name}!")
 
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             session.register("com.example.greet", greet).send()
             print("Waiting for calls")
             session.run_forever()
@@ -158,7 +158,7 @@ Start this first. It keeps running and answers calls:
     }
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
       await session.register("com.example.greet", greet);
       print("Waiting for calls");
     }
@@ -171,7 +171,7 @@ Start this first. It keeps running and answers calls:
     ```js title="callee.mjs"
     import { connect, Result } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     await session.register("com.example.greet", (invocation) => {
         const name = invocation.argString(0);
@@ -203,7 +203,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1").await?;
 
             let result = session.call("com.example.greet").arg("Alice").await?;
             println!("{}", result.arg_str_or(0, ""));
@@ -219,7 +219,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
         use xconn::sync::client::connect_anonymous;
 
         fn main() -> Result<(), xconn::Error> {
-            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            let session = connect_anonymous("xconn://localhost:8080", "realm1")?;
 
             let result = session.call("com.example.greet").arg("Alice").send()?;
             println!("{}", result.arg_str_or(0, ""));
@@ -244,7 +244,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
     )
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8080", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -272,7 +272,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
 
         async def main() -> None:
-            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient().connect("xconn://localhost:8080", "realm1") as session:
                 result = await session.call("com.example.greet").arg("Alice")
                 print(result.arg_str(0))
 
@@ -285,7 +285,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
         ```python title="caller.py"
         from xconn import Client
 
-        with Client().connect("ws://localhost:8080", "realm1") as session:
+        with Client().connect("xconn://localhost:8080", "realm1") as session:
             result = session.call("com.example.greet").arg("Alice").send()
             print(result.arg_str(0))
         ```
@@ -298,7 +298,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("ws://localhost:8080", "realm1");
+      final session = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         final result = await session.call("com.example.greet").arg("Alice");
@@ -316,7 +316,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
     ```js title="caller.mjs"
     import { connect } from "@xconnio/xconn";
 
-    const session = await connect("ws://localhost:8080", "realm1");
+    const session = await connect("xconn://localhost:8080", "realm1");
 
     try {
         const result = await session.call("com.example.greet").arg("Alice");

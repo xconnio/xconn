@@ -4,81 +4,76 @@ WebTransport brings QUIC to browsers. It runs over HTTP/3, is always encrypted, 
 byte streams next to your calls. Native programs can use it too, but [QUIC](quic.md) is the
 simpler choice there.
 
-Before you start, [initialize a router and set up a project](../README.md).
+In a browser, an [`xconn://` URL](README.md) uses WebTransport, and falls back to WebSocket when
+the browser lacks WebTransport or UDP is blocked.
 
-## Set up the router
+Before you start, [run a router and set up a project](../README.md), then start the
+[RPC service](../rpc.md#register-a-procedure) in any language.
 
-WebTransport is off by default. Add this to the `listen:` section of `xconn/xconn.yaml`, then
-restart the router:
+## Connect from a browser
 
-```yaml title="webtransport.yaml"
-  webtransport:
-    # For native programs
-    - address: 127.0.0.1:8082
-      cert: tls-cert.pem
-      key: tls-key.pem
-    # For browsers, during development
-    - address: 127.0.0.1:8083
-      cert_hash_address: 127.0.0.1:8084
+This prints `Hello, WebTransport!` in the browser console:
+
+```js title="webtransport.mjs"
+import { connect } from "@xconnio/xconn";
+
+const session = await connect("xconn://localhost:8080", "realm1");
+
+try {
+    const result = await session.call("com.example.greet").arg("WebTransport");
+    console.log(result.argString(0));
+} finally {
+    await session.close();
+}
 ```
 
-Browsers don't accept the certificate from `xconn init router`. The second listener makes a temporary
-one that they do, and shares its fingerprint on port 8084.
+Use the [browser setup](../languages/javascript.md#use-it-in-a-browser) and replace the caller
+script with `<script type="module" src="webtransport.mjs"></script>`.
 
-## Connect
+Browsers don't accept a self-signed certificate, so the router makes a short-lived one for
+WebTransport and renews it every day. For a loopback host such as `localhost`, the client first
+asks the router for that certificate's fingerprint at `http://localhost:8080/wt-cert-hash`, then
+trusts it with `serverCertificateHashes`.
 
-After restarting the router, start the [RPC service](../rpc.md#register-a-procedure)
-in any language. The following clients print `Hello, WebTransport!`.
+To use WebTransport only, without the WebSocket fallback, connect with `WebTransportConnection`:
+
+```js
+import { WebTransportConnection } from "@xconnio/xconn";
+
+// Only for local development: trust the router's short-lived certificate.
+const { hash } = await (await fetch("http://localhost:8080/wt-cert-hash")).json();
+const value = Uint8Array.from(atob(hash), (character) => character.charCodeAt(0));
+
+const connection = await WebTransportConnection.connect("https://localhost:8080/xconn", {
+    serverCertificateHashes: [{ algorithm: "sha-256", value }],
+});
+const session = await connection.openSession("realm1");
+```
+
+## Connect from a native program
+
+Native programs connect to `https://` URLs. This prints `Hello, WebTransport!`:
 
 === "Rust"
 
-    Add these dependencies, then run `cargo build`:
-
-    ```sh
-    cargo add xconn --features webtransport
-    cargo add wampproto rustls-native-certs
-    cargo add rustls --no-default-features --features ring,std
-    ```
-
-    The build prints a deprecation warning from `rustls`, which you can ignore here.
+    Turn on the feature with `cargo add xconn --features webtransport`.
 
     ```rust title="src/bin/webtransport.rs"
-    use std::{error::Error, sync::Arc};
-
-    use wampproto::authenticators::anonymous::AnonymousAuthenticator;
-    use xconn::webtransport::Connection;
-    use xconn::{Codec, Payload};
+    use xconn::Payload;
+    use xconn::client::connect_anonymous;
 
     #[tokio::main]
-    async fn main() -> Result<(), Box<dyn Error>> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    async fn main() -> Result<(), xconn::Error> {
+        let session = connect_anonymous("https://localhost:8080/xconn", "realm1").await?;
 
-        let url = "https://localhost:8082/xconn";
-        let connection = Connection::connect_with_tls(url, tls).await?.connection;
-        let authenticator = AnonymousAuthenticator::new("", Default::default());
-        let session = connection
-            .open_session("realm1", Box::new(Codec::MsgPack), Box::new(authenticator))
-            .await?;
-
-        let result = session
-            .call("com.example.greet")
-            .arg("WebTransport")
-            .await?;
+        let result = session.call("com.example.greet").arg("WebTransport").await?;
         println!("{}", result.arg_str_or(0, ""));
 
-        session.leave().await?;
-        connection.close();
-        Ok(())
+        session.leave().await
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem cargo run --bin webtransport`.
+    Run it with `cargo run --bin webtransport`.
 
 === "Go"
 
@@ -94,11 +89,10 @@ in any language. The following clients print `Hello, WebTransport!`.
     )
 
     func main() {
-    	session, err := xconn.ConnectWebTransport(context.Background(), "https://localhost:8082/xconn", "realm1", nil)
+    	session, err := xconn.ConnectAnonymous(context.Background(), "https://localhost:8080/xconn", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
-    	defer session.Connection().Close()
     	defer session.Close()
 
     	result := session.Call("com.example.greet").Arg("WebTransport").Send()
@@ -110,76 +104,66 @@ in any language. The following clients print `Hello, WebTransport!`.
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem go run ./webtransport`.
+    Run it with `go run ./webtransport`.
 
 === "Python"
 
     ```python title="webtransport.py"
-    from xconn.webtransport import WebTransportConnection
+    from xconn import Client
 
-    with WebTransportConnection.connect("https://localhost:8082/xconn") as connection:
-        with connection.open_session("realm1") as session:
-            result = session.call("com.example.greet").arg("WebTransport").send()
-            print(result.arg_str(0))
+    with Client().connect("https://localhost:8080/xconn", "realm1") as session:
+        result = session.call("com.example.greet").arg("WebTransport").send()
+        print(result.arg_str(0))
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem uv run webtransport.py`.
+    Run it with `uv run webtransport.py`.
 
 === "Dart"
 
     ```dart title="bin/webtransport.dart"
-    import "package:xconn/webtransport.dart";
+    import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final connection = await WebTransportConnection.connect("https://localhost:8082/xconn");
+      final session = await connectAnonymous("https://localhost:8080/xconn", "realm1");
 
       try {
-        final session = await connection.openSession("realm1");
         final result = await session.call("com.example.greet").arg("WebTransport");
         print(result.argString(0));
-        await session.close();
       } finally {
-        await connection.close();
+        await session.close();
       }
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem dart run bin/webtransport.dart`.
+    Run it with `dart run bin/webtransport.dart`.
 
-=== "JavaScript"
+A native client trusts any certificate from a loopback host. For another host, it checks the
+certificate against your system's certificate authorities.
 
-    ```js title="webtransport.mjs"
-    import { WebTransportConnection } from "@xconnio/xconn";
+## Set up the router
 
-    // Only for local development: trust the router's temporary certificate.
-    const { hash } = await (await fetch("http://localhost:8084/wt-cert-hash")).json();
-    const value = Uint8Array.from(atob(hash), (character) => character.charCodeAt(0));
+The config from `xconn init router` serves WebTransport on UDP 8080, next to QUIC:
 
-    const connection = await WebTransportConnection.connect("https://127.0.0.1:8083/xconn", {
-        serverCertificateHashes: [{ algorithm: "sha-256", value }],
-    });
+```yaml
+listen:
+  websocket: 127.0.0.1:8080
+  webtransport: 127.0.0.1:8080
+```
 
-    try {
-        const session = await connection.openSession("realm1");
-        const result = await session.call("com.example.greet").arg("WebTransport");
-        console.log(result.argString(0));
-        await session.close();
-    } finally {
-        await connection.close();
-    }
-    ```
+Without a certificate, the router makes the short-lived one browsers accept. A WebSocket
+listener at the same address serves its fingerprint at `/wt-cert-hash`. To serve the
+fingerprint on a port of its own, set `cert_hash_address`:
 
-    Use the [browser setup](../languages/javascript.md#use-it-in-a-browser) and replace the caller script with
-    `<script type="module" src="webtransport.mjs"></script>`. The result appears in the browser console.
-
-For the native programs: the router uses a certificate that `xconn init router` made for local use, which your computer
-doesn't trust yet. Set `SSL_CERT_FILE` to the `tls-cert.pem` next to your `xconn.yaml`, only
-for this command. You don't need it for a server with a certificate from a public authority.
+```yaml
+listen:
+  webtransport:
+    address: 127.0.0.1:8080
+    cert_hash_address: 127.0.0.1:8084
+```
 
 ## In production
 
-Use one listener with a certificate from a public authority. Browsers then need no
-fingerprint, so leave out `cert_hash_address` and `serverCertificateHashes`:
+Use a certificate from a public authority. Browsers then need no fingerprint:
 
 ```yaml
 listen:
@@ -188,3 +172,6 @@ listen:
     cert: fullchain.pem
     key: privkey.pem
 ```
+
+Serve WebSocket with TLS on TCP 443 at the same address too, so browsers can fall back to it on
+networks that block UDP.

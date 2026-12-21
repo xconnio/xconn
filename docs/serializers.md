@@ -31,7 +31,7 @@ then calls it with each serializer in turn.
 
     #[tokio::main]
     async fn main() -> Result<(), xconn::Error> {
-        let service = connect_anonymous("ws://localhost:8080", "realm1").await?;
+        let service = connect_anonymous("xconn://localhost:8080", "realm1").await?;
         service.register("com.example.echo", echo).await?;
 
         for (name, codec) in [
@@ -41,7 +41,7 @@ then calls it with each serializer in turn.
         ] {
             let authenticator = AnonymousAuthenticator::new("", Default::default());
             let client = Client::new(Box::new(codec), Box::new(authenticator));
-            let session = client.connect("ws://localhost:8080", "realm1").await?;
+            let session = client.connect("xconn://localhost:8080", "realm1").await?;
 
             let result = session
                 .call("com.example.echo")
@@ -78,7 +78,7 @@ then calls it with each serializer in turn.
     func callWith(ctx context.Context, name string, serializer xconn.SerializerSpec) {
     	client := &xconn.Client{SerializerSpec: serializer}
 
-    	session, err := client.Connect(ctx, "ws://localhost:8080", "realm1")
+    	session, err := client.Connect(ctx, "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -95,7 +95,7 @@ then calls it with each serializer in turn.
     func main() {
     	ctx := context.Background()
 
-    	service, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8080", "realm1")
+    	service, err := xconn.ConnectAnonymous(ctx, "xconn://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -123,7 +123,7 @@ then calls it with each serializer in turn.
         return Result.create(invocation.arg_str(0))
 
 
-    with Client().connect("ws://localhost:8080", "realm1") as service:
+    with Client().connect("xconn://localhost:8080", "realm1") as service:
         service.register("com.example.echo", echo).send()
 
         for name, serializer in [
@@ -131,7 +131,7 @@ then calls it with each serializer in turn.
             ("CBOR", CBORSerializer()),
             ("JSON", JSONSerializer()),
         ]:
-            with Client(serializer=serializer).connect("ws://localhost:8080", "realm1") as session:
+            with Client(serializer=serializer).connect("xconn://localhost:8080", "realm1") as session:
                 result = session.call("com.example.echo").arg(f"hello from {name}").send()
                 print(result.arg_str(0))
     ```
@@ -148,7 +148,7 @@ then calls it with each serializer in turn.
     }
 
     Future<void> main() async {
-      final service = await connectAnonymous("ws://localhost:8080", "realm1");
+      final service = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
         await service.register("com.example.echo", echo);
@@ -157,7 +157,7 @@ then calls it with each serializer in turn.
 
         for (final MapEntry(key: name, value: serializer) in serializers.entries) {
           final client = Client(config: ClientConfig(serializer: serializer));
-          final session = await client.connect("ws://localhost:8080", "realm1");
+          final session = await client.connect("xconn://localhost:8080", "realm1");
 
           try {
             final result = await session.call("com.example.echo").arg("hello from $name");
@@ -179,7 +179,7 @@ then calls it with each serializer in turn.
     ```js title="serializers.mjs"
     import { CBORSerializer, connect, JSONSerializer, MsgPackSerializer, Result } from "@xconnio/xconn";
 
-    const service = await connect("ws://localhost:8080", "realm1");
+    const service = await connect("xconn://localhost:8080", "realm1");
 
     try {
         await service.register("com.example.echo", (invocation) => Result.create(...invocation.args));
@@ -191,7 +191,7 @@ then calls it with each serializer in turn.
         };
 
         for (const [name, serializer] of Object.entries(serializers)) {
-            const session = await connect("ws://localhost:8080", "realm1", { serializer });
+            const session = await connect("xconn://localhost:8080", "realm1", { serializer });
 
             try {
                 const result = await session.call("com.example.echo").arg(`hello from ${name}`);

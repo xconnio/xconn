@@ -13,7 +13,7 @@ Connect to a WAMP router and call a registered `example.echo` procedure:
 import "package:xconn/xconn.dart";
 
 Future<void> main() async {
-  final session = await connectAnonymous("ws://127.0.0.1:8080", "realm1");
+  final session = await connectAnonymous("xconn://127.0.0.1:8080", "realm1");
 
   try {
     print((await session.call("example.echo").arg("hello").send()).args);

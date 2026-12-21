@@ -18,9 +18,10 @@ sequenceDiagram
 ## Choose a transport
 
 Both ends of the call need stream support. For a local Go project, connect
-both the caller and the service to `yamux://localhost:8081` on the
-[starter router](router.md). Follow the [Yamux connection example](transports/yamux.md#connect)
-on each side. Plain WebSocket and RawSocket cannot carry byte streams.
+both the caller and the service to `xconn://localhost:8080` on the
+[starter router](router.md). It uses QUIC, or Yamux when UDP is blocked, and
+both carry byte streams. Plain WebSocket and RawSocket cannot carry byte streams,
+so a browser that falls back to WebSocket can't either.
 
 | Task | Go sender | Go receiver |
 | --- | --- | --- |
@@ -75,7 +76,7 @@ func saveUpload(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 }
 
 func connect() *xconn.Session {
-	session, err := xconn.ConnectAnonymous(context.Background(), "yamux://localhost:8081", "realm1")
+	session, err := xconn.ConnectAnonymous(context.Background(), "xconn://localhost:8080", "realm1")
 	if err != nil {
 		log.Fatal(err)
 	}

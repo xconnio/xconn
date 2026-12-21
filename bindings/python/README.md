@@ -6,7 +6,7 @@ Connect either client to a Rust, Go or external WAMP router.
 ```python
 from xconn import Client
 
-with Client().connect("ws://127.0.0.1:8080/ws", "realm1") as session:
+with Client().connect("xconn://127.0.0.1:8080", "realm1") as session:
     result = session.call("example.echo").arg("hello").send()
     print(result.args)
 ```
@@ -16,7 +16,7 @@ from xconn import AsyncClient
 
 
 async def main():
-    async with await AsyncClient().connect("ws://127.0.0.1:8080/ws", "realm1") as session:
+    async with await AsyncClient().connect("xconn://127.0.0.1:8080", "realm1") as session:
         result = await session.call("example.echo").arg("hello")
         print(result.args)
 ```
@@ -60,7 +60,7 @@ Environment configuration reads `XCORN_SERIALIZER`.
 ```python
 from xconn.framework import ClientConfig, connect
 
-config = ClientConfig(url="ws://127.0.0.1:8080/ws", realm="realm1", serializer="msgpack")
+config = ClientConfig(url="xconn://127.0.0.1:8080", realm="realm1", serializer="msgpack")
 connect("main:app", config)
 ```
 

@@ -2,68 +2,111 @@
 
 QUIC runs over UDP and is always encrypted. One connection can carry several sessions and byte
 streams, and a lost packet only delays the stream it belongs to. Browsers can't use QUIC
-directly, so use [WebTransport](webtransport.md) there.
+directly, so they use [WebTransport](webtransport.md).
+
+An [`xconn://` URL](README.md) uses QUIC and falls back to Yamux on TCP when UDP is blocked.
+Use `quic://` when you want QUIC only.
 
 Before you start, [run a router and set up a project](../README.md), then start the
 [RPC service](../rpc.md#register-a-procedure) in any language.
 
 ## Connect
 
-You open a connection first, then a session on it. This prints `Hello, QUIC!`:
+This prints `Hello, QUIC!`:
 
 === "Rust"
 
-    Add these dependencies, then run `cargo build`:
-
-    ```sh
-    cargo add xconn --features quic
-    cargo add wampproto rustls-native-certs
-    cargo add quinn --no-default-features --features runtime-tokio,rustls-ring
-    cargo add rustls --no-default-features --features ring,std
-    ```
-
-    The build prints a deprecation warning from `rustls`, which you can ignore here.
-
     ```rust title="src/bin/quic.rs"
-    use std::{error::Error, sync::Arc};
-
-    use quinn::crypto::rustls::QuicClientConfig;
-    use wampproto::authenticators::anonymous::AnonymousAuthenticator;
-    use xconn::{Codec, Payload, quic};
+    use xconn::Payload;
+    use xconn::client::connect_anonymous;
 
     #[tokio::main]
-    async fn main() -> Result<(), Box<dyn Error>> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        tls.alpn_protocols = vec![quic::ALPN.to_vec()];
-        let config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-
-        let address = "127.0.0.1:8080".parse()?;
-        let connection = quic::Connection::connect(address, "localhost", config).await?;
-        let authenticator = AnonymousAuthenticator::new("", Default::default());
-        let session = connection
-            .open_session("realm1", Box::new(Codec::MsgPack), Box::new(authenticator))
-            .await?;
+    async fn main() -> Result<(), xconn::Error> {
+        let session = connect_anonymous("quic://localhost:8080", "realm1").await?;
 
         let result = session.call("com.example.greet").arg("QUIC").await?;
         println!("{}", result.arg_str_or(0, ""));
 
-        session.leave().await?;
-        connection.close();
-        Ok(())
+        session.leave().await
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem cargo run --bin quic`.
+    Run it with `cargo run --bin quic`.
 
 === "Go"
 
     ```go title="quic/main.go"
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    func main() {
+    	session, err := xconn.ConnectAnonymous(context.Background(), "quic://localhost:8080", "realm1")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	result := session.Call("com.example.greet").Arg("QUIC").Send()
+    	if result.Err != nil {
+    		log.Fatal(result.Err)
+    	}
+
+    	fmt.Println(result.ArgStringOr(0, ""))
+    }
+    ```
+
+    Run it with `go run ./quic`.
+
+=== "Python"
+
+    ```python title="quic.py"
+    from xconn import Client
+
+    with Client().connect("quic://localhost:8080", "realm1") as session:
+        result = session.call("com.example.greet").arg("QUIC").send()
+        print(result.arg_str(0))
+    ```
+
+    Run it with `uv run quic.py`.
+
+=== "Dart"
+
+    ```dart title="bin/quic.dart"
+    import "package:xconn/xconn.dart";
+
+    Future<void> main() async {
+      final session = await connectAnonymous("quic://localhost:8080", "realm1");
+
+      try {
+        final result = await session.call("com.example.greet").arg("QUIC");
+        print(result.argString(0));
+      } finally {
+        await session.close();
+      }
+    }
+    ```
+
+    Run it with `dart run bin/quic.dart`.
+
+The router uses a self-signed certificate that `xconn init router` made. A client trusts any
+certificate from a loopback host such as `localhost`, so this works without setup. For another
+host, the client checks the certificate against your system's certificate authorities.
+
+## Open several sessions on one connection
+
+A QUIC connection can carry sessions for different realms or users. Open the connection first,
+then a session on it:
+
+=== "Go"
+
+    ```go title="quic-connection/main.go"
     package main
 
     import (
@@ -91,11 +134,11 @@ You open a connection first, then a session on it. This prints `Hello, QUIC!`:
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem go run ./quic`.
+    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem go run ./quic-connection`.
 
 === "Python"
 
-    ```python title="quic.py"
+    ```python title="quic_connection.py"
     from xconn.quic import QUICConnection
 
     with QUICConnection.connect("localhost:8080", server_name="localhost") as connection:
@@ -104,11 +147,11 @@ You open a connection first, then a session on it. This prints `Hello, QUIC!`:
             print(result.arg_str(0))
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem uv run quic.py`.
+    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem uv run quic_connection.py`.
 
 === "Dart"
 
-    ```dart title="bin/quic.dart"
+    ```dart title="bin/quic_connection.dart"
     import "package:xconn/quic.dart";
 
     Future<void> main() async {
@@ -125,11 +168,11 @@ You open a connection first, then a session on it. This prints `Hello, QUIC!`:
     }
     ```
 
-    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem dart run bin/quic.dart`.
+    Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem dart run bin/quic_connection.dart`.
 
-The router uses a certificate that `xconn init router` made for local use, which your computer
-doesn't trust yet. Set `SSL_CERT_FILE` to the `tls-cert.pem` next to your `xconn.yaml`, only
-for this command. You don't need it for a server with a certificate from a public authority.
+These connections check the certificate even on `localhost`. Set `SSL_CERT_FILE` to the
+`tls-cert.pem` next to your `xconn.yaml`, only for this command. You don't need it for a server
+with a certificate from a public authority. In Rust, open one with `xconn::quic::Connection`.
 
 ## Set up the router
 
@@ -145,5 +188,5 @@ listen:
 
 Remember to open the port for UDP in your firewall.
 
-A `quic://` URL without a port uses UDP 443, so the `xconn` CLI reaches a router that serves
+A `quic://` or `xconn://` URL without a port uses UDP 443, so clients reach a router that serves
 QUIC on 443 at `quic://example.com`.

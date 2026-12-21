@@ -60,7 +60,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
         #[tokio::main]
         async fn main() -> Result<(), xconn::Error> {
             let session = connect_cryptosign(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "carol",
                 "<private key>",
@@ -79,7 +79,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
 
         fn main() -> Result<(), xconn::Error> {
             let session = connect_cryptosign(
-                "ws://localhost:8080",
+                "xconn://localhost:8080",
                 "realm1",
                 "carol",
                 "<private key>",
@@ -107,7 +107,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
 
     func main() {
     	session, err := xconn.ConnectCryptosign(
-    		context.Background(), "ws://localhost:8080", "realm1", "carol", "<private key>",
+    		context.Background(), "xconn://localhost:8080", "realm1", "carol", "<private key>",
     	)
     	if err != nil {
     		log.Fatal(err)
@@ -133,7 +133,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
         async def main() -> None:
             authenticator = CryptoSignAuthenticator("carol", "<private key>")
 
-            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            async with await AsyncClient(authenticator).connect("xconn://localhost:8080", "realm1") as session:
                 print("Logged in as", session.details.authid)
 
 
@@ -147,7 +147,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
 
         authenticator = CryptoSignAuthenticator("carol", "<private key>")
 
-        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+        with Client(authenticator).connect("xconn://localhost:8080", "realm1") as session:
             print("Logged in as", session.details.authid)
         ```
 
@@ -159,7 +159,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectCryptosign("ws://localhost:8080", "realm1", "carol", "<private key>");
+      final session = await connectCryptosign("xconn://localhost:8080", "realm1", "carol", "<private key>");
       print("Logged in as carol");
       await session.close();
     }
@@ -172,7 +172,7 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
     ```js title="cryptosign.mjs"
     import { connectCryptosign } from "@xconnio/xconn";
 
-    const session = await connectCryptosign("ws://localhost:8080", "realm1", "carol", "<private key>");
+    const session = await connectCryptosign("xconn://localhost:8080", "realm1", "carol", "<private key>");
     console.log("Logged in as", session.details.authid);
     await session.close();
     ```

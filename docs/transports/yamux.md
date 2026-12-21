@@ -1,19 +1,20 @@
 # Yamux
 
 Yamux carries several streams over one TCP connection or Unix socket. Use it when you need byte
-streams but can't use UDP, such as between services on one machine. It works in Rust, Go and
-Dart. The Python and JavaScript packages don't include it.
+streams but can't use UDP, such as between services on one machine. It works in Rust, Go,
+Python and Dart. The JavaScript package doesn't include it.
+
+An [`xconn://` URL](README.md) falls back to Yamux when QUIC can't connect.
 
 Before you start, [run a router and set up a project](../README.md), then start the
 [RPC service](../rpc.md#register-a-procedure) in any language.
 
 ## Connect
 
-The config from `xconn init router` listens for Yamux on port 8081. This prints `Hello, Yamux!`:
+The config from `xconn init router` listens for Yamux on TCP port 8080, next to WebSocket and
+RawSocket. This prints `Hello, Yamux!`:
 
 === "Rust"
-
-    Turn on the feature with `cargo add xconn --features yamux`.
 
     ```rust title="src/bin/yamux.rs"
     use xconn::Payload;
@@ -21,7 +22,7 @@ The config from `xconn init router` listens for Yamux on port 8081. This prints 
 
     #[tokio::main]
     async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("yamux://localhost:8081", "realm1").await?;
+        let session = connect_anonymous("yamux://localhost:8080", "realm1").await?;
 
         let result = session.call("com.example.greet").arg("Yamux").await?;
         println!("{}", result.arg_str_or(0, ""));
@@ -46,7 +47,7 @@ The config from `xconn init router` listens for Yamux on port 8081. This prints 
     )
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "yamux://localhost:8081", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "yamux://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -63,13 +64,25 @@ The config from `xconn init router` listens for Yamux on port 8081. This prints 
 
     Run it with `go run ./yamux`.
 
+=== "Python"
+
+    ```python title="yamux.py"
+    from xconn import Client
+
+    with Client().connect("yamux://localhost:8080", "realm1") as session:
+        result = session.call("com.example.greet").arg("Yamux").send()
+        print(result.arg_str(0))
+    ```
+
+    Run it with `uv run yamux.py`.
+
 === "Dart"
 
     ```dart title="bin/yamux.dart"
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("yamux://localhost:8081", "realm1");
+      final session = await connectAnonymous("yamux://localhost:8080", "realm1");
 
       try {
         final result = await session.call("com.example.greet").arg("Yamux");
