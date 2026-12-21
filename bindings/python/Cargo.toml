@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 # Behavioral tests run through pytest; this crate has no Rust unit tests.
 test = false
 [dependencies]
-xconn-binding-runtime = { path = "../runtime", features = ["webtransport", "webrtc"] }
+xconn-binding-runtime = { path = "../runtime", features = ["webtransport", "webrtc", "yamux"] }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 

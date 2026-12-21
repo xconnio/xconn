@@ -46,6 +46,8 @@ pub(crate) enum Source {
 pub struct Stream {
     send: backend::SendStream,
     recv: backend::RecvStream,
+    /// Dropping the last handle to a WebTransport connection closes it, so a session's stream keeps one.
+    _connection: Option<Connection>,
 }
 
 #[cfg(feature = "rpc-streams")]
@@ -121,7 +123,11 @@ fn opener(connection: backend::Connection, incoming: bool) -> crate::peer::Strea
                     .await
                     .map_err(|e| Error::new(e.to_string()))?
             };
-            Ok(Box::new(Stream { send, recv }) as super::rawsocket::BoxStream)
+            Ok(Box::new(Stream {
+                send,
+                recv,
+                _connection: None,
+            }) as super::rawsocket::BoxStream)
         })
     })
 }
@@ -185,7 +191,7 @@ impl Connection {
                     .with_bind_socket(
                         super::udp::socket(local.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?,
                     )
-                    .with_custom_tls_and_transport(tls, super::udp::transport_config())
+                    .with_custom_tls_and_transport(tls, super::udp::client_transport_config())
                     .build();
                 config.set_dns_resolver(ResolvedAddress(address));
                 let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
@@ -226,7 +232,11 @@ impl Connection {
             .map_err(|e| Error::new(e.to_string()))?
             .await
             .map_err(|e| Error::new(e.to_string()))?;
-        Ok(Stream { send, recv })
+        Ok(Stream {
+            send,
+            recv,
+            _connection: Some(self.clone()),
+        })
     }
 
     /// Return an error. Unassociated raw streams are reserved.
@@ -263,6 +273,20 @@ async fn connect_within_timeout(
         .await
         .map_err(|_| Error::new("WebTransport handshake timed out"))?
         .map_err(|e| Error::new(e.to_string()))
+}
+
+/// Connect to an `https://` WebTransport URL and join `realm`.
+/// The session keeps the connection open until it ends.
+pub(crate) async fn connect_uri(
+    uri: &str,
+    realm: &str,
+    serializer: Box<dyn Serializer>,
+    auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+) -> Result<Session, Error> {
+    let host = crate::common::uri::Uri::parse(uri)?.host()?.to_owned();
+    let tls = crate::common::tls::client_config(&host)?;
+    let connection = Connection::connect_with_tls(uri, tls).await?.connection;
+    connection.open_session(realm, serializer, auth).await
 }
 
 /// Trust servers by certificate SHA-256 hashes, as browsers do for `serverCertificateHashes`.
@@ -553,7 +577,7 @@ async fn serve_request(
                 let serializers = serializers.clone();
                 let transport = transport.clone();
                 streams.spawn(async move {
-                    let _ = super::multiplex::serve_stream(router, Box::new(Stream { send, recv }), transport, &serializers).await;
+                    let _ = super::multiplex::serve_stream(router, Box::new(Stream { send, recv, _connection: None }), transport, &serializers).await;
                 });
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}

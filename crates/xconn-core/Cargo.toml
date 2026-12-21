@@ -17,8 +17,8 @@ crypto = ["dep:xconn-crypto"]
 sync = ["dep:mio", "tokio/rt-multi-thread"]
 cluster = ["dep:xconn-cluster", "dep:bytes", "dep:getrandom", "dep:zeroize"]
 
-quic = ["dep:quinn", "dep:rcgen", "dep:socket2"]
-webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
+quic = ["dep:quinn", "dep:rcgen", "dep:socket2", "dep:rustls-native-certs"]
+webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2", "dep:rustls-native-certs"]
 
 [dependencies]
 yamux = { version = "0.14", optional = true }

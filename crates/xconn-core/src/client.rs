@@ -43,6 +43,20 @@ impl Client {
     }
 
     async fn connect_inner(self, uri: &str, realm: &str) -> Result<Session, Error> {
+        if uri.starts_with("xconn://") {
+            #[cfg(all(feature = "quic", feature = "yamux"))]
+            return crate::transport::auto::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+            #[cfg(not(all(feature = "quic", feature = "yamux")))]
+            return Err(Error::new("xconn:// URLs need the quic and yamux features"));
+        }
+        #[cfg(feature = "quic")]
+        if uri.starts_with("quic://") {
+            return super::quic::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+        }
+        #[cfg(feature = "webtransport")]
+        if uri.starts_with("https://") {
+            return super::webtransport::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+        }
         #[cfg(feature = "yamux")]
         if uri.starts_with("unix+yamux://") || uri.starts_with("yamux://") || uri.starts_with("yamuxs://") {
             return super::yamux::connect_uri(uri, realm, self.serializer, self.authenticator).await;

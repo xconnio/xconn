@@ -159,6 +159,26 @@ fn blocking_quic_session() {
     router.close();
 }
 
+#[cfg(all(feature = "quic", feature = "yamux"))]
+#[test]
+fn blocking_client_connects_to_an_xconn_url() {
+    use xconn_core::sync::quic::Listener;
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let listener = Listener::bind(&router, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("xconn://127.0.0.1:{}", listener.local_addr().port());
+    let session = Client::default().connect(&url, "realm").unwrap();
+    session
+        .register("echo", |inv| RpcResult::new(inv.args, inv.kwargs))
+        .send()
+        .unwrap();
+    let result = session.call("echo").arg(3).send().unwrap();
+    assert_eq!(result.args.unwrap(), vec![Value::Int(3)]);
+    session.leave().unwrap();
+    listener.close();
+    router.close();
+}
+
 #[cfg(feature = "webtransport")]
 #[test]
 fn blocking_webtransport_session() {

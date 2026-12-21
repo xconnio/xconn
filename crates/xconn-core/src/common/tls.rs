@@ -1,12 +1,129 @@
-//! iOS certificate validation uses Apple's trust store and verifier.
+//! Client TLS settings. iOS validates certificates with Apple's trust store and verifier.
 use crate::Error;
-use rustls_platform_verifier::BuilderVerifierExt;
+use rustls::ClientConfig;
 use std::sync::Arc;
 
-pub(crate) fn client_config() -> Result<rustls::ClientConfig, Error> {
-    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+/// Trusts the system's certificate authorities.
+pub(crate) fn system_config() -> Result<ClientConfig, Error> {
+    let builder = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
-        .and_then(|builder| builder.with_platform_verifier())
-        .map(|builder| builder.with_no_client_auth())
-        .map_err(|error| Error::new(error.to_string()))
+        .map_err(|error| Error::new(error.to_string()))?;
+
+    #[cfg(target_os = "ios")]
+    {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        builder
+            .with_platform_verifier()
+            .map(|builder| builder.with_no_client_auth())
+            .map_err(|error| Error::new(error.to_string()))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        Ok(builder.with_root_certificates(roots).with_no_client_auth())
+    }
+}
+
+#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
+pub(crate) use loopback::client_config;
+#[cfg(all(feature = "quic", feature = "yamux"))]
+pub(crate) use loopback::is_loopback;
+
+#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
+mod loopback {
+    use crate::Error;
+    use rustls::{
+        ClientConfig, DigitallySignedStruct, SignatureScheme,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        crypto::CryptoProvider,
+        pki_types::{CertificateDer, ServerName, UnixTime},
+    };
+    use std::sync::Arc;
+
+    /// Trusts the system's certificate authorities, or any certificate for a loopback `host`.
+    /// Loopback traffic stays on this machine, and routers there use self-signed certificates.
+    pub(crate) fn client_config(host: &str) -> Result<ClientConfig, Error> {
+        if !is_loopback(host) {
+            return super::system_config();
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Ok(ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| Error::new(error.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+            .with_no_client_auth())
+    }
+
+    /// Whether `host` names this machine: `localhost` or a loopback address. A `.localhost` name
+    /// doesn't count: some resolvers send it to DNS, which may answer with any address.
+    pub(crate) fn is_loopback(host: &str) -> bool {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    }
+
+    /// Accepts any certificate, while still checking that the server holds its key.
+    #[derive(Debug)]
+    struct AnyCertificate(Arc<CryptoProvider>);
+
+    impl ServerCertVerifier for AnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::is_loopback;
+
+        #[test]
+        fn recognizes_loopback_hosts() {
+            for host in ["localhost", "LocalHost", "127.0.0.1", "127.8.0.1", "::1", "[::1]"] {
+                assert!(is_loopback(host), "{host}");
+            }
+            for host in [
+                "app.localhost",
+                "example.com",
+                "localhost.example.com",
+                "10.0.0.1",
+                "::2",
+                "0.0.0.0",
+            ] {
+                assert!(!is_loopback(host), "{host}");
+            }
+        }
+    }
 }

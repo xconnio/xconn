@@ -116,6 +116,30 @@ impl Connection {
         })
     }
 
+    /// Connect to `host`, trying up to eight of its addresses at once. `tls` gets the QUIC ALPN.
+    pub async fn connect_host(host: &str, port: u16, mut tls: rustls::ClientConfig) -> Result<Self, Error> {
+        use futures_util::{StreamExt, stream::FuturesUnordered};
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let mut config = quinn::ClientConfig::new(Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
+        ));
+        config.transport_config(Arc::new(super::udp::client_transport_config()));
+        let mut attempts: FuturesUnordered<_> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| Error::new(e.to_string()))?
+            .take(8)
+            .map(|address| Self::connect(address, host, config.clone()))
+            .collect();
+        let mut last_error = None;
+        while let Some(result) = attempts.next().await {
+            match result {
+                Ok(connection) => return Ok(connection),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::new(format!("{host} resolved to no addresses"))))
+    }
+
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self._endpoint.local_addr().map_err(|e| Error::new(e.to_string()))
     }
@@ -149,6 +173,21 @@ impl Connection {
     pub fn close(&self) {
         self.connection.close(0u32.into(), b"");
     }
+}
+
+/// Connect to a `quic://host[:port]` URL, UDP 443 by default, and join `realm`.
+/// The session keeps the connection open until it ends.
+pub(crate) async fn connect_uri(
+    uri: &str,
+    realm: &str,
+    serializer: Box<dyn Serializer>,
+    auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+) -> Result<Session, Error> {
+    let uri = crate::common::uri::Uri::parse(uri)?;
+    let host = uri.host()?;
+    let connection =
+        Connection::connect_host(host, uri.port.unwrap_or(443), crate::common::tls::client_config(host)?).await?;
+    connection.open_session(realm, serializer, auth).await
 }
 
 pub struct AuthenticatedConnection {

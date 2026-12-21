@@ -15,7 +15,7 @@ doc = false
 required-features = ["cli"]
 
 [features]
-default = []
+default = ["quic", "yamux"]
 cluster = ["xconn-core/cluster"]
 services = ["xconn-core/services", "xconn-webrtc?/services"]
 rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams"]
