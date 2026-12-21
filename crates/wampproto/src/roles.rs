@@ -57,6 +57,7 @@ pub(crate) fn router_roles(session_meta_api: bool, event_history: bool) -> HashM
         "progressive_call_invocations",
         "progressive_call_results",
         "call_canceling",
+        "call_timeout",
         "caller_identification",
         "pattern_based_registration",
         "shared_registration",

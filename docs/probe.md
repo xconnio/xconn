@@ -121,7 +121,8 @@ argument.
 With the keyword argument `watch: true` the call stays open. Its progressive
 results have one boolean argument: first the current availability, then each
 change. It requires the `receive_progress` option, and ends with
-`wamp.error.canceled` when the caller cancels it or its `timeout` option expires.
+`wamp.error.canceled` when the caller cancels it, or `wamp.error.timeout` when its `timeout` option
+expires.
 
 The procedure name is reserved, so clients cannot register it.
 

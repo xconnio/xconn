@@ -352,7 +352,7 @@ async fn shared_registration_and_remote_timeout() {
             .unwrap();
         wait(&a, 2, |s| s.registrations.len() == 2).await;
         let reply = caller.call("slow").option("timeout", 100).send().await.unwrap();
-        assert_eq!(reply.error.unwrap().uri, "wamp.error.canceled");
+        assert_eq!(reply.error.unwrap().uri, "wamp.error.timeout");
         assert_eq!(rx.recv().await, Some(()));
     })
     .await;

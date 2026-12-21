@@ -293,7 +293,7 @@ impl ConcurrentDealer {
         self.shard(session)
             .lock()
             .unwrap()
-            .receive_cancel(&self.registry, session, cancel)
+            .receive_cancel(&self.registry, session, cancel, "wamp.error.canceled")
     }
 
     /// Returns true while the caller has an outstanding request with this ID.
@@ -474,7 +474,7 @@ impl Calls {
             };
 
             if p.caller_id == session && registry.sessions.contains_key(&p.callee_id) {
-                out.push(self.interrupt(id, p.callee_id, "killnowait")?);
+                out.push(self.interrupt(id, p.callee_id, "killnowait", "wamp.error.canceled")?);
             } else if p.callee_id == session && registry.sessions.contains_key(&p.caller_id) {
                 out.push(routing::error(p.caller_id, 48, p.request_id, "wamp.error.canceled")?);
             }
@@ -507,18 +507,18 @@ impl Calls {
             return Ok(None);
         };
         self.finish(id)
-            .map(|p| self.interrupt(id, p.callee_id, "killnowait"))
+            .map(|p| self.interrupt(id, p.callee_id, "killnowait", "wamp.error.canceled"))
             .transpose()
     }
 
-    fn interrupt(&self, id: i64, callee: i64, mode: &str) -> Result<RoutedMessage, Error> {
+    fn interrupt(&self, id: i64, callee: i64, mode: &str, reason: &str) -> Result<RoutedMessage, Error> {
         Ok(RoutedMessage::new(
             callee,
             Box::new(Interrupt {
                 request_id: id,
                 options: HashMap::from([
                     ("mode".into(), Value::Str(mode.into())),
-                    ("reason".into(), Value::Str("wamp.error.canceled".into())),
+                    ("reason".into(), Value::Str(reason.into())),
                 ]),
             }),
         ))
@@ -751,6 +751,7 @@ impl Calls {
         registry: &Registry,
         session: i64,
         cancel: &Cancel,
+        reason: &str,
     ) -> Result<Vec<RoutedMessage>, Error> {
         if !registry.sessions.contains_key(&session) {
             return Err(Error::new("dealer: unknown session"));
@@ -788,11 +789,11 @@ impl Calls {
         let mut out = Vec::new();
 
         if mode != CancelMode::Skip {
-            out.push(self.interrupt(id, callee, name)?);
+            out.push(self.interrupt(id, callee, name, reason)?);
         }
 
         if mode != CancelMode::Kill {
-            out.push(routing::error(session, 48, cancel.request_id, "wamp.error.canceled")?);
+            out.push(routing::error(session, 48, cancel.request_id, reason)?);
             // The caller's request is complete. A late reply from the callee finds no invocation
             // and is discarded.
             self.finish(id);
@@ -807,7 +808,7 @@ impl Calls {
     }
 
     /// Ends call `request_id` of `session` because its timeout expired: interrupts the callee and
-    /// returns `wamp.error.canceled` to the caller. Returns no messages if the call has already
+    /// returns `wamp.error.timeout` to the caller. Returns no messages if the call has already
     /// ended.
     fn receive_timeout(
         &mut self,
@@ -822,7 +823,7 @@ impl Calls {
         // and the callee's late reply is then discarded.
         if self.pending.get(&id).is_some_and(|p| p.cancel_mode.is_some()) {
             self.finish(id);
-            return Ok(vec![routing::error(session, 48, request_id, "wamp.error.canceled")?]);
+            return Ok(vec![routing::error(session, 48, request_id, "wamp.error.timeout")?]);
         }
         self.receive_cancel(
             registry,
@@ -831,6 +832,7 @@ impl Calls {
                 request_id,
                 options: HashMap::new(),
             },
+            "wamp.error.timeout",
         )
     }
 }

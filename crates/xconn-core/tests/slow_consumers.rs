@@ -265,14 +265,14 @@ async fn calls_to_a_full_callee_are_refused_and_time_out() {
     assert!(
         errors
             .iter()
-            .all(|e| e == "wamp.error.unavailable" || e == "wamp.error.canceled"),
+            .all(|e| e == "wamp.error.unavailable" || e == "wamp.error.timeout"),
         "{errors:?}"
     );
     assert!(
         errors.iter().any(|e| e == "wamp.error.unavailable"),
         "no call was refused"
     );
-    assert!(errors.iter().any(|e| e == "wamp.error.canceled"), "no call timed out");
+    assert!(errors.iter().any(|e| e == "wamp.error.timeout"), "no call timed out");
 
     // The callee is still registered, so it is still connected.
     let caller = session(&server).await;
@@ -316,7 +316,7 @@ async fn calls_skip_a_full_callee_of_a_shared_registration() {
         let result = call.await.unwrap().expect("a call never ended").unwrap();
         errors.extend(result.error.map(|e| e.uri));
     }
-    assert!(errors.iter().all(|e| e == "wamp.error.canceled"), "{errors:?}");
+    assert!(errors.iter().all(|e| e == "wamp.error.timeout"), "{errors:?}");
     assert!(!errors.is_empty(), "the stalled callee received no call");
 
     // The stalled callee's queue is full, so every call goes to the healthy one.
@@ -357,7 +357,7 @@ async fn calls_end_when_their_timeout_expires() {
         .await
         .expect("the call outlived its timeout")
         .unwrap();
-    assert_eq!(result.error.unwrap().uri, "wamp.error.canceled");
+    assert_eq!(result.error.unwrap().uri, "wamp.error.timeout");
     router.close();
 }
 

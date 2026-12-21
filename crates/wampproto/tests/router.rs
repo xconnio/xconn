@@ -544,7 +544,9 @@ fn callee_disconnect_cleans_up_all_shards_without_replying_twice() {
             .unwrap()
             .unwrap();
     }
-    assert_eq!(dealer.receive_timeout(2, 1).unwrap().len(), 2);
+    let out = dealer.receive_timeout(2, 1).unwrap();
+    assert_eq!(wire(out[0].message.as_ref())[2]["reason"], "wamp.error.timeout");
+    assert_eq!(wire(out[1].message.as_ref())[4], "wamp.error.timeout");
     let (messages, left) = dealer.remove_session(33).unwrap();
     let mut recipients: Vec<_> = messages.into_iter().map(|out| out.recipient).collect();
     recipients.sort();
@@ -683,7 +685,7 @@ fn timeout_ends_a_call_canceled_with_kill() {
     let out = d.receive_timeout(1, 7).unwrap();
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].recipient, 1);
-    assert_eq!(wire(out[0].message.as_ref())[4], "wamp.error.canceled");
+    assert_eq!(wire(out[0].message.as_ref())[4], "wamp.error.timeout");
     assert!(!d.has_call(1, 7));
     // A callee that never replies leaves nothing behind.
     assert_eq!(d.pending_invocations(), 0);

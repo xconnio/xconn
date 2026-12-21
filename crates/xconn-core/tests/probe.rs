@@ -424,7 +424,7 @@ async fn a_watch_ends_when_its_call_times_out() {
     let reply = tokio::time::timeout(Duration::from_secs(5), call.receive())
         .await
         .expect("no terminal reply");
-    assert_eq!(uri(reply).as_deref(), Some("wamp.error.canceled"));
+    assert_eq!(uri(reply).as_deref(), Some("wamp.error.timeout"));
 
     // A change before the timeout is still sent.
     let call = raw_watch(&session, "com.b")
@@ -441,7 +441,7 @@ async fn a_watch_ends_when_its_call_times_out() {
         call.receive().await.unwrap().unwrap().args,
         Some(vec![Value::Bool(true)])
     );
-    assert_eq!(uri(call.receive().await).as_deref(), Some("wamp.error.canceled"));
+    assert_eq!(uri(call.receive().await).as_deref(), Some("wamp.error.timeout"));
 }
 
 #[tokio::test]
