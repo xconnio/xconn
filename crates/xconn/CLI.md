@@ -289,7 +289,7 @@ development, use the files from `xconn init` and pass
 CBOR, and MessagePack on QUIC, WebTransport, and Yamux.
 
 WebTransport also uses a UDP listener and negotiates a serializer per WAMP
-stream. The default CONNECT path is `/xconn`, which can be changed with `path`.
+stream. It accepts sessions on any CONNECT path unless `path` limits it to one.
 
 ```yaml
 listen:
