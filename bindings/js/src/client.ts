@@ -4,9 +4,17 @@ import { getSubProtocol } from "./serializers.js";
 import type { Serializer } from "./serializers.js";
 import { ProtocolError } from "./exception.js";
 import { SocketInbox, sendPayload } from "./transport.js";
-import type { Session } from "./session.js";
+import { Session } from "./session.js";
 import { connectPeer } from "./peer.js";
+import type { MessagePeer } from "./peer.js";
+import type { MultiplexedStreams } from "./rpc-streams.js";
 import { abortable } from "./util.js";
+import { WebTransportConnection } from "./webtransport.js";
+
+/** How long WebTransport has to connect before WebSocket starts too. */
+const FALLBACK_DELAY = 300;
+/** How much longer WebTransport may take once WebSocket has failed. */
+const WEBTRANSPORT_GRACE = 3000;
 
 export interface ClientOptions {
     authenticator?: ClientAuthenticator;
@@ -25,42 +33,184 @@ export class Client {
     }
 }
 
+/**
+ * Connect and join `realm`. An `xconn://host[:port]` URL uses WebTransport where the browser
+ * has it, and WebSocket otherwise or when WebTransport doesn't connect in time. Other URLs
+ * are WebSocket URLs.
+ */
 export async function connect(uri: string, realm: string, options: ClientOptions = {}): Promise<Session> {
-    return connectPeer(
-        async (serializer, signal) => {
-            const subprotocol = getSubProtocol(serializer);
-            const socket = options.webSocketFactory?.(uri, [subprotocol]) ?? new WebSocket(uri, [subprotocol]);
-            const inbox = new SocketInbox(socket);
-            try {
-                await abortable(inbox.opened, signal);
-                if (socket.protocol !== subprotocol) {
-                    throw new ProtocolError("Router did not negotiate the requested WAMP subprotocol");
-                }
+    if (uri.startsWith("xconn://")) {
+        return connectXConn(uri, realm, options);
+    }
 
-                return {
-                    send: (data) => sendPayload(socket, data),
-                    receive: () => inbox.receive(),
-                    onDisconnect: (callback) => inbox.onDisconnect(callback),
-                    isConnected: () => inbox.connected(),
-                    close: async () => {
-                        inbox.stop(new ProtocolError("Connection closed"));
-                        if (socket.readyState < WebSocket.CLOSING) {
-                            socket.close();
-                        }
-                    },
-                };
-            } catch (error) {
-                inbox.stop(new ProtocolError("Connection setup failed"));
+    return connectPeer((serializer, signal) => webSocketPeer(uri, serializer, signal, options), realm, options);
+}
+
+async function webSocketPeer(
+    uri: string,
+    serializer: Serializer,
+    signal: AbortSignal,
+    options: ClientOptions,
+): Promise<MessagePeer> {
+    const subprotocol = getSubProtocol(serializer);
+    const socket = options.webSocketFactory?.(uri, [subprotocol]) ?? new WebSocket(uri, [subprotocol]);
+    const inbox = new SocketInbox(socket);
+    try {
+        await abortable(inbox.opened, signal);
+        if (socket.protocol !== subprotocol) {
+            throw new ProtocolError("Router did not negotiate the requested WAMP subprotocol");
+        }
+
+        return {
+            send: (data) => sendPayload(socket, data),
+            receive: () => inbox.receive(),
+            onDisconnect: (callback) => inbox.onDisconnect(callback),
+            isConnected: () => inbox.connected(),
+            close: async () => {
+                inbox.stop(new ProtocolError("Connection closed"));
                 if (socket.readyState < WebSocket.CLOSING) {
                     socket.close();
                 }
+            },
+        };
+    } catch (error) {
+        inbox.stop(new ProtocolError("Connection setup failed"));
+        if (socket.readyState < WebSocket.CLOSING) {
+            socket.close();
+        }
 
-                throw error;
+        throw error;
+    }
+}
+
+interface Connected {
+    peer: MessagePeer;
+    streams?: MultiplexedStreams;
+}
+
+/**
+ * WebTransport at `https://host:port/xconn`, then WebSocket at the same address if WebTransport
+ * hasn't connected within FALLBACK_DELAY. A loopback host uses the router's generated certificate
+ * by its fingerprint, and plain `ws://`: its traffic stays on this machine.
+ */
+function connectXConn(uri: string, realm: string, options: ClientOptions): Promise<Session> {
+    const url = new URL(uri);
+    if (url.pathname !== "" && url.pathname !== "/") {
+        throw new ProtocolError(`An xconn:// URL has no path: ${uri}`);
+    }
+
+    const authority = `${url.hostname}:${url.port || "443"}`;
+    const loopback = isLoopback(url.hostname);
+    const webSocketURL = `${loopback ? "ws" : "wss"}://${authority}`;
+    let streams: MultiplexedStreams | undefined;
+    return connectPeer(
+        async (serializer, signal) => {
+            if (typeof WebTransport === "undefined") {
+                return webSocketPeer(webSocketURL, serializer, signal, options);
             }
+
+            const connected = await race(authority, loopback, webSocketURL, serializer, signal, options);
+            streams = connected.streams;
+            return connected.peer;
         },
         realm,
         options,
+        (base, config) => new Session(base, { ...config, streamOpener: streams }),
     );
+}
+
+async function race(
+    authority: string,
+    loopback: boolean,
+    webSocketURL: string,
+    serializer: Serializer,
+    signal: AbortSignal,
+    options: ClientOptions,
+): Promise<Connected> {
+    const webTransport = new AbortController();
+    const webSocket = new AbortController();
+    const abort = () => {
+        webTransport.abort(signal.reason);
+        webSocket.abort(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    let winner: Connected | undefined;
+    // The first to connect wins; a later one is closed.
+    const claim = async (connected: Connected): Promise<Connected> => {
+        if (winner) {
+            await connected.peer.close().catch(() => undefined);
+            throw new ProtocolError("Another transport connected first");
+        }
+
+        winner = connected;
+        return connected;
+    };
+
+    try {
+        const overWebTransport = (async () => {
+            const serverCertificateHashes = loopback
+                ? await certificateHashes(authority, webTransport.signal)
+                : undefined;
+            return WebTransportConnection.connectPeer(
+                `https://${authority}/xconn`,
+                { serverCertificateHashes, connectTimeout: 0 },
+                serializer,
+                webTransport.signal,
+            );
+        })().then(claim);
+        const overWebSocket = (async () => {
+            await Promise.race([delay(FALLBACK_DELAY), overWebTransport.catch(() => undefined)]);
+            webSocket.signal.throwIfAborted();
+            if (winner) throw new ProtocolError("Another transport connected first");
+            return { peer: await webSocketPeer(webSocketURL, serializer, webSocket.signal, options) };
+        })()
+            .catch((error: unknown) => {
+                grace = setTimeout(
+                    () => webTransport.abort(new ProtocolError("WebTransport got no answer")),
+                    WEBTRANSPORT_GRACE,
+                );
+                throw error;
+            })
+            .then(claim);
+        const connected = await Promise.any([overWebTransport, overWebSocket]).catch((error: unknown) => {
+            const [first, second] = error instanceof AggregateError ? error.errors : [error, error];
+            throw new ProtocolError(
+                `Could not connect to ${authority}: WebTransport failed (${message(first)}), WebSocket failed (${message(second)})`,
+            );
+        });
+        (connected.streams ? webSocket : webTransport).abort(new ProtocolError("Another transport connected first"));
+        return connected;
+    } finally {
+        clearTimeout(grace);
+        signal.removeEventListener("abort", abort);
+    }
+}
+
+/** The fingerprint of a loopback router's generated WebTransport certificate, if it has one. */
+async function certificateHashes(authority: string, signal: AbortSignal): Promise<WebTransportHash[] | undefined> {
+    try {
+        const response = await fetch(`http://${authority}/wt-cert-hash`, { signal, cache: "no-store" });
+        const { hash } = (await response.json()) as { hash: string };
+        const value = Uint8Array.from(atob(hash), (character) => character.charCodeAt(0));
+        return [{ algorithm: "sha-256", value }];
+    } catch {
+        signal.throwIfAborted();
+        return undefined;
+    }
+}
+
+function isLoopback(hostname: string): boolean {
+    const host = hostname.toLowerCase();
+    return host === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "[::1]";
+}
+
+function delay(milliseconds: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function message(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
 }
 
 export function connectAnonymous(uri: string, realm: string): Promise<Session> {
