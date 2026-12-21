@@ -1,4 +1,4 @@
-# Fluent request execution
+# Sending requests
 
 A builder configures a request locally. To submit a call, registration,
 subscription or publication, use `send()` in Python, JavaScript, Dart and Rust.
@@ -35,8 +35,5 @@ In async Rust, dropping a pending registration or subscription future
 abandons the request. If the router acknowledges it, the session removes
 the abandoned handler and releases the registration or subscription.
 
-## Payload accessor consistency
-
-Invocation, Event and Result now share strict typed accessors and defaulting
-helpers across all languages. See the [payload parsing contract](payload.md) for
-names, error kinds, numeric rules and the shared cross-language test matrix.
+See [Reading payloads](payload.md) for how to read arguments from a reply,
+an invocation or an event.

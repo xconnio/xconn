@@ -90,7 +90,7 @@ Preview the documentation site at http://localhost:8000 (needs [uv](https://docs
 make run
 ```
 
-Browse the [documentation](docs/README.md) or read about [RPC byte streams](docs/rpc-streams.md),
-[streaming calls](docs/streaming.md), [service bridges](docs/services.md),
+Browse the [documentation](docs/README.md) or read about [byte streams](docs/byte-streams.md),
+[streaming calls](docs/streaming-calls.md), [service bridges](docs/services.md),
 [event history](docs/event-history.md), [probing](docs/probe.md),
 [subscription guards](docs/subscription-guards.md), and the [project's origins](docs/consolidation.md).

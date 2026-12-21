@@ -5,6 +5,13 @@ procedure or receive events from another node in the same realm. Clustering
 is off by default. Each router still authenticates and authorizes its own
 clients. Use consistent realm names and permissions across the cluster.
 
+```mermaid
+flowchart TD
+    Caller --> A[Router 1]
+    A -->|Cluster link| B[Router 2]
+    B --> Service
+```
+
 ## Start two routers
 
 Generate a shared secret once and give both routers the same file. The file
@@ -52,7 +59,7 @@ the node ID is learned from the handshake. The optional `max_frame` and
 A router managed by a controller uses a shorter `cluster` section: set only
 `secret_file` and the optional limits. The controller fills in `name`, `node`,
 `listen` and `peers`, and refuses a document that sets them. See
-[clustered replicas](router.md#clustered-replicas).
+[clustered replicas](replicas.md#clustered-replicas).
 
 ## Rust configuration
 
@@ -217,32 +224,7 @@ link queue is at `max_queued_bytes` or when the event is larger than its frame
 limit, and an event that cannot be read is dropped. None of these close the
 link.
 
-## Measure a cross-node call
-
-From the repository root on Linux with `strace` installed, run
-
-```sh
-benchmarks/cluster-rpc.sh 20000
-```
-
-The release example runs two routers on one Tokio thread. An in-process
-MessagePack caller sends one integer to an echo callee on the other router
-over a loopback TCP link. After 100 warm-up calls it times one call at a
-time, checks every reply and reports throughput and p50 and p99 round-trip
-latency. One call carries two link messages. CPU time per message includes
-both clients and routers.
-
-The script estimates resident memory per idle link from the RSS increase
-when a router connects to 32 listening peers. This includes both endpoints,
-the dialing router and allocator overhead. It measures resident pages,
-so reserved buffer capacity can be larger. A separate traced run counts
-all process syscalls, subtracting a baseline run with the same warm-up.
-Tracing does not affect the latency run.
-
-For timing alone, run
-`cargo run --release --locked -p xconn --features cluster --example cluster_rpc -- 20000`.
-
-### Changing dial targets
+## Changing dial targets
 
 `Cluster::update_peers` replaces the outbound dial targets while the cluster
 listener stays open. The change takes effect asynchronously. Unchanged

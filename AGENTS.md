@@ -14,6 +14,17 @@
 ## Documentation
 - Docs in `docs/` describe current behavior. A change to that behavior updates the doc in the
   same change.
+- Add each new public page to `nav` in `zensical.toml` and link it from a related page.
+  List repository-only Markdown notes in `exclude_docs`. When moving content, update links
+  to point directly to the new location.
+- Start with the task and when to use the feature. Explain unfamiliar terms on first use.
+  Keep each guide focused on one task and link to detailed reference material.
+- Prefer runnable examples with prerequisites, file names, commands and expected output.
+  Label partial snippets. Use the existing language tabs for equivalent examples.
+- Explain relevant defaults, limitations and failure modes. Keep implementation history,
+  internal test instructions and benchmark reports out of user guides.
+- Run `make build-site` after documentation changes. Check the rendered pages and verify
+  changed examples against the implementation where practical.
 - Slow consumers, queue limits, write deadlines, keepalive and call timeouts in
   `crates/xconn-core/src/router.rs` are described in `docs/slow-consumers.md`, including its TODO list.
 

@@ -11,3 +11,4 @@ run:
 # Build the docs into site/ and fail on broken links, as CI does.
 build-site:
 	$(ZENSICAL) build --clean --strict
+	uv run --no-project --python '>=3.11' scripts/check-docs.py

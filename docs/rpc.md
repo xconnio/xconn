@@ -7,32 +7,60 @@ Before you start, [run a router and set up a project](README.md). Pick your lang
 example below and the others switch with it. Services and clients work across languages, so
 you can run each side in a different one.
 
+For Rust and Python, choose **Async** or **Blocking** and save only that version
+of each file. [Blocking Rust](languages/rust.md#install) needs the `sync` feature.
+Async Python uses [asyncio](languages/python.md#use-asyncio).
+
 ## Register a procedure
 
 Start this first. It keeps running and answers calls:
 
 === "Rust"
 
-    ```rust title="src/bin/callee.rs"
-    use xconn::Payload;
-    use xconn::client::connect_anonymous;
-    use xconn::types::{Invocation, Result as RpcResult};
+    === "Async"
 
-    async fn greet(invocation: Invocation) -> RpcResult {
-        let name = invocation.arg_str_or(0, "stranger");
-        RpcResult::arg(format!("Hello, {name}!"))
-    }
+        ```rust title="src/bin/callee.rs"
+        use xconn::Payload;
+        use xconn::client::connect_anonymous;
+        use xconn::types::{Invocation, Result as RpcResult};
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
-        session.register("com.example.greet", greet).await?;
+        async fn greet(invocation: Invocation) -> RpcResult {
+            let name = invocation.arg_str_or(0, "stranger");
+            RpcResult::arg(format!("Hello, {name}!"))
+        }
 
-        println!("Waiting for calls");
-        session.wait_disconnect().await;
-        Ok(())
-    }
-    ```
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            session.register("com.example.greet", greet).await?;
+
+            println!("Waiting for calls");
+            session.wait_disconnect().await;
+            Ok(())
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/callee.rs"
+        use xconn::Payload;
+        use xconn::sync::client::connect_anonymous;
+        use xconn::types::{Invocation, Result as RpcResult};
+
+        fn greet(invocation: Invocation) -> RpcResult {
+            let name = invocation.arg_str_or(0, "stranger");
+            RpcResult::arg(format!("Hello, {name}!"))
+        }
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            session.register("com.example.greet", greet).send()?;
+
+            println!("Waiting for calls");
+            session.wait_disconnect();
+            Ok(())
+        }
+        ```
 
     Run it with `cargo run --bin callee`.
 
@@ -74,20 +102,48 @@ Start this first. It keeps running and answers calls:
 
 === "Python"
 
-    ```python title="callee.py"
-    from xconn import Client, Invocation, Result
+    === "Async"
+
+        ```python title="callee.py"
+        import asyncio
+
+        from xconn import AsyncClient, Invocation, Result
 
 
-    def greet(invocation: Invocation) -> Result:
-        name = invocation.arg_str(0)
-        return Result.create(f"Hello, {name}!")
+        async def greet(invocation: Invocation) -> Result:
+            name = invocation.arg_str(0)
+            return Result.create(f"Hello, {name}!")
 
 
-    with Client().connect("ws://localhost:8080", "realm1") as session:
-        session.register("com.example.greet", greet).send()
-        print("Waiting for calls")
-        session.run_forever()
-    ```
+        async def main() -> None:
+            disconnected = asyncio.Event()
+            async with await AsyncClient().connect(
+                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+            ) as session:
+                await session.register("com.example.greet", greet)
+                print("Waiting for calls")
+                await disconnected.wait()
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="callee.py"
+        from xconn import Client, Invocation, Result
+
+
+        def greet(invocation: Invocation) -> Result:
+            name = invocation.arg_str(0)
+            return Result.create(f"Hello, {name}!")
+
+
+        with Client().connect("ws://localhost:8080", "realm1") as session:
+            session.register("com.example.greet", greet).send()
+            print("Waiting for calls")
+            session.run_forever()
+        ```
 
     Run it with `uv run callee.py`.
 
@@ -133,20 +189,38 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
 === "Rust"
 
-    ```rust title="src/bin/caller.rs"
-    use xconn::Payload;
-    use xconn::client::connect_anonymous;
+    === "Async"
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+        ```rust title="src/bin/caller.rs"
+        use xconn::Payload;
+        use xconn::client::connect_anonymous;
 
-        let result = session.call("com.example.greet").arg("Alice").await?;
-        println!("{}", result.arg_str_or(0, ""));
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
 
-        session.leave().await
-    }
-    ```
+            let result = session.call("com.example.greet").arg("Alice").await?;
+            println!("{}", result.arg_str_or(0, ""));
+
+            session.leave().await
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/caller.rs"
+        use xconn::Payload;
+        use xconn::sync::client::connect_anonymous;
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+
+            let result = session.call("com.example.greet").arg("Alice").send()?;
+            println!("{}", result.arg_str_or(0, ""));
+
+            session.leave()
+        }
+        ```
 
     Run it with `cargo run --bin caller`.
 
@@ -183,13 +257,32 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
 === "Python"
 
-    ```python title="caller.py"
-    from xconn import Client
+    === "Async"
 
-    with Client().connect("ws://localhost:8080", "realm1") as session:
-        result = session.call("com.example.greet").arg("Alice").send()
-        print(result.arg_str(0))
-    ```
+        ```python title="caller.py"
+        import asyncio
+
+        from xconn import AsyncClient
+
+
+        async def main() -> None:
+            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+                result = await session.call("com.example.greet").arg("Alice")
+                print(result.arg_str(0))
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="caller.py"
+        from xconn import Client
+
+        with Client().connect("ws://localhost:8080", "realm1") as session:
+            result = session.call("com.example.greet").arg("Alice").send()
+            print(result.arg_str(0))
+        ```
 
     Run it with `uv run caller.py`.
 
@@ -231,5 +324,7 @@ Run this in another terminal. It prints `Hello, Alice!`:
 
 ## Next steps
 
-- [Get progress during a long call](progressive-calls.md)
+- [Get progress during a long call](streaming-calls.md)
 - [Read arguments and results safely](payload.md)
+- [Check whether a procedure is registered](probe.md)
+- [Understand when requests are sent](fluent-api.md)

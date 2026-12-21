@@ -25,27 +25,50 @@ Check the file with `xconn validate`, then restart `xconn serve`.
 
 ## Log in
 
+Choose **Async** or **Blocking** for [Rust](../languages/rust.md#install) or
+[Python](../languages/python.md#use-asyncio). Save just one version of the file.
+
 This prints `Logged in as bob`:
 
 === "Rust"
 
-    ```rust title="src/bin/wampcra.rs"
-    use xconn::client::connect_wampcra;
+    === "Async"
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_wampcra(
-            "ws://localhost:8080",
-            "realm1",
-            "bob",
-            "bob-secret",
-        )
-        .await?;
-        println!("Logged in as {}", session.details().authid());
+        ```rust title="src/bin/wampcra.rs"
+        use xconn::client::connect_wampcra;
 
-        session.leave().await
-    }
-    ```
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_wampcra(
+                "ws://localhost:8080",
+                "realm1",
+                "bob",
+                "bob-secret",
+            )
+            .await?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave().await
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/wampcra.rs"
+        use xconn::sync::client::connect_wampcra;
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_wampcra(
+                "ws://localhost:8080",
+                "realm1",
+                "bob",
+                "bob-secret",
+            )?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave()
+        }
+        ```
 
     Run it with `cargo run --bin wampcra`.
 
@@ -79,14 +102,34 @@ This prints `Logged in as bob`:
 
 === "Python"
 
-    ```python title="wampcra.py"
-    from xconn import Client, WAMPCRAAuthenticator
+    === "Async"
 
-    authenticator = WAMPCRAAuthenticator("bob", "bob-secret")
+        ```python title="wampcra.py"
+        import asyncio
 
-    with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
-        print("Logged in as", session.details.authid)
-    ```
+        from xconn import AsyncClient, WAMPCRAAuthenticator
+
+
+        async def main() -> None:
+            authenticator = WAMPCRAAuthenticator("bob", "bob-secret")
+
+            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+                print("Logged in as", session.details.authid)
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="wampcra.py"
+        from xconn import Client, WAMPCRAAuthenticator
+
+        authenticator = WAMPCRAAuthenticator("bob", "bob-secret")
+
+        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            print("Logged in as", session.details.authid)
+        ```
 
     Run it with `uv run wampcra.py`.
 

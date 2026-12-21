@@ -271,7 +271,7 @@ concurrently and handle explicit queue-limit errors. Close resources explicitly.
 
 `ManagedPeer` keeps a hub session in use while it negotiates a direct WebRTC session to
 the realm's edge, with the same `io.xconn.peer.*` signaling as the other bindings (see
-[Managed direct connections](https://github.com/xconnio/xconn/blob/main/docs/peer-connections.md)).
+[Direct edge connections](https://github.com/xconnio/xconn/blob/main/docs/direct-edge-connections.md)).
 
 ```typescript
 import { connect, CryptoSignAuthenticator, ManagedPeer } from "@xconnio/xconn";

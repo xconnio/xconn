@@ -43,7 +43,7 @@ Each client disconnected as a slow consumer is logged as a `tracing` warning
 with its session ID, realm, authid, authrole and the reason.
 `Router::slow_consumer_count` returns how many have been disconnected so far.
 
-Set the router limits in the `clients` section of the CLI configuration.
+Set the router limits in the [`clients` section](router-settings.md#client-limits) of the CLI configuration.
 
 ## Write deadline
 

@@ -1,33 +1,23 @@
 # Subscription guards
 
-A guard lets a trusted backend decide who may subscribe to a topic. The router
-knows the subscriber's authenticated identity, and the backend knows, for
-example, which customer owns an order.
+Suppose each customer can follow their own order at `com.example.orders.42`.
+A [role](permissions.md) can allow subscriptions to the orders prefix, but
+only your application knows who owns order 42. A guard asks your backend
+to check ownership when a customer subscribes.
 
-```rust
-let guard = session
-    .guard_subscription("com.example.orders.", |request| async move {
-        customer_owns_order(&request.authid, &request.topic).await
-    })
-    .prefix()
-    .await?;
+```mermaid
+sequenceDiagram
+    Customer->>Router: Subscribe to order 42
+    Router->>Guard: Owns order 42?
+    Guard-->>Router: Yes
+    Router-->>Customer: Subscription confirmed
 ```
-
-A guard covers one exact topic unless `prefix()` or `wildcard()` is set. The
-handler receives a `SubscriptionGuardRequest` with the exact `topic` and the
-subscriber's `session_id`, `authid` and `authrole`, all supplied by the router.
-It returns whether to allow the subscription. The blocking API is the same, with
-a handler that returns a `bool` and an explicit `send()`.
-
-Subscribers do not change. A rejected subscription fails with
-`wamp.error.authorization_failed`, as when the role lacks the permission.
-
-The guard lasts until `guard.remove()` or until its session disconnects.
-Dropping the handle does not remove it. After a reconnect, declare it again.
 
 ## Permissions
 
-Grant the `guard` action on the topics to protect:
+Add these roles inside the realm and assign them to authenticated users.
+Granting `guard` takes effect immediately. Have the backend ready before
+clients start subscribing.
 
 ```yaml
 roles:
@@ -53,6 +43,37 @@ access and cannot bypass the requirement.
 
 `Router::remove_role` removes the requirement that the role's grants added,
 along with the guards that its sessions declared.
+
+## Register the guard
+
+In the backend, use a Rust session with the `backend` role. Supply your own
+`customer_owns_order` function. It should look up the order identified by
+the topic and check it against the authenticated customer ID.
+
+```rust
+let guard = session
+    .guard_subscription("com.example.orders.", |request| async move {
+        customer_owns_order(&request.authid, &request.topic).await
+    })
+    .prefix()
+    .await?;
+```
+
+A guard covers one exact topic unless `prefix()` or `wildcard()` is set. The
+handler receives a `SubscriptionGuardRequest` with the exact `topic` and the
+subscriber's `session_id`, `authid` and `authrole`, all supplied by the router.
+It returns whether to allow the subscription. The blocking API is the same, with
+a handler that returns a `bool` and an explicit `send()`.
+
+Subscribers do not change. A rejected subscription fails with
+`wamp.error.authorization_failed`, as when the role lacks the permission.
+
+The guard lasts until `guard.remove()` or until its session disconnects.
+Dropping the handle does not remove it. After a reconnect, declare it again.
+
+To check the policy, subscribe as the owner to `com.example.orders.42`,
+then repeat as a different customer. Only the owner should succeed. Stop
+the backend and try a new subscription. Even the owner should now be denied.
 
 ## How the router decides
 

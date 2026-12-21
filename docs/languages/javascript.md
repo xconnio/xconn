@@ -1,20 +1,13 @@
 # JavaScript
 
-The package runs in browsers and in Node.js 24.
+The package runs in browsers and in Node.js 24. Choose the setup for your runtime below.
 
 ## Install
 
 ```sh
+mkdir demo
+cd demo
 npm install @xconnio/xconn
-```
-
-## Use TypeScript
-
-Types are included, so there's nothing else to install. The examples in these docs are valid
-TypeScript as they are: save them as `.mts` instead of `.mjs`. Node.js 24 runs them directly:
-
-```sh
-node --import ./setup.mjs caller.mts
 ```
 
 ## Use it in Node.js
@@ -37,10 +30,35 @@ Then load it before any program:
 node --import ./setup.mjs caller.mjs
 ```
 
+## Use TypeScript
+
+The package includes types. After saving [setup.mjs](#use-it-in-nodejs),
+save the [RPC caller](../rpc.md#call-it) as `caller.mts`. Node.js 24 can run it directly:
+
+```sh
+node --import ./setup.mjs caller.mts
+```
+
 ## Use it in a browser
 
-Browsers load the WebAssembly file themselves, so you don't need `setup.mjs`. The same
-example code works in a `<script type="module">`, and prints to the browser console.
+Browsers load the WebAssembly file themselves, so you don't need `setup.mjs`. Use a bundler or an import map to resolve
+`@xconnio/xconn`. For example, serve the project directory over HTTP on
+localhost and save this page beside the [RPC caller](../rpc.md#call-it).
+Start the router and the greeting service before opening the page.
+
+```html title="index.html"
+<script type="importmap">
+{
+  "imports": {
+    "@xconnio/xconn": "./node_modules/@xconnio/xconn/dist/index.js"
+  }
+}
+</script>
+<script type="module" src="./caller.mjs"></script>
+```
+
+Open the browser console to see `Hello, Alice!`. Serve the WebAssembly
+file with the `application/wasm` content type.
 
 With Vite, exclude the package from dependency pre-bundling so the development server can
 find the file. In `vite.config.js`:
@@ -57,7 +75,7 @@ Pages served over HTTPS can only connect to `wss://` addresses.
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Streaming calls](../progressive-calls.md)
+- [Streaming calls](../streaming-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [WebTransport, WebRTC and cancellation in the browser](https://github.com/xconnio/xconn/blob/main/bindings/js/README.md#cancellation-and-progressive-results)

@@ -2,7 +2,7 @@
 
 ## Go quick start
 
-Prerequisites are Go, a C compiler, `pkg-config`, `curl`, `tar`, and standard
+Prerequisites are Go 1.26 or newer, a C compiler, `pkg-config`, `curl`, `tar`, and standard
 Unix utilities. The installer uses `sha256sum` on Linux or `shasum` on macOS.
 It installs the SDK only; it does not install prerequisite packages.
 
@@ -50,8 +50,7 @@ location. Verify its companion SHA-256 file before extracting. The package has
 The manifest records the target, source revision, ABI version and dependencies.
 It also hashes the library, header, pkg-config metadata, README, and MIT license.
 
-Go requires Go, a C compiler and pkg-config; Rust is needed only to build the SDK,
-not to consume it. Point pkg-config to the extracted SDK:
+For Go builds, point `pkg-config` to the extracted SDK.
 
 ```sh
 export PKG_CONFIG_PATH="/absolute/path/to/sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -69,23 +68,17 @@ automatically download or install native code during a build.
 ## GitHub Releases
 
 Download SDK archives from the [XConn releases](https://github.com/xconnio/xconn/releases).
-Assets inherit repository visibility: public downloads require a public
-repository; private releases require authenticated repository access.
-The release workflow builds these targets:
-
-| Target | Build host | Archives |
-| --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | Ubuntu 22.04 | Shared and static |
-| `aarch64-unknown-linux-gnu` | Ubuntu 22.04 ARM64 | Shared and static |
-| `aarch64-apple-darwin` | macOS 15 ARM64 | Shared; static from 0.1.2 |
-| `aarch64-linux-android` | Ubuntu 22.04 + NDK r28c | Shared, Android API 24+ |
+Choose the archive matching your operating system and architecture.
+For Go on Windows, see [Windows amd64](#windows-amd64).
 
 Each archive has its own `.sha256` file; `SHA256SUMS` covers all archives.
-For example, verify a Linux SDK before extracting it:
+For a Linux SDK, replace `VERSION` with the downloaded release number
+and run these commands in the download directory.
 
 ```sh
-sha256sum --check xconn-native-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf xconn-native-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+archive=xconn-native-VERSION-x86_64-unknown-linux-gnu.tar.gz
+sha256sum --check "$archive.sha256"
+tar -xzf "$archive"
 ```
 
 Linux/macOS SDKs are host builds, not manylinux packages. The default shared SDK
@@ -93,27 +86,6 @@ requires the system libraries recorded in `manifest.json`; use a compatible
 distribution. TLS uses rustls with native certificate roots. Static Linux linking
 is available separately below. The archive target describes architecture/OS;
 the manifest describes the build host.
-Intel macOS, Windows and iOS SDK packaging are not included in this release path.
-
-For source development from the repository root:
-
-```sh
-cargo build --locked --release -p xconn-ffi
-python3 scripts/package-native.py --stage-only target/native
-
-export PKG_CONFIG_PATH="$PWD/target/native/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-go -C bindings/go test -race ./...
-```
-
-Build the default native library and create a versioned archive:
-
-```sh
-python3 scripts/package-native.py target/binding-dist/native
-```
-
-Existing archives are never overwritten. These commands do not publish artifacts
-or change system library paths. See [binding distribution](https://github.com/xconnio/xconn/blob/main/docs/releases.md) for
-maintainer release instructions.
 
 ## Static Linux linking
 
@@ -169,9 +141,6 @@ no Rust toolchain is required by application builds. These archives are not
 MSVC SDKs. Static linking removes the XConn DLL dependency; it does not remove
 Windows system-library dependencies.
 
-The Windows SDK CI job extracts both archives, links and runs a C ABI probe,
-and runs Go client/router round trips against each SDK before publication.
-
 ## Android ARM64
 
 The Android archive contains `lib/libxconn_ffi.so` for `arm64-v8a`, targeting
@@ -180,17 +149,4 @@ page alignment. The manifest records the Android API level, NDK revision,
 build host, and runtime dependencies. The Android library requires Bionic;
 it cannot run on a Linux desktop despite both platforms using ELF files.
 
-To build and validate the archive on a Linux x86-64 host with that NDK installed:
-
-```sh
-rustup target add aarch64-linux-android
-export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-
-ci/build-android-sdk.sh target/android-native-dist
-ci/test-android-sdk.sh target/android-native-dist
-```
-
-The check validates ARM64 exports, 16 KB load-segment alignment, and linking an
-Android C consumer. It does not execute the library on an Android device.
-Android SDK packaging is separate from teaching the Dart build hook to download
-and bundle these release assets; the hook currently still builds from source.
+The [Dart build hook](https://docs.xconn.io/languages/dart/) downloads the native library for supported targets.

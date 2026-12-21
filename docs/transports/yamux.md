@@ -9,7 +9,7 @@ Before you start, [run a router and set up a project](../README.md), then start 
 
 ## Connect
 
-The config from `xconn init` listens for Yamux on port 8081. This prints `Hello, Yamux!`:
+The config from `xconn init router` listens for Yamux on port 8081. This prints `Hello, Yamux!`:
 
 === "Rust"
 
@@ -134,4 +134,4 @@ the configuration allows 64 logical streams and a maximum aggregate receive wind
 of 16 MiB per connection.
 
 Enable `rpc-streams` as well to attach application byte streams to WAMP calls
-and results; see [RPC streams](../rpc-streams.md). Bridge forwarding is separate.
+and results; see [byte streams](../byte-streams.md). Bridge forwarding is separate.

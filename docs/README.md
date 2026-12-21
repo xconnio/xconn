@@ -1,117 +1,45 @@
 # XConn documentation
 
-XConn is an open-source connectivity toolkit for distributed applications. It gives
-services, devices and apps remote procedure calls, publish/subscribe messaging and byte
-streams, either routed through a server or directly between peers.
+XConn connects services, devices and apps. A program can call a function in another
+program, publish events to subscribers or transfer files. A router connects the
+programs. Clients can also connect directly to an edge router over WebRTC.
 
-It has a shared core written in Rust, with APIs for Rust, Go, Python, Dart and
-JavaScript.
+**[Run a router and make your first call](router.md)** with the XConn command-line
+tool. You can try it locally before installing a language library.
 
-## 1. Run a router
+## Set up a project
 
-On Linux:
+Keep the router running and follow the setup instructions for your language.
 
-```sh
-sudo snap install xconn
+| Language | What you'll set up |
+| --- | --- |
+| [Rust](languages/rust.md) | Tokio or a blocking client |
+| [Go](languages/go.md) | The native SDK and Go module |
+| [Python](languages/python.md) | A blocking or asyncio client with uv or pip |
+| [Dart](languages/dart.md) | A Dart or Flutter project |
+| [JavaScript](languages/javascript.md) | A browser or Node.js project |
 
-xconn init router
-xconn serve
-```
+Start with [RPC](rpc.md) to build a greeting service and call it. You can write
+each side in a different language.
 
-On another system, see [Run a router](router.md).
+## Choose a feature
 
-## 2. Set up a project
+| What do you want to do? | Start here |
+| --- | --- |
+| Call a function by name | [RPC](rpc.md) |
+| Send an event to multiple clients | [Pub/Sub](pubsub.md) |
+| Receive progress or send input in chunks | [Streaming calls](streaming-calls.md) |
+| Upload or download a file | [Byte streams](byte-streams.md) |
+| Read past events | [Event history](event-history.md) |
+| Check for a service or subscribers | [Probing](probe.md) |
+| Forward calls between routers | [Service bridges](services.md) |
+| Approve subscriptions per customer | [Subscription guards](subscription-guards.md) |
+| Reach a service without routing calls through the hub | [Direct edge connections](direct-edge-connections.md) |
 
-=== "Rust"
+See [core concepts](concepts.md) for how these programs communicate.
 
-    ```sh
-    cargo new demo
-    cd demo
-    cargo add xconn
-    cargo add tokio --features macros,rt-multi-thread
-    ```
+## Run your own router
 
-    More: [Rust setup](languages/rust.md).
-
-=== "Go"
-
-    You need a C compiler, `pkg-config` and `curl`. Install the XConn SDK once:
-
-    ```sh
-    curl -fL https://raw.githubusercontent.com/xconnio/xconn/main/scripts/install-xconn-sdk.sh -o install-xconn-sdk.sh
-    sh install-xconn-sdk.sh
-    ```
-
-    Then create a project:
-
-    ```sh
-    mkdir demo
-    cd demo
-    go mod init example.com/demo
-    go get github.com/xconnio/xconn/bindings/go
-    ```
-
-    More: [Go setup](languages/go.md).
-
-=== "Python"
-
-    With [uv](https://docs.astral.sh/uv/):
-
-    ```sh
-    uv init demo
-    cd demo
-    uv add xconn
-    ```
-
-    More: [Python setup, including pip](languages/python.md).
-
-=== "Dart"
-
-    ```sh
-    dart create demo
-    cd demo
-    dart pub add xconn
-    ```
-
-    More: [Dart setup](languages/dart.md).
-
-=== "JavaScript"
-
-    Install from npm:
-
-    ```sh
-    npm install @xconnio/xconn
-    ```
-
-    Using Vite? Add [one line to its config](languages/javascript.md#use-it-in-a-browser).
-
-    To run the examples in Node.js 24, save this file too:
-
-    ```js title="setup.mjs"
-    import { readFile } from "node:fs/promises";
-
-    import { initializeWasm } from "@xconnio/xconn";
-
-    const wasm = new URL("./wasm/xconn_browser_bg.wasm", import.meta.resolve("@xconnio/xconn"));
-    await initializeWasm(await readFile(wasm));
-    ```
-
-    More: [browser and Node.js setup](languages/javascript.md).
-
-## 3. Try the examples
-
-Each example is a complete program you can copy and run:
-
-- [RPC](rpc.md): call a procedure in another program
-- [Pub/Sub](pubsub.md): send events to every subscriber
-- [Streaming calls](progressive-calls.md): get progress, or send input in chunks
-- [Serializers](serializers.md): choose how messages are encoded
-
-## Go further
-
-- [Choose a transport](transports/README.md)
-- [Make clients log in](authentication/README.md)
-- [Send files and other byte streams](rpc-streams.md)
-- [Decide who may subscribe to a topic](subscription-guards.md)
-- [Read past events](event-history.md)
-- [Connect two peers directly](peer-connections.md)
+[Configure listeners and realms](configuration.md), [require clients to log in](authentication/README.md),
+[connect multiple routers](cluster.md) or [manage them from a controller](controller.md).
+If something goes wrong, [troubleshoot the router](troubleshooting.md).

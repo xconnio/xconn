@@ -1,54 +1,119 @@
-# Streams as RPC arguments and results
+# Byte streams
 
-A byte stream occupies an ordinary positional argument. An upload can carry a
-filename at index 0 and its content stream at index 1. Downloads and interactive
-endpoints return streams in result arguments. WAMP selects and authorizes the
-procedure; the native transport carries the bytes.
+To upload a large file, pass its name as one RPC argument and its contents
+as a stream in the next. The receiver can start copying bytes before the
+whole file arrives. Use [streaming calls](streaming-calls.md) instead for
+a sequence of messages such as progress updates.
 
-Enable Rust's optional `rpc-streams` feature together with `quic`, `webtransport`
-or [yamux](transports/yamux.md). For WebRTC, enable both `webrtc` and `rpc-streams` on `xconn`.
-In-process sessions also support the extension. The native
-FFI SDK enables RPC streams by default; Go requires an SDK built with this support.
-Existing WAMP and progressive RPC APIs retain their behavior.
+```mermaid
+sequenceDiagram
+    Caller->>Router: Start upload
+    Router->>Service: Forward call
+    Caller->>Router: File bytes
+    Router->>Service: File bytes
+    Service-->>Router: Upload result
+    Router-->>Caller: Upload result
+```
+
+## Choose a transport
+
+Both ends of the call need stream support. For a local Go project, connect
+both the caller and the service to `yamux://localhost:8081` on the
+[starter router](router.md). Follow the [Yamux connection example](transports/yamux.md#connect)
+on each side. Plain WebSocket and RawSocket cannot carry byte streams.
+
+| Task | Go sender | Go receiver |
+| --- | --- | --- |
+| Upload a file | Pass `xconn.ReadStream(file)` as an argument | Read from `inv.ArgStream(index)` |
+| Download a file | Return `xconn.ReadStream(file)` in the result | Read from `result.ArgStream(index)` |
+| Exchange data in both directions | Return `xconn.DuplexStream(endpoint)` | Read and write through `result.ArgStream(index)` |
+
+The Go fragments use a connected `session`, a live `ctx` and a native SDK
+with RPC stream support. For Rust, enable `rpc-streams` with `yamux`, `quic`,
+`webtransport` or `webrtc`. In-process sessions also support streams.
+See [browser and Dart adapters](#browser-and-dart-adapters) for other clients.
 
 ## Upload
 
-```go
-file, err := os.Open("report.pdf")
-if err != nil {
-    return err
+Start the [local router](router.md) and [set up Go](languages/go.md).
+Save this program as `upload/main.go`. It opens two sessions, one to
+register `app.upload` and another to call it. Run it only on a local test
+router because the service accepts uploads from anyone who can call it.
+
+```go title="upload/main.go"
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"os"
+
+	"github.com/xconnio/xconn/bindings/go"
+)
+
+func saveUpload(_ context.Context, inv *xconn.Invocation) *xconn.Result {
+	stream, err := inv.ArgStream(1)
+	if err != nil {
+		return xconn.NewResultError("app.invalid_argument", err.Error())
+	}
+	defer stream.Close()
+
+	// Never use a caller-supplied filename as a local path.
+	file, err := os.CreateTemp(".", "received-*")
+	if err != nil {
+		return xconn.NewResultError("app.upload_failed", err.Error())
+	}
+	size, copyErr := io.Copy(file, stream)
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		os.Remove(file.Name())
+		return xconn.NewResultError("app.upload_failed")
+	}
+	return xconn.NewResult(file.Name(), size)
 }
 
-result := session.Call("app.upload").
-    Arg("report.pdf").
-    Arg(xconn.ReadStream(file)).
-    SendContext(ctx)
-return result.Err
+func connect() *xconn.Session {
+	session, err := xconn.ConnectAnonymous(context.Background(), "yamux://localhost:8081", "realm1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	return session
+}
+
+func main() {
+	service := connect()
+	defer service.Close()
+	if reply := service.Register("app.upload", saveUpload).Send(); reply.Err != nil {
+		log.Fatal(reply.Err)
+	}
+
+	caller := connect()
+	defer caller.Close()
+	file, err := os.Open("report.txt")
+	if err != nil {
+		log.Fatal(err)
+	}
+	reply := caller.Call("app.upload").Arg(file.Name()).Arg(xconn.ReadStream(file)).Send()
+	if reply.Err != nil {
+		log.Fatal(reply.Err)
+	}
+	fmt.Printf("Saved %d bytes to %s\n", reply.ArgInt64Or(1, 0), reply.ArgStringOr(0, ""))
+}
 ```
 
-Register an ordinary procedure. `saveUpload` is application code responsible for
-choosing the destination, enforcing access policy and copying the content.
+From the project directory, create a small test file and run the program.
 
-```go
-session.Register("app.upload", func(ctx context.Context, inv *xconn.Invocation) *xconn.Result {
-    name, err := inv.ArgString(0)
-    if err != nil {
-        return xconn.NewResultError("app.invalid_argument", err.Error())
-    }
-
-    stream, err := inv.ArgStream(1)
-    if err != nil {
-        return xconn.NewResultError("app.invalid_argument", err.Error())
-    }
-    defer stream.Close()
-
-    if err := saveUpload(ctx, name, stream); err != nil {
-        return xconn.NewResultError("app.upload_failed", err.Error())
-    }
-
-    return xconn.NewResult()
-}).SendContext(ctx)
+```sh
+printf 'hello' > report.txt
+go run ./upload
 ```
+
+Expect `Saved 5 bytes to ./received-…`. Open the named file to check that
+it contains `hello`. The caller passes the filename at index 0 and the stream
+at index 1. The service chooses a fresh local filename and copies the bytes
+before returning. The caller hands ownership of the open file to XConn.
 
 ## Download
 
@@ -120,9 +185,9 @@ the invocation finishes. Result streams can outlive the final result.
 
 ## RPC bridges
 
-The existing bridge API forwards stream arguments and results when `services`
+The [bridge API](services.md#rpc-bridges) forwards stream arguments and results when `services`
 and `rpc-streams` are enabled. Source and target sessions must both support
-RPC streams. Connect them normally, then configure ordinary procedure routes:
+byte streams. Connect them normally, then configure ordinary procedure routes:
 
 ```go
 bridge, err := upstream.Bridge(ctx, xconn.BridgeConfig{
@@ -152,38 +217,24 @@ Closing the bridge stops active transfers but leaves source and shared target
 sessions open. Sessions created by `BridgeConfig.NewSession` remain bridge-owned;
 a caller's departure closes its target without affecting other callers. Factory
 mode retains its existing caller-disclosure and session-meta requirements. See
-[bridge ownership](services.md#rpc-bridges).
+[bridge ownership](services.md#session-ownership).
 
 ## Native WebRTC carrier
 
-Native Rust and Go WebRTC sessions use the same RPC stream APIs above. Each byte
-stream opens a reliable, ordered SCTP data channel with protocol
-`xconn.rpc.stream.v2`. Its first data bytes carry the same `0x01` prefix and
-variable-length stream ID as the other transports.
+Use reliable, ordered data channels. A paused reader can stall other
+channels on the connection. See the [wire protocol](multiplex.md#native-webrtc-carrier)
+for framing and channel limits.
 
-Binary packets contain a zero byte followed by up to 16 KiB of data. A single
-`1` byte signals write-side EOF, preserving the reverse direction. Closing a
-channel before receiving EOF produces an I/O error. Unordered and partially
-reliable channels are rejected. Each connection allows up to 64 stream channels,
-with bounded packet queues and 64 KiB duplex buffers.
-
-SCTP has a shared receive window: a paused stream can also stall other data
-channels until its consumer resumes reading.
-
-## Current boundaries
+## Compatibility and limits
 
 - The stream-capable endpoints and router must use this implementation. There is
   no negotiation or compatibility promise with an older router for this extension.
-- Every session on a stream-capable connection can carry RPC streams.
+- Every session on a stream-capable connection can carry byte streams.
 - In Go, pass streams as top-level positional arguments or results with
   `Send` or `SendContext`. Nested streams, keyword streams and streams combined
-  with progressive RPCs are unsupported.
-- Plain WebSocket and RawSocket sessions cannot carry byte streams.
-  Use yamux for byte streams over Unix sockets or TCP.
-
-- Rust supplies lower-level `Session::offer_stream`, `open_stream_argument` and
-  `InvocationContext::arg_stream`; fluent adapters for Rust-owned I/O are separate
-  work. The Go binding adapts host-owned readers/writers to these native streams.
+  with streaming calls are unsupported.
+- In Rust, use `Session::offer_stream`, `open_stream_argument` and
+  `InvocationContext::arg_stream` to work with individual streams.
 
 ## Browser and Dart adapters
 

@@ -3,6 +3,14 @@
 Cryptosign uses an Ed25519 key pair. The router sends a random challenge, and the client signs
 it with its private key. The router only needs the public key, so it never holds a secret.
 
+```mermaid
+sequenceDiagram
+    Client->>Router: Request login
+    Router-->>Client: Random challenge
+    Client->>Router: Signed response
+    Router-->>Client: Login accepted
+```
+
 ## Create a key pair
 
 ```sh
@@ -37,27 +45,50 @@ Check the file with `xconn validate`, then restart `xconn serve`.
 
 ## Log in
 
+Choose **Async** or **Blocking** for [Rust](../languages/rust.md#install) or
+[Python](../languages/python.md#use-asyncio). Save just one version of the file.
+
 Replace `<private key>` with yours. This prints `Logged in as carol`:
 
 === "Rust"
 
-    ```rust title="src/bin/cryptosign.rs"
-    use xconn::client::connect_cryptosign;
+    === "Async"
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_cryptosign(
-            "ws://localhost:8080",
-            "realm1",
-            "carol",
-            "<private key>",
-        )
-        .await?;
-        println!("Logged in as {}", session.details().authid());
+        ```rust title="src/bin/cryptosign.rs"
+        use xconn::client::connect_cryptosign;
 
-        session.leave().await
-    }
-    ```
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_cryptosign(
+                "ws://localhost:8080",
+                "realm1",
+                "carol",
+                "<private key>",
+            )
+            .await?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave().await
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/cryptosign.rs"
+        use xconn::sync::client::connect_cryptosign;
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_cryptosign(
+                "ws://localhost:8080",
+                "realm1",
+                "carol",
+                "<private key>",
+            )?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave()
+        }
+        ```
 
     Run it with `cargo run --bin cryptosign`.
 
@@ -91,14 +122,34 @@ Replace `<private key>` with yours. This prints `Logged in as carol`:
 
 === "Python"
 
-    ```python title="cryptosign.py"
-    from xconn import Client, CryptoSignAuthenticator
+    === "Async"
 
-    authenticator = CryptoSignAuthenticator("carol", "<private key>")
+        ```python title="cryptosign.py"
+        import asyncio
 
-    with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
-        print("Logged in as", session.details.authid)
-    ```
+        from xconn import AsyncClient, CryptoSignAuthenticator
+
+
+        async def main() -> None:
+            authenticator = CryptoSignAuthenticator("carol", "<private key>")
+
+            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+                print("Logged in as", session.details.authid)
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="cryptosign.py"
+        from xconn import Client, CryptoSignAuthenticator
+
+        authenticator = CryptoSignAuthenticator("carol", "<private key>")
+
+        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            print("Logged in as", session.details.authid)
+        ```
 
     Run it with `uv run cryptosign.py`.
 
