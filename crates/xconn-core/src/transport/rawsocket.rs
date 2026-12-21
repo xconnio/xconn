@@ -385,10 +385,7 @@ pub(crate) async fn connect_rawsocket_with_tls(
     let stream: BoxStream = match uri.scheme {
         "rs" | "tcp" | "rss" => {
             let host = uri.host()?;
-            let stream = tokio::net::TcpStream::connect((host, uri.port.ok_or_else(|| Error::new("missing port"))?))
-                .await
-                .map_err(|e| Error::new(e.to_string()))?;
-            stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
+            let stream = super::tcp_connect(host, uri.port.ok_or_else(|| Error::new("missing port"))?).await?;
             if uri.scheme == "rss" {
                 let tls = match tls {
                     Some(tls) => tls,
@@ -407,11 +404,7 @@ pub(crate) async fn connect_rawsocket_with_tls(
             }
         }
         #[cfg(unix)]
-        "unix" | "unix+rs" => Box::new(
-            tokio::net::UnixStream::connect(uri.path)
-                .await
-                .map_err(|e| Error::new(e.to_string()))?,
-        ),
+        "unix" | "unix+rs" => Box::new(super::unix_connect(uri.path).await?),
         _ => return Err(Error::new("unsupported RawSocket scheme")),
     };
     client_handshake(stream, serializer.codec()).await

@@ -108,7 +108,6 @@ impl Connection {
                 tracing::debug!("QUIC: {addr} failed: {e}");
                 Error::new(e.to_string())
             })?;
-        tracing::debug!("QUIC: connected to {addr}");
         Ok(Self {
             #[cfg(feature = "rpc-streams")]
             streams: crate::stream_ids::Streams::client(

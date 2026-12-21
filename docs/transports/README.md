@@ -31,7 +31,7 @@ or `websocket` for standard WAMP over WebSocket. Only the first two carry RPC by
 
 With the [example service](../rpc.md#register-a-procedure) running, use
 `xconn call com.example.greet World -v`. The CLI prints connection details, including a line
-such as `Joined realm realm1 over quic`, to standard error and the call result to standard
+such as `Joined realm1 over quic`, to standard error and the call result to standard
 output.
 
 ## Configure trust in Rust

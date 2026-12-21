@@ -67,15 +67,20 @@ impl Trust {
             .transpose()?;
         let mut shown = url.clone();
         let _ = shown.set_password(None);
-        tracing::debug!("Connecting to {shown}");
+        let mut shown = shown.to_string();
+        // Url adds a "/" path to ws:// and https:// URLs; show the URL as typed.
+        if url.path() == "/" && url.query().is_none() && url.fragment().is_none() && !uri.ends_with('/') {
+            shown.pop();
+        }
         tracing::debug!(
-            "Trust: {}",
+            "Connecting to {shown} ({}, {})",
+            serializer.codec().name(),
             match (&self.cert_hash, &self.ca_cert) {
-                (Some(_), _) => "the certificate with the --cert-hash fingerprint".to_owned(),
-                _ if !secure => "none, the URL is not encrypted".to_owned(),
-                _ if library_trust => "any certificate, the host is loopback".to_owned(),
-                (_, Some(path)) => format!("system certificate authorities and {}", path.display()),
-                (_, None) => "system certificate authorities".to_owned(),
+                (Some(_), _) => "trusting the --cert-hash certificate".to_owned(),
+                _ if !secure => "no TLS".to_owned(),
+                _ if library_trust => "trusting any certificate: loopback host".to_owned(),
+                (_, Some(path)) => format!("trusting system authorities and {}", path.display()),
+                (_, None) => "trusting system authorities".to_owned(),
             }
         );
         let check = tls.as_ref().map(|(_, check)| check.clone());
