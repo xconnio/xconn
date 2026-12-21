@@ -2,7 +2,7 @@ use std::{fmt, io::IsTerminal};
 use tracing::Level;
 use tracing_subscriber::{
     Layer,
-    filter::{LevelFilter, filter_fn},
+    filter::{LevelFilter, Targets, filter_fn},
     fmt::{format::Writer, format::debug_fn},
     layer::SubscriberExt,
     util::SubscriberInitExt,
@@ -34,8 +34,18 @@ pub(super) fn init(level: Level) -> Result<()> {
         .with_writer(std::io::stderr)
         .with_filter(filter_fn(|metadata| metadata.target() != LIFECYCLE));
 
+    // Libraries log every packet at debug, so show their debug output only at trace.
+    let libraries = match level {
+        Level::TRACE => LevelFilter::TRACE,
+        Level::DEBUG => LevelFilter::INFO,
+        level => LevelFilter::from_level(level),
+    };
+    let filter = Targets::new()
+        .with_default(libraries)
+        .with_target("xconn", LevelFilter::from_level(level))
+        .with_target("xconn_core", LevelFilter::from_level(level));
     tracing_subscriber::registry()
-        .with(LevelFilter::from_level(level))
+        .with(filter)
         .with(lifecycle)
         .with(diagnostics)
         .try_init()?;

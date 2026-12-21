@@ -260,8 +260,9 @@ resolved from the config file's directory.
 
 `validate` checks the YAML and TLS files without opening listeners. `serve`
 runs in the foreground and logs to stderr. At `info` level, the logs show
-listener URLs, realms and roles, the config path, and shutdown. Set
-`loglevel` in the YAML or override it with
+listener URLs, realms and roles, the config path, and shutdown. `debug`
+adds the router's own details, and `trace` adds output from every library.
+Set `loglevel` in the YAML or override it with
 `xconn serve --log-level debug`.
 
 Clients that read too slowly, or stop answering pings, are handled as
