@@ -138,7 +138,7 @@ async fn tcp(
     allow_plaintext: bool,
     codec: Codec,
 ) -> Result<yamux::Handshake, Error> {
-    let stream = tcp_stream(host, port).await?;
+    let stream = super::tcp_connect(host, port).await?;
     let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_owned())
         .map_err(|e| Error::new(e.to_string()))?;
     let secure = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await;
@@ -149,27 +149,13 @@ async fn tcp(
         }
         Err(error) if allow_plaintext => {
             tracing::debug!("xconn: TLS on TCP failed ({error}); trying plaintext on the loopback host");
-            yamux::handshake(Box::new(tcp_stream(host, port).await?), codec).await
+            yamux::handshake(Box::new(super::tcp_connect(host, port).await?), codec).await
         }
         Err(error) => {
             tracing::debug!("xconn: TLS on TCP failed: {error}");
             Err(Error::new(error.to_string()))
         }
     }
-}
-
-async fn tcp_stream(host: &str, port: u16) -> Result<tokio::net::TcpStream, Error> {
-    let stream = tokio::net::TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port))
-        .await
-        .map_err(|e| {
-            tracing::debug!("xconn: TCP to {host}:{port} failed: {e}");
-            Error::new(e.to_string())
-        })?;
-    if let Ok(address) = stream.peer_addr() {
-        tracing::debug!("xconn: TCP connected to {address}");
-    }
-    stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
-    Ok(stream)
 }
 
 fn failed(host: &str, port: u16, quic: &Error, tcp: &Error) -> Error {

@@ -3,7 +3,7 @@ use crate::peer::Peer;
 use crate::rawsocket::connect_rawsocket;
 use crate::websocket::WebSocketPeer;
 use futures_util::{StreamExt, TryFutureExt};
-use tokio_tungstenite::connect_async_tls_with_config;
+use tokio_tungstenite::client_async_tls_with_config;
 use tungstenite::ClientRequestBuilder;
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
@@ -32,9 +32,7 @@ impl WebSocketJoiner {
         #[cfg(unix)]
         if uri.starts_with("unix+ws://") {
             let uri = crate::common::uri::Uri::parse(uri)?;
-            let stream = tokio::net::UnixStream::connect(uri.path)
-                .await
-                .map_err(|error| Error::new(error.to_string()))?;
+            let stream = crate::transport::unix_connect(uri.path).await?;
             let request = ClientRequestBuilder::new("ws://localhost/ws".parse().unwrap())
                 .with_sub_protocol(self.serializer.codec().subprotocol());
             let (websocket, response) =
@@ -90,12 +88,17 @@ impl WebSocketJoiner {
         realm: &str,
         connector: Option<tokio_tungstenite::Connector>,
     ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
-        let uri = uri.parse().map_err(|e| Error::new(format!("invalid URI: {e}")))?;
+        let uri: tungstenite::http::Uri = uri.parse().map_err(|e| Error::new(format!("invalid URI: {e}")))?;
+        let host = uri.host().ok_or_else(|| Error::new("missing host"))?;
+        let port = uri
+            .port_u16()
+            .unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+        let stream = crate::transport::tcp_connect(host, port)
+            .await
+            .map_err(|e| Error::new(format!("failed to connect: {e}")))?;
         let request = ClientRequestBuilder::new(uri).with_sub_protocol(self.serializer.codec().subprotocol());
         let config = Some(crate::websocket::config());
-
-        // disable_nagle: WAMP messages are small; Nagle would hold back every pipelined request.
-        let (ws, response) = connect_async_tls_with_config(request, config, true, connector)
+        let (ws, response) = client_async_tls_with_config(request, stream, config, connector)
             .await
             .map_err(|e| Error::new(format!("failed to connect: {e}")))?;
         if response

@@ -293,18 +293,11 @@ pub(crate) async fn connect_uri(
     let uri = crate::common::uri::Uri::parse(uri)?;
     let stream: BoxStream = match uri.scheme {
         #[cfg(unix)]
-        "unix+yamux" => Box::new(
-            tokio::net::UnixStream::connect(uri.path)
-                .await
-                .map_err(|e| Error::new(e.to_string()))?,
-        ),
+        "unix+yamux" => Box::new(super::unix_connect(uri.path).await?),
         "yamux" | "yamuxs" => {
             let host = uri.host()?;
             let port = uri.port.ok_or_else(|| Error::new("missing port"))?;
-            let stream = tokio::net::TcpStream::connect((host, port))
-                .await
-                .map_err(|e| Error::new(e.to_string()))?;
-            stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
+            let stream = super::tcp_connect(host, port).await?;
             if uri.scheme == "yamuxs" {
                 let tls = match tls {
                     Some(tls) => tls,

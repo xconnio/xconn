@@ -367,7 +367,7 @@ async fn xconn_router_initializes_validates_and_starts() {
         .await
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Joined realm realm1 over quic in "), "{stderr}");
+    assert!(stderr.contains("Joined realm1 over quic in "), "{stderr}");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     child.kill().await.unwrap();
 }

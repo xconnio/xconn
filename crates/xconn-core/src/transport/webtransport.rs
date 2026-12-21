@@ -144,12 +144,11 @@ impl Connection {
     }
 
     pub(crate) async fn connect(url: &str, config: ClientConfig) -> Result<Self, Error> {
-        tracing::debug!("WebTransport: CONNECT {url}");
+        tracing::debug!("WebTransport: connecting to {url}");
         let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
         let connection = connect_within_timeout(&endpoint, url)
             .await
             .inspect_err(|e| tracing::debug!("WebTransport: {url} failed: {e}"))?;
-        tracing::debug!("WebTransport: session accepted at {url}");
         Ok(Self::new(connection, endpoint))
     }
 
@@ -189,11 +188,10 @@ impl Connection {
                     .build();
                 config.set_dns_resolver(ResolvedAddress(address));
                 let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
-                tracing::debug!("WebTransport: CONNECT {url} at {address}");
+                tracing::debug!("WebTransport: connecting to {address}");
                 let connection = connect_within_timeout(&endpoint, url.as_str())
                     .await
                     .inspect_err(|e| tracing::debug!("WebTransport: {address} failed: {e}"))?;
-                tracing::debug!("WebTransport: session accepted at {address}");
                 Ok::<_, Error>(Self::new(connection, endpoint))
             });
         }

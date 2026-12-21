@@ -88,7 +88,6 @@ impl Connection {
             Box::new(AnonymousAuthenticator::new(authid, extra))
         };
 
-        tracing::debug!("Serializer: {}", self.serializer.to_ascii_lowercase());
         self.trust
             .connect(&self.url, &self.realm, serializer, authenticator)
             .await
@@ -278,7 +277,6 @@ pub fn run(
 fn init_logging(verbose: u8) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use tracing_subscriber::{
         filter::{LevelFilter, Targets},
-        fmt::time::Uptime,
         layer::SubscriberExt,
         util::SubscriberInitExt,
     };
@@ -290,7 +288,7 @@ fn init_logging(verbose: u8) -> std::result::Result<(), Box<dyn std::error::Erro
         _ => Targets::new().with_default(LevelFilter::TRACE),
     };
     let output = tracing_subscriber::fmt::layer()
-        .with_timer(Uptime::default())
+        .without_time()
         .with_level(verbose > 1)
         .with_target(verbose > 1)
         .with_ansi(io::stderr().is_terminal())
@@ -379,7 +377,7 @@ async fn run_session(
     if connection.verbose > 0 {
         let details = session.details();
         tracing::debug!(
-            "Joined realm {} over {} in {:.1?} as session {} (authid {:?}, authrole {:?}, authmethod {:?})",
+            "Joined {} over {} in {:.1?}: session {}, authid {}, role {}, method {}",
             details.realm(),
             session.transport().unwrap_or("an unknown transport"),
             started.elapsed(),
