@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec};
+use xconn_framing::yamux;
 
 // Yamux requires the connection driver to keep polling, independently of any
 // application stream's reads and writes. No mutex guard is held across an await.
-type Socket = ::yamux::Connection<tokio_util::compat::Compat<tokio::io::BufStream<BoxStream>>>;
+type Socket = yamux::Connection<tokio_util::compat::Compat<tokio::io::BufStream<BoxStream>>>;
 type Shared = Arc<Mutex<Option<Socket>>>;
 
 struct Driver(tokio::task::JoinHandle<()>);
@@ -43,18 +44,14 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(stream: BoxStream, mode: ::yamux::Mode) -> Self {
-        let mut config = ::yamux::Config::default();
-        config.set_max_num_streams(64);
-        config.set_max_connection_receive_window(Some(16 * 1024 * 1024));
+    fn new(stream: BoxStream, mode: yamux::Mode) -> Self {
         // Yamux writes the header and payload separately and flushes each frame.
         // Buffer small frames so one socket operation can handle both parts.
-        let socket = Arc::new(Mutex::new(Some(::yamux::Connection::new(
+        let socket = Arc::new(Mutex::new(Some(yamux::Connection::new(
             tokio::io::BufStream::with_capacity(1024, 1024, stream).compat(),
-            config,
             mode,
         ))));
-        let (sender, incoming) = mpsc::channel(64);
+        let (sender, incoming) = mpsc::channel(yamux::MAX_STREAMS);
         let owner = Owner(socket.clone());
         let progress = Arc::new(Notify::new());
         let wake = progress.clone();
@@ -107,7 +104,7 @@ impl Connection {
     async fn open(&self) -> Result<BoxStream, Error> {
         let stream = poll_fn(|cx| match self.socket.lock().unwrap().as_mut() {
             Some(connection) => connection.poll_new_outbound(cx),
-            None => std::task::Poll::Ready(Err(::yamux::ConnectionError::Closed)),
+            None => std::task::Poll::Ready(Err(yamux::ConnectionError::Closed)),
         })
         .await
         .map_err(|e| Error::new(e.to_string()))?;
@@ -207,7 +204,7 @@ pub(crate) struct Handshake {
 }
 
 pub(crate) async fn handshake(stream: BoxStream, codec: Codec) -> Result<Handshake, Error> {
-    let connection = Connection::new(stream, ::yamux::Mode::Client);
+    let connection = Connection::new(stream, yamux::Mode::Client);
     let peer = client_handshake(connection.open().await?, codec).await?;
     Ok(Handshake { connection, peer })
 }
@@ -256,7 +253,7 @@ pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
 /// Serve a yamux connection with an optional serializer allowlist.
 pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
     let serializers: Arc<[Codec]> = serializers.into();
-    let connection = Connection::new(stream, ::yamux::Mode::Server);
+    let connection = Connection::new(stream, yamux::Mode::Server);
     let transport = crate::router::SessionTransport {
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
@@ -329,8 +326,8 @@ mod tests {
     async fn a_blocked_stream_does_not_stop_another_stream_and_half_close_preserves_reply() {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let (a, b) = tokio::io::duplex(4096);
-            let client = Connection::new(Box::new(a), ::yamux::Mode::Client);
-            let server = Connection::new(Box::new(b), ::yamux::Mode::Server);
+            let client = Connection::new(Box::new(a), yamux::Mode::Client);
+            let server = Connection::new(Box::new(b), yamux::Mode::Server);
             let mut outgoing = client.open().await.unwrap();
             outgoing.write_all(b"x").await.unwrap();
             let mut incoming = server.accept().await.unwrap();

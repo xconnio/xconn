@@ -11,6 +11,69 @@ use xconn_core::{
     },
 };
 
+#[cfg(feature = "rpc-streams")]
+#[tokio::test]
+async fn reaching_the_stream_limit_preserves_the_session() {
+    use xconn_core::Payload;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let router = Router::new();
+        router.add_realm("example", RealmConfig::default()).unwrap();
+        let server = Server::yamux(router.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let url = format!("yamux://{}", server.local_addr);
+        let session = Client::default().connect(&url, "example").await.unwrap();
+        let mut offers = Vec::new();
+        // The WAMP session occupies the first slot.
+        for _ in 1..xconn_framing::yamux::MAX_STREAMS {
+            offers.push(session.offer_stream().await.unwrap());
+        }
+        let Err(error) = session.offer_stream().await else {
+            panic!("expected the stream limit");
+        };
+        assert!(error.to_string().contains("maximum number of streams reached"));
+        offers.pop();
+        session
+            .register("example.ping", |_| async { RpcResult::arg("pong") })
+            .send()
+            .await
+            .unwrap();
+        let reply = session.call("example.ping").send().await.unwrap();
+        assert_eq!(reply.arg_str_or(0, ""), "pong");
+        offers.push(session.offer_stream().await.unwrap());
+        session.close().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(feature = "rpc-streams")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_the_connection_fails_a_pending_stream_read() {
+    use tokio::io::AsyncReadExt;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let router = Router::new();
+        router.add_realm("example", RealmConfig::default()).unwrap();
+        let server = Server::yamux(router.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let url = format!("yamux://{}", server.local_addr);
+        let session = Client::default().connect(&url, "example").await.unwrap();
+        let (_, mut stream) = session.offer_stream().await.unwrap();
+        let mut buf = [0; 1];
+        let read = stream.read(&mut buf);
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        server.close();
+        assert_eq!(read.await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn closing_a_session_closes_its_yamux_connection() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -142,4 +205,123 @@ async fn websocket_yamux_preserves_bytes_and_serializer_policy() {
     })
     .await
     .unwrap();
+}
+
+mod capacity {
+    use std::{
+        io,
+        pin::Pin,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+    use xconn_framing::yamux::{Connection, ConnectionError, MAX_STREAMS, Mode};
+
+    // Initially block all writes. Once released, return Pending one last
+    // time so the second write in the same driver poll succeeds.
+    struct Gate {
+        released: Arc<AtomicBool>,
+        writable: bool,
+        drop_on_flush: Arc<Mutex<Option<xconn_framing::yamux::Stream>>>,
+    }
+
+    impl AsyncRead for Gate {
+        fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Gate {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            if self.writable {
+                return Poll::Ready(Ok(buf.len()));
+            }
+            if self.released.load(Ordering::Relaxed) {
+                self.writable = true;
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.drop_on_flush.lock().unwrap().take();
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_streams_release_slots_only_when_the_driver_removes_them() {
+        let released = Arc::new(AtomicBool::new(false));
+        let socket = Gate {
+            released: released.clone(),
+            writable: false,
+            drop_on_flush: Default::default(),
+        };
+        let mut connection = Connection::new(socket.compat(), Mode::Client);
+        let cx = &mut Context::from_waker(Waker::noop());
+        let mut streams = Vec::new();
+        for _ in 0..MAX_STREAMS {
+            let Poll::Ready(Ok(stream)) = connection.poll_new_outbound(cx) else {
+                panic!("expected a free slot");
+            };
+            let mut stream = stream.compat();
+            stream.write_all(b"x").await.unwrap();
+            streams.push(stream);
+        }
+        assert!(connection.poll_next_inbound(cx).is_pending());
+        drop(streams);
+        for resume in [false, true] {
+            released.store(resume, Ordering::Relaxed);
+            assert!(connection.poll_next_inbound(cx).is_pending());
+            assert!(matches!(
+                connection.poll_new_outbound(cx),
+                Poll::Ready(Err(ConnectionError::TooManyStreams))
+            ));
+        }
+        assert!(connection.poll_next_inbound(cx).is_pending());
+        assert!(matches!(connection.poll_new_outbound(cx), Poll::Ready(Ok(_))));
+    }
+
+    #[test]
+    fn a_drop_during_the_driver_poll_wakes_an_idle_connection() {
+        struct WakeFlag(AtomicBool);
+        impl std::task::Wake for WakeFlag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        let cx = &mut Context::from_waker(&waker);
+
+        let drop_on_flush = Arc::new(Mutex::new(None));
+        let socket = Gate {
+            released: Default::default(),
+            writable: true,
+            drop_on_flush: drop_on_flush.clone(),
+        };
+        let mut connection = Connection::new(socket.compat(), Mode::Client);
+        let mut streams = Vec::new();
+        for _ in 0..MAX_STREAMS {
+            let Poll::Ready(Ok(stream)) = connection.poll_new_outbound(cx) else {
+                panic!("expected a free slot");
+            };
+            streams.push(stream);
+        }
+        // Drop a fresh stream before yamux has polled its command receiver.
+        *drop_on_flush.lock().unwrap() = streams.pop();
+        assert!(connection.poll_next_inbound(cx).is_pending());
+        assert!(flag.0.swap(false, Ordering::Relaxed), "driver was not woken");
+        assert!(connection.poll_next_inbound(cx).is_pending());
+        assert!(!flag.0.load(Ordering::Relaxed), "idle driver keeps waking");
+        assert!(matches!(connection.poll_new_outbound(cx), Poll::Ready(Ok(_))));
+    }
 }

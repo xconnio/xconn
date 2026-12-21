@@ -12,15 +12,13 @@ use futures::{
     task::AtomicWaker,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     io,
     pin::Pin,
-    rc::Rc,
     task::{Context, Poll, ready},
 };
 use wasm_bindgen::prelude::*;
-
-const MAX_STREAMS: usize = 64;
+use xconn_framing::yamux;
 
 struct Socket {
     input: IntoAsyncRead<Receiver<io::Result<Vec<u8>>>>,
@@ -55,7 +53,6 @@ pub struct Yamux {
     input: Mutex<Sender<io::Result<Vec<u8>>>>,
     output: Mutex<Receiver<Vec<u8>>>,
     driver: AtomicWaker,
-    closed: Rc<Cell<bool>>,
 }
 
 #[wasm_bindgen]
@@ -68,19 +65,14 @@ impl Yamux {
             input: reader.into_async_read(),
             output: writer,
         };
-        let mut config = yamux::Config::default();
-        config.set_max_num_streams(MAX_STREAMS);
-        config.set_max_connection_receive_window(Some(16 * 1024 * 1024));
         Self {
             connection: RefCell::new(Some(yamux::Connection::new(
                 BufWriter::new(socket),
-                config,
                 yamux::Mode::Client,
             ))),
             input: Mutex::new(input),
             output: Mutex::new(output),
             driver: AtomicWaker::new(),
-            closed: Rc::new(Cell::new(false)),
         }
     }
 
@@ -93,7 +85,7 @@ impl Yamux {
     }
 
     pub async fn accept(&self) -> Result<Option<YamuxStream>, JsValue> {
-        let result = poll_fn(|cx| {
+        poll_fn(|cx| {
             self.driver.register(cx.waker());
             match self.connection.borrow_mut().as_mut() {
                 Some(conn) => conn.poll_next_inbound(cx),
@@ -101,31 +93,23 @@ impl Yamux {
             }
         })
         .await
-        .transpose();
-        if !matches!(result, Ok(Some(_))) {
-            self.closed.set(true);
-        }
-        result.map(|stream| stream.map(|s| self.wrap(s))).map_err(error)
+        .transpose()
+        .map(|stream| stream.map(YamuxStream::from))
+        .map_err(error)
     }
 
     pub async fn open(&self) -> Result<YamuxStream, JsValue> {
         let stream = poll_fn(|cx| match self.connection.borrow_mut().as_mut() {
-            // Each live stream holds one reference in addition to the connection's.
-            // Asking yamux to exceed the limit would tear down the entire session.
-            Some(_) if Rc::strong_count(&self.closed) > MAX_STREAMS => {
-                Poll::Ready(Err(yamux::ConnectionError::TooManyStreams))
-            }
             Some(conn) => conn.poll_new_outbound(cx),
             None => Poll::Ready(Err(yamux::ConnectionError::Closed)),
         })
         .await
         .map_err(error)?;
         self.driver.wake();
-        Ok(self.wrap(stream))
+        Ok(stream.into())
     }
 
     pub fn close(&self) {
-        self.closed.set(true);
         self.connection.borrow_mut().take();
         self.driver.wake();
     }
@@ -135,15 +119,15 @@ impl Yamux {
 // so waiting for flow-control credit never blocks the other direction.
 #[wasm_bindgen]
 pub struct YamuxStream {
-    stream: RefCell<Option<(yamux::Stream, Rc<Cell<bool>>)>>,
+    stream: RefCell<Option<yamux::Stream>>,
     reader: AtomicWaker,
     writer: AtomicWaker,
 }
 
-impl Yamux {
-    fn wrap(&self, stream: yamux::Stream) -> YamuxStream {
-        YamuxStream {
-            stream: RefCell::new(Some((stream, self.closed.clone()))),
+impl From<yamux::Stream> for YamuxStream {
+    fn from(stream: yamux::Stream) -> Self {
+        Self {
+            stream: RefCell::new(Some(stream)),
             reader: AtomicWaker::new(),
             writer: AtomicWaker::new(),
         }
@@ -157,16 +141,7 @@ impl YamuxStream {
         let n = poll_fn(|cx| {
             self.reader.register(cx.waker());
             match self.stream.borrow_mut().as_mut() {
-                Some((stream, closed)) => {
-                    let n = ready!(Pin::new(stream).poll_read(cx, &mut bytes))?;
-                    if n == 0 && closed.get() {
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "Yamux connection closed",
-                        )));
-                    }
-                    Poll::Ready(Ok(n))
-                }
+                Some(stream) => Pin::new(stream).poll_read(cx, &mut bytes),
                 None => Poll::Ready(Ok(0)),
             }
         })
@@ -182,7 +157,7 @@ impl YamuxStream {
             let n = poll_fn(|cx| {
                 self.writer.register(cx.waker());
                 let mut stream = self.stream.borrow_mut();
-                let (stream, _) = stream.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+                let stream = stream.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
                 Pin::new(stream).poll_write(cx, rest)
             })
             .await
@@ -199,7 +174,7 @@ impl YamuxStream {
         poll_fn(|cx| {
             self.writer.register(cx.waker());
             match self.stream.borrow_mut().as_mut() {
-                Some((stream, _)) => Pin::new(stream).poll_close(cx),
+                Some(stream) => Pin::new(stream).poll_close(cx),
                 None => Poll::Ready(Ok(())),
             }
         })

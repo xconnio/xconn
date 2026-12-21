@@ -26,6 +26,23 @@ pub(crate) async fn client_handshake(mut stream: BoxStream, codec: Codec) -> Res
     Ok(framed(stream))
 }
 
+#[cfg(any(feature = "quic", feature = "webtransport"))]
+pub(crate) async fn open_session(
+    stream: BoxStream,
+    transport: &'static str,
+    realm: &str,
+    serializer: Box<dyn crate::Serializer>,
+    auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+    #[cfg(feature = "rpc-streams")] streams: &std::sync::Arc<crate::stream_ids::Streams>,
+) -> Result<crate::session::Session, Error> {
+    let peer = client_handshake(stream, serializer.codec()).await?;
+    let (peer, details) = crate::joiner::join(peer, realm, serializer.clone(), auth).await?;
+    let session = crate::session::Session::new(details, peer, serializer).with_transport(transport);
+    #[cfg(feature = "rpc-streams")]
+    let session = session.with_streams(streams.clone());
+    Ok(session)
+}
+
 pub(crate) enum Prefix {
     Session(Codec),
     #[cfg(feature = "rpc-streams")]

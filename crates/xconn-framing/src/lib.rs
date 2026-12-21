@@ -1,4 +1,7 @@
 //! Transport-independent data-channel framing shared by native WebRTC and WASM.
+#[cfg(feature = "yamux")]
+pub mod yamux;
+
 use bytes::Bytes;
 use std::fmt;
 

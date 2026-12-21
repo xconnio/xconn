@@ -1,8 +1,7 @@
 //! WAMP and RPC streams over QUIC (ALPN wamp.2.quic).
 pub use super::multiplex::AuthenticatedStream;
-use super::multiplex::client_handshake;
 pub use super::udp::transport_config;
-use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
+use crate::{Error, Serializer, router::Router, session::Session};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
     pin::Pin,
@@ -155,13 +154,16 @@ impl Connection {
         serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        let stream = self.open_raw().await?;
-        let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
-        let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-        let session = Session::new(details, peer, serializer).with_transport("quic");
-        #[cfg(feature = "rpc-streams")]
-        let session = session.with_streams(self.streams.clone());
-        Ok(session)
+        super::multiplex::open_session(
+            Box::new(self.open_raw().await?),
+            "quic",
+            realm,
+            serializer,
+            auth,
+            #[cfg(feature = "rpc-streams")]
+            &self.streams,
+        )
+        .await
     }
 
     #[cfg(test)]
