@@ -62,7 +62,7 @@ impl WebSocketJoiner {
 
         #[cfg(target_os = "ios")]
         let connector = Some(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(
-            crate::common::tls::client_config()?,
+            crate::common::tls::system_config()?,
         )));
         #[cfg(not(target_os = "ios"))]
         let connector = None;
@@ -120,22 +120,48 @@ pub async fn join(
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+    join_answered(peer, realm, serializer, authenticator)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+/// A failed join, and whether the router answered at all before it failed.
+pub(crate) struct JoinFailure {
+    pub(crate) error: Error,
+    #[cfg_attr(not(all(feature = "quic", feature = "yamux")), allow(dead_code))]
+    pub(crate) answered: bool,
+}
+
+pub(crate) async fn join_answered(
+    peer: Box<dyn Peer>,
+    realm: &str,
+    serializer: Box<dyn Serializer>,
+    authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
+) -> Result<(Box<dyn Peer>, SessionDetails), Box<JoinFailure>> {
     let mut proto = joiner::Joiner::new(realm, serializer, authenticator);
+    let mut answered = false;
+    let fail = |error: Error, answered: bool| Box::new(JoinFailure { error, answered });
 
     let hello_raw = proto
         .send_hello()
-        .map_err(|e| Error::new(format!("failed to send hello: {e}")))?;
+        .map_err(|e| fail(Error::new(format!("failed to send hello: {e}")), false))?;
 
-    peer.write(hello_raw).await?;
+    peer.write(hello_raw).await.map_err(|e| fail(e, false))?;
 
     loop {
-        let reply = peer.read().await.map_err(|e| Error {
-            message: format!("failed to read: {e}"),
-            ..e
+        let reply = peer.read().await.map_err(|e| {
+            fail(
+                Error {
+                    message: format!("failed to read: {e}"),
+                    ..e
+                },
+                answered,
+            )
         })?;
+        answered = true;
 
         match proto.receive(reply) {
-            Ok(Some(to_send)) => peer.write(to_send).await?,
+            Ok(Some(to_send)) => peer.write(to_send).await.map_err(|e| fail(e, true))?,
             Ok(None) => {
                 if let Ok(Some(details)) = proto.session_details() {
                     let details = SessionDetails::from_protocol(details);
@@ -143,7 +169,7 @@ pub async fn join(
                     return Ok((peer, details));
                 }
             }
-            Err(e) => return Err(Error::new(format!("failed to join: {e}"))),
+            Err(e) => return Err(fail(Error::new(format!("failed to join: {e}")), true)),
         }
     }
 }

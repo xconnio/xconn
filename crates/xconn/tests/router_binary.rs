@@ -325,6 +325,34 @@ async fn xconn_router_initializes_validates_and_starts() {
     child.kill().await.unwrap();
 }
 
+#[tokio::test]
+async fn xconn_url_to_a_websocket_router_suggests_ws() {
+    let files = Files::new();
+    let path = files.config("websocket", "json");
+    let (mut child, address) = start(&path).await;
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+        .args([
+            "call",
+            "echo",
+            "--realm",
+            "realm",
+            "--url",
+            &format!("xconn://{address}"),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(&format!(
+            "for a router that serves only WebSocket, use --url ws://{address}"
+        )),
+        "{error}"
+    );
+    child.kill().await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_sends_goodbye_and_releases_listener() {
@@ -938,18 +966,25 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
         let endpoint = url::Url::parse(&listeners[0].1).unwrap();
         assert_eq!(endpoint.scheme(), "https");
         assert_eq!(endpoint.path(), "/terminal");
-        let untrusted = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
-            .args(["call", "missing", "--url", endpoint.as_str(), "--realm", "realm"])
+        // The client trusts any certificate from a loopback host, so the call reaches the router.
+        let loopback = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"))
+            .args([
+                "call",
+                "missing",
+                "--url",
+                endpoint.as_str(),
+                "--realm",
+                "realm",
+                "--serializer",
+                "cbor",
+            ])
             .env("SSL_CERT_FILE", files.0.join("cert.pem"))
             .output()
             .await
             .unwrap();
-        assert_eq!(untrusted.status.code(), Some(1));
-        let error = String::from_utf8_lossy(&untrusted.stderr);
-        assert!(
-            error.contains("is not trusted") || error.contains("Certificate verification failed"),
-            "{error}"
-        );
+        assert_eq!(loopback.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&loopback.stderr);
+        assert!(error.contains("wamp.error.no_such_procedure"), "{error}");
         let hash_url = url::Url::parse(&listeners[1].1).unwrap();
         let request = |path: &'static str| {
             let addr = (hash_url.host_str().unwrap().to_owned(), hash_url.port().unwrap());

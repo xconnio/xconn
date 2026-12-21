@@ -3,8 +3,6 @@ package xconn_test
 import (
 	"bytes"
 	"context"
-	"encoding/pem"
-	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -15,7 +13,7 @@ import (
 	api "github.com/xconnio/xconn/bindings/go"
 )
 
-func TestYamuxTLSUsesNormalServerCertificateValidation(t *testing.T) {
+func TestYamuxTLSTrustsLoopbackCertificates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	router, err := api.NewRouter(nil)
@@ -32,21 +30,8 @@ func TestYamuxTLSUsesNormalServerCertificateValidation(t *testing.T) {
 	require.NoError(t, err)
 	listener, err := server.ListenAndServeYamuxTLS("127.0.0.1:0", tlsConfig.Certificates[0])
 	require.NoError(t, err)
-	uri := "yamuxs://" + listener.Address
-	_, err = api.ConnectAnonymous(ctx, uri, "example")
-	require.Error(t, err, "an untrusted server certificate must be rejected")
-
-	if runtime.GOOS != "linux" {
-		t.Skip("temporary SSL_CERT_FILE trust applies to Linux; Rust tests cover explicit TLS roots")
-	}
-
-	// Trust this fixture's certificate. Production clients use ordinary system roots.
-	root := filepath.Join(t.TempDir(), "root.pem")
-	certificate := tlsConfig.Certificates[0].Certificate[0]
-	require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), 0o600))
-	t.Setenv("SSL_CERT_FILE", root)
-	t.Setenv("SSL_CERT_DIR", t.TempDir())
-	session, err := api.ConnectAnonymous(ctx, uri, "example")
+	// Clients trust any certificate on a loopback address, so local development needs no setup.
+	session, err := api.ConnectAnonymous(ctx, "yamuxs://"+listener.Address, "example")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 	require.NoError(t, session.Register("app.echo", func(_ context.Context, inv *api.Invocation) *api.Result {

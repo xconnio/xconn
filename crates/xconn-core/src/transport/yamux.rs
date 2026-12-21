@@ -1,6 +1,12 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
 use super::{multiplex::client_handshake, rawsocket::BoxStream};
-use crate::{Error, Serializer, joiner::join, peer::Peer, router::Router, session::Session};
+use crate::{
+    Error, Serializer,
+    joiner::{JoinFailure, join_answered},
+    peer::Peer,
+    router::Router,
+    session::Session,
+};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -188,20 +194,57 @@ pub async fn connect(
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<Session, Error> {
+    handshake(stream, serializer.codec())
+        .await?
+        .join(realm, serializer, auth)
+        .await
+}
+
+/// A yamux connection whose first stream has negotiated WAMP, before it joins a realm.
+pub(crate) struct Handshake {
+    connection: Connection,
+    peer: Box<dyn Peer>,
+}
+
+pub(crate) async fn handshake(stream: BoxStream, codec: Codec) -> Result<Handshake, Error> {
     let connection = Connection::new(stream, ::yamux::Mode::Client);
-    let peer = client_handshake(connection.open().await?, serializer.codec()).await?;
-    let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-    let peer = Box::new(SessionPeer {
-        peer,
-        connection: connection.clone(),
-    });
-    let session = Session::new(details, peer, serializer);
-    #[cfg(feature = "rpc-streams")]
-    let session = session.with_streams(crate::stream_ids::Streams::client(
-        connection.opener(false),
-        connection.opener(true),
-    ));
-    Ok(session)
+    let peer = client_handshake(connection.open().await?, codec).await?;
+    Ok(Handshake { connection, peer })
+}
+
+impl Handshake {
+    pub(crate) async fn join(
+        self,
+        realm: &str,
+        serializer: Box<dyn Serializer>,
+        auth: Box<dyn ClientAuthenticator + Send + Sync>,
+    ) -> Result<Session, Error> {
+        self.join_answered(realm, serializer, auth)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// Join `realm`. A failure says whether the router answered, which shows it speaks WAMP.
+    pub(crate) async fn join_answered(
+        self,
+        realm: &str,
+        serializer: Box<dyn Serializer>,
+        auth: Box<dyn ClientAuthenticator + Send + Sync>,
+    ) -> Result<Session, Box<JoinFailure>> {
+        let Self { connection, peer } = self;
+        let (peer, details) = join_answered(peer, realm, serializer.clone(), auth).await?;
+        let peer = Box::new(SessionPeer {
+            peer,
+            connection: connection.clone(),
+        });
+        let session = Session::new(details, peer, serializer);
+        #[cfg(feature = "rpc-streams")]
+        let session = session.with_streams(crate::stream_ids::Streams::client(
+            connection.opener(false),
+            connection.opener(true),
+        ));
+        Ok(session)
+    }
 }
 
 /// Serve a single yamux connection. The listener owns this future and all
@@ -262,18 +305,7 @@ pub(crate) async fn connect_uri(
                 .map_err(|e| Error::new(e.to_string()))?;
             stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
             if uri.scheme == "yamuxs" {
-                #[cfg(target_os = "ios")]
-                let tls = crate::common::tls::client_config()?;
-                #[cfg(not(target_os = "ios"))]
-                let tls = {
-                    let mut roots = rustls::RootCertStore::empty();
-                    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-                    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                        .with_safe_default_protocol_versions()
-                        .map_err(|e| Error::new(e.to_string()))?
-                        .with_root_certificates(roots)
-                        .with_no_client_auth()
-                };
+                let tls = crate::common::tls::client_config(host)?;
                 let name =
                     rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| Error::new(e.to_string()))?;
                 Box::new(

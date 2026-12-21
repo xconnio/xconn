@@ -1,7 +1,6 @@
 use super::{Result, certificate_check::CertificateCheck};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::Args;
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use rustls::{
     CertificateError, ClientConfig, RootCertStore,
     client::WebPkiServerVerifier,
@@ -13,6 +12,7 @@ use xconn::{
     Serializer,
     wampproto::authenticators::authenticator::ClientAuthenticator,
     {
+        auto,
         client::Client,
         joiner::{WebSocketJoiner, join},
         quic,
@@ -50,7 +50,7 @@ impl Trust {
         authenticator: Box<dyn ClientAuthenticator>,
     ) -> Result<Session> {
         let url = Url::parse(uri)?;
-        let secure = matches!(url.scheme(), "quic" | "https" | "rss" | "wss" | "yamuxs");
+        let secure = matches!(url.scheme(), "xconn" | "quic" | "https" | "rss" | "wss" | "yamuxs");
         if self.cert_hash.is_some() && url.scheme() != "https" {
             return Err("--cert-hash requires an https:// WebTransport URL".into());
         }
@@ -58,7 +58,11 @@ impl Trust {
             return Err("--ca-cert requires a TLS router URL".into());
         }
 
-        let tls = (secure && self.cert_hash.is_none())
+        // Like the library, trust any certificate from a loopback host unless the user names one.
+        let library_trust = matches!(url.scheme(), "xconn" | "quic" | "https" | "yamuxs")
+            && self.ca_cert.is_none()
+            && is_loopback(&url);
+        let tls = (secure && self.cert_hash.is_none() && !library_trust)
             .then(|| self.checked_tls())
             .transpose()?;
         let check = tls.as_ref().map(|(_, check)| check.clone());
@@ -127,6 +131,13 @@ impl Trust {
         };
 
         match url.scheme() {
+            "xconn" => {
+                let session = auto::connect_with_tls(url.as_str(), realm, serializer, authenticator, tls).await;
+                if session.is_ok() {
+                    check.take_error();
+                }
+                Ok(session?)
+            }
             "quic" => {
                 let connection = connect_quic(url, tls).await?;
                 check.take_error();
@@ -193,6 +204,19 @@ impl Trust {
     }
 }
 
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        // Hosts of non-special schemes such as quic:// stay unparsed, IPv4 addresses included.
+        Some(url::Host::Domain(host)) => {
+            host.eq_ignore_ascii_case("localhost")
+                || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 fn tls_scheme(scheme: &str) -> Option<&'static str> {
     match scheme {
         "ws" => Some("wss"),
@@ -241,9 +265,12 @@ fn connection_error(
                 || detail.starts_with("No connection could be made because the target machine actively refused it.");
             let reason = if refused { "connection refused" } else { detail };
             let note = if refused && matches!(url.scheme(), "ws" | "wss" | "rs" | "rss" | "yamux" | "yamuxs") {
-                "\nNote: QUIC and WebTransport listen on UDP; for those endpoints use quic:// or https://."
+                "\nNote: QUIC and WebTransport listen on UDP; for those endpoints use quic:// or https://.".to_owned()
+            } else if url.scheme() == "xconn" && !detail.contains("on TCP failed (Connection refused") {
+                // Something answered on TCP, but not with yamux.
+                format!("\nNote: for a router that serves only WebSocket, use --url ws://{address}.")
             } else {
-                ""
+                String::new()
             };
             format!("Could not connect to {endpoint}: {reason}{note}").into()
         }
@@ -272,24 +299,9 @@ fn host_and_port(url: &Url) -> Result<(&str, u16)> {
     Ok((host.trim_matches(['[', ']']), port))
 }
 
-async fn connect_quic(url: &Url, mut tls: ClientConfig) -> Result<quic::Connection> {
+async fn connect_quic(url: &Url, tls: ClientConfig) -> Result<quic::Connection> {
     let (host, port) = host_and_port(url)?;
-    tls.alpn_protocols = vec![quic::ALPN.to_vec()];
-    let mut config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
-    config.transport_config(Arc::new(quic::transport_config()));
-    let mut attempts: FuturesUnordered<_> = tokio::net::lookup_host((host, port))
-        .await?
-        .take(8)
-        .map(|address| quic::Connection::connect(address, host, config.clone()))
-        .collect();
-    let mut last_error = None;
-    while let Some(result) = attempts.next().await {
-        match result {
-            Ok(connection) => return Ok(connection),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error.ok_or("Router host resolved to no addresses")?.into())
+    Ok(quic::Connection::connect_host(host, port, tls).await?)
 }
 
 #[cfg(test)]

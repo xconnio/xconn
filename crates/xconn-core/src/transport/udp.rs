@@ -14,6 +14,13 @@ pub fn transport_config() -> quinn::TransportConfig {
     config
 }
 
+/// Clients ping an idle connection, so it outlasts the 30-second idle timeout.
+pub(crate) fn client_transport_config() -> quinn::TransportConfig {
+    let mut config = transport_config();
+    config.keep_alive_interval(Some(std::time::Duration::from_secs(15)));
+    config
+}
+
 #[cfg(feature = "webtransport")]
 pub(crate) fn socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     bind(addr, true)
