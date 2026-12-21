@@ -12,6 +12,7 @@ use xconn_core::{
     *,
     {
         client::Client,
+        rawsocket::client_handshake,
         router::{Action, EventHistory, HistoryRule, MatchPolicy, Permission, RealmConfig, Router},
         server::Server,
     },
@@ -1451,6 +1452,43 @@ fn malformed(mut wire: Vec<Value>, dict: usize) -> Vec<u8> {
     frame.truncate(at);
     frame.push(0xc1);
     frame
+}
+
+#[tokio::test]
+async fn a_protocol_violation_is_answered_with_abort() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let server = Server::rawsocket(router.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let hello = r#"[1,"realm",{"roles":{"caller":{}}}]"#;
+        let call = r#"[48,1,{},"missing"]"#;
+        // Each last message breaks the protocol. The replies to the others come first.
+        for (messages, replies) in [
+            (vec!["nonsense"], vec![]),
+            (vec![call], vec![]),
+            (vec![hello, "nonsense"], vec![2]),
+            (vec![hello, call, hello], vec![2, 8]),
+            (vec![hello, call, r#"[70,9]"#], vec![2, 8]),
+        ] {
+            let stream = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
+            let peer = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
+            for message in &messages {
+                peer.write(message.as_bytes().to_vec()).await.unwrap();
+            }
+            for code in replies {
+                let reply = Codec::Json.deserialize(peer.read().await.unwrap()).unwrap();
+                assert_eq!(reply.message_type(), Value::Int(code), "{messages:?}");
+            }
+            let abort = String::from_utf8(peer.read().await.unwrap()).unwrap();
+            assert!(abort.starts_with("[3,"), "{messages:?}: {abort}");
+            assert!(abort.contains("wamp.error.protocol_violation"), "{messages:?}: {abort}");
+            assert!(peer.read().await.is_err(), "{messages:?}: still connected");
+        }
+        router.close();
+    })
+    .await;
 }
 
 #[tokio::test]

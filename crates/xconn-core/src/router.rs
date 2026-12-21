@@ -28,6 +28,7 @@ use wampproto::{
         cancel::Cancel,
         error::Error as ProtocolError,
         goodbye::Goodbye,
+        hello::Hello,
         message::Message,
         publish::Publish,
         register::Register,
@@ -1595,11 +1596,15 @@ impl Router {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
             .await
             .map_err(|_| Error::new("HELLO timeout"))??;
-        let msg = serializer.deserialize(hello)?;
-        let hello = msg
-            .as_any()
-            .downcast_ref::<wampproto::messages::hello::Hello>()
-            .ok_or_else(|| Error::new("expected HELLO"))?;
+        let msg = match serializer.deserialize(hello).map_err(Error::from) {
+            Ok(msg) if msg.as_any().is::<Hello>() => msg,
+            other => {
+                let err = other.err().unwrap_or_else(|| Error::new("expected HELLO"));
+                peer.write(serializer.serialize(&protocol_violation(&err))?).await?;
+                return Err(err);
+            }
+        };
+        let hello = msg.as_any().downcast_ref::<Hello>().unwrap();
         let realm = self.realms.lock().unwrap().get(&hello.realm).cloned();
         let resolver = match &realm {
             Some(_) => None,
@@ -1976,6 +1981,14 @@ impl Router {
             let realm = realm.read().unwrap();
             (realm.version.clone(), realm.snapshot(serializer.codec()))
         };
+        // Tells the client why its session ends, after the replies already queued for it.
+        let violation = |err: Error| {
+            let realm = realm.read().unwrap();
+            if realm.check_attachment(id, &attachment_guard.attachment).is_ok() {
+                let _ = realm.deliver_own(id, Arc::new(protocol_violation(&err)));
+            }
+            err
+        };
         let mut handled: u32 = 0;
         let result = loop {
             // A client whose replies are piling up is not read from until they drain.
@@ -1994,8 +2007,9 @@ impl Router {
                 }
             };
             queue_state.reads.fetch_add(1, Ordering::Relaxed);
-            let msg = match data.and_then(|v| serializer.deserialize(v).map_err(Error::from)) {
-                Ok(msg) => msg,
+            let msg = match data.map(|data| serializer.deserialize(data)) {
+                Ok(Ok(msg)) => msg,
+                Ok(Err(err)) => break Err(violation(err.into())),
                 Err(err) => break Err(err),
             };
             if version.load(Ordering::Acquire) != snapshot.version {
@@ -2009,7 +2023,7 @@ impl Router {
             // Check a received payload before anything routes it, and outside the realm lock, so a
             // malformed one disconnects its sender. The result is kept for delivery.
             if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
-                break Err(err.into());
+                break Err(violation(err.into()));
             }
             let dynamic_authorized = snapshot.authorizer.as_ref().is_some_and(|authorize| {
                 AuthorizationRequest::from_message(msg.as_ref()).is_some_and(|(request, _)| {
@@ -2022,14 +2036,14 @@ impl Router {
             if code == 64 && self.cluster.is_some() {
                 match cluster_rpc::register(&realm, id, &attachment_guard.attachment, msg, dynamic_authorized).await {
                     Ok(()) => continue,
-                    Err(err) => break Err(err),
+                    Err(err) => break Err(violation(err)),
                 }
             }
             let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
             match result {
                 Ok(true) => {}
                 Ok(false) => break Ok(()),
-                Err(err) => break Err(err),
+                Err(err) => break Err(violation(err)),
             }
 
             handled += 1;
@@ -2075,6 +2089,15 @@ impl Router {
         }
 
         realms.clear();
+    }
+}
+
+fn protocol_violation(err: &Error) -> wampproto::messages::abort::Abort {
+    wampproto::messages::abort::Abort {
+        details: HashMap::from([("message".into(), Value::Str(err.to_string()))]),
+        reason: "wamp.error.protocol_violation".into(),
+        args: None,
+        kwargs: None,
     }
 }
 
