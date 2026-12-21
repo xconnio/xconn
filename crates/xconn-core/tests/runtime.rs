@@ -302,7 +302,7 @@ async fn authentication_matrix_and_authorization() {
         router.add_realm("denied", config).unwrap();
         let denied = router.connect("denied", Box::new(Codec::Json), auth()).await.unwrap();
         let reply = denied.call("echo").send().await.unwrap();
-        assert_eq!(reply.error.unwrap().uri, "wamp.error.authorization_failed");
+        assert_eq!(reply.error.unwrap().uri, "wamp.error.not_authorized");
         denied.leave().await.unwrap();
     })
     .await;
@@ -650,7 +650,7 @@ async fn authorizer_receives_the_action_uri_and_requested_match_policy() {
         assert!(reg.error.is_none());
         assert!(client.call("public.a.echo").await.unwrap().error.is_none());
         let denied = client.call("private.echo").await.unwrap();
-        assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
+        assert_eq!(denied.error.unwrap().uri, "wamp.error.not_authorized");
         for (action, uri, policy) in [
             (Action::Subscribe, "device.", MatchPolicy::Prefix),
             (Action::Publish, "device.a", MatchPolicy::Exact),

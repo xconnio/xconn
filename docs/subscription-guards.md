@@ -66,7 +66,7 @@ It returns whether to allow the subscription. The blocking API is the same, with
 a handler that returns a `bool` and an explicit `send()`.
 
 Subscribers do not change. A rejected subscription fails with
-`wamp.error.authorization_failed`, as when the role lacks the permission.
+`wamp.error.not_authorized`, as when the role lacks the permission.
 
 The guard lasts until `guard.remove()` or until its session disconnects.
 Dropping the handle does not remove it. After a reconnect, declare it again.
@@ -127,5 +127,5 @@ and does not guard anything, so update the router first.
 
 | Error | When |
 | --- | --- |
-| `wamp.error.authorization_failed` | The role may not guard the whole pattern, or a client calls a guard. |
+| `wamp.error.not_authorized` | The role may not guard the whole pattern, or a client calls a guard. |
 | `io.xconn.error.guard_overlap` | The pattern overlaps an active guard. |

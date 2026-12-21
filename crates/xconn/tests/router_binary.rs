@@ -430,7 +430,7 @@ async fn role_permissions_are_enforced_by_executable() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.error.unwrap().uri, "wamp.error.authorization_failed");
+    assert_eq!(response.error.unwrap().uri, "wamp.error.not_authorized");
     assert!(session.call("absent").send().await.unwrap().error.is_some());
     session.leave().await.unwrap();
     child.kill().await.unwrap();
@@ -1243,7 +1243,7 @@ async fn executable_exposes_management_only_to_authorized_roles() {
             .unwrap();
         let user_id = user.details().id();
         let denied = viewer.call(KILL_SESSION).arg("realm").arg(user_id).send().await.unwrap();
-        assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
+        assert_eq!(denied.error.unwrap().uri, "wamp.error.not_authorized");
 
         let admin = ticket_client("admin", "admin-secret")
             .connect(&url, REALM)
@@ -1342,7 +1342,7 @@ users:
                 .error
                 .unwrap()
                 .uri,
-            "wamp.error.authorization_failed"
+            "wamp.error.not_authorized"
         );
         assert_eq!(
             admin
@@ -1433,7 +1433,7 @@ users:
                 .error
                 .unwrap()
                 .uri,
-            "wamp.error.authorization_failed"
+            "wamp.error.not_authorized"
         );
         let request = tungstenite::ClientRequestBuilder::new(url.parse().unwrap()).with_sub_protocol("wamp.2.json");
         let (mut pending, _) = tokio_tungstenite::connect_async(request).await.unwrap();
@@ -2547,7 +2547,7 @@ async fn management_config_calls_require_permission_and_a_new_revision() {
     let apply = "io.xconn.mgmt.config.apply";
     let next = text.replace("  realm:\n", "  newrealm:\n");
     let denied = viewer.call(apply).arg(2).arg(next.clone()).send().await.unwrap();
-    assert_eq!(denied.error.unwrap().uri, "wamp.error.authorization_failed");
+    assert_eq!(denied.error.unwrap().uri, "wamp.error.not_authorized");
     let status = admin.call("io.xconn.mgmt.config.status").send().await.unwrap();
     assert!(!format!("{status:?}").contains("secret"));
     let diff = admin
@@ -2693,7 +2693,7 @@ agent:
             .error
             .unwrap()
             .uri,
-        "wamp.error.authorization_failed"
+        "wamp.error.not_authorized"
     );
     let reply = caller.call(apply).arg(1).arg(text).send().await.unwrap();
     assert!(reply.error.is_none(), "{reply:?}");
