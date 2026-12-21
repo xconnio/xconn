@@ -106,40 +106,43 @@ async fn go_rust_quic_and_webtransport() {
         roots
             .add(rustls::pki_types::CertificateDer::from(decode(&info["quic_cert"])))
             .unwrap();
-        let mut tls =
+        let tls =
             rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-        tls.alpn_protocols = vec![xconn_core::quic::ALPN.to_vec()];
-        let config = quinn::ClientConfig::new(std::sync::Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
-        ));
-        let connection = xconn_core::quic::Connection::connect(info["quic"].parse().unwrap(), "localhost", config)
-            .await
-            .unwrap();
+        let url = format!(
+            "quic://localhost:{}",
+            info["quic"].parse::<std::net::SocketAddr>().unwrap().port()
+        );
         for serializer in [
             Box::new(Codec::Json) as Box<dyn Serializer>,
             Box::new(Codec::Cbor),
             Box::new(Codec::MsgPack),
         ] {
-            assert!(connection.open_session("realm", serializer, auth()).await.is_err());
+            assert!(
+                xconn_core::Client::new(serializer, auth())
+                    .with_tls(tls.clone())
+                    .connect(&url, "realm")
+                    .await
+                    .is_err()
+            );
         }
-        connection.close();
         let hash: [u8; 32] = decode(&info["wt_hash"]).try_into().unwrap();
-        let config = xconn_core::webtransport::client_config_with_certificate_hashes([hash]);
-        let connection = xconn_core::webtransport::Connection::connect(&info["wt"], config)
-            .await
-            .unwrap();
         for serializer in [
             Box::new(Codec::Json) as Box<dyn Serializer>,
             Box::new(Codec::Cbor),
             Box::new(Codec::MsgPack),
         ] {
-            assert!(connection.open_session("realm", serializer, auth()).await.is_err());
+            assert!(
+                xconn_core::Client::new(serializer, auth())
+                    .with_certificate_hashes([hash])
+                    .connect(&info["wt"], "realm")
+                    .await
+                    .is_err()
+            );
         }
-        connection.close();
         go.kill().await.unwrap();
         let router = Router::new();
         router.add_realm("realm", RealmConfig::default()).unwrap();

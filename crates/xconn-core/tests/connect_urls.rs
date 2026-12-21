@@ -67,6 +67,7 @@ async fn xconn_url_uses_quic_without_touching_tcp() {
         let tcp = tokio::net::TcpListener::bind(server.local_addr).await.unwrap();
         let url = format!("xconn://127.0.0.1:{}", server.local_addr.port());
         let session = Client::default().connect(&url, "realm1").await.unwrap();
+        assert_eq!(session.transport(), Some("quic"));
         call_self(&session).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(
@@ -90,6 +91,7 @@ async fn xconn_url_falls_back_to_yamux_when_udp_gets_no_answer() {
         let url = format!("xconn://localhost:{}", server.local_addr.port());
         let started = Instant::now();
         let session = Client::default().connect(&url, "realm1").await.unwrap();
+        assert_eq!(session.transport(), Some("yamux"));
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         call_self(&session).await;
 
@@ -118,6 +120,60 @@ async fn xconn_url_falls_back_to_yamux_when_udp_gets_no_answer() {
     })
     .await
     .unwrap();
+}
+
+fn empty_roots() -> rustls::ClientConfig {
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth()
+}
+
+#[tokio::test]
+async fn explicit_trust_settings_are_never_silently_ignored() {
+    for url in [
+        "ws://localhost",
+        "rs://localhost",
+        "yamux://localhost",
+        "unix:///tmp/xconn",
+    ] {
+        let error = Client::default()
+            .with_tls(empty_roots())
+            .connect(url, "realm1")
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("secure router URL"), "{error}");
+    }
+    let url = "https://localhost";
+    let hashes = || Client::default().with_certificate_hashes([[0; 32]]);
+    let error = Client::default()
+        .with_certificate_hashes([])
+        .connect(url, "realm1")
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("at least one"), "{error}");
+    let error = hashes()
+        .with_tls(empty_roots())
+        .connect(url, "realm1")
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("either"), "{error}");
+    let error = hashes().connect("xconn://localhost", "realm1").await.unwrap_err();
+    assert!(error.message.contains("https://"), "{error}");
+    for uri in ["https://user@localhost", "https://localhost/#fragment"] {
+        let error = hashes().connect(uri, "realm1").await.unwrap_err();
+        assert!(error.message.contains("userinfo or fragment"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn explicit_tls_disables_plaintext_loopback_fallback() {
+    let server = Server::yamux(router(), "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let url = format!("xconn://{}", server.local_addr);
+    let result = Client::default().with_tls(empty_roots()).connect(&url, "realm1").await;
+    let error = result.unwrap_err();
+    assert!(error.message.contains("yamux on TCP failed"), "{error}");
 }
 
 #[tokio::test]

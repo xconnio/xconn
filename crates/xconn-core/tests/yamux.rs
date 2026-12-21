@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 use xconn_core::{
-    Codec, Result as RpcResult,
+    Client, Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
         router::{RealmConfig, Router},
@@ -16,16 +16,14 @@ async fn closing_a_session_closes_its_yamux_connection() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let router = Router::new();
         router.add_realm("example", RealmConfig::default()).unwrap();
-        let (client, server) = tokio::io::duplex(4096);
-        let serving = tokio::spawn(yamux::serve(router.clone(), Box::new(server)));
-        let session = yamux::connect(
-            Box::new(client),
-            "example",
-            Box::new(Codec::Cbor),
-            Box::new(AnonymousAuthenticator::default()),
-        )
-        .await
-        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("yamux://{}", listener.local_addr().unwrap());
+        let owner = router.clone();
+        let serving = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            yamux::serve(owner, Box::new(socket)).await
+        });
+        let session = Client::default().connect(&url, "example").await.unwrap();
         session.close().await.unwrap();
         serving.await.unwrap().unwrap();
         // Keeping the closed session alive must not retain the socket.
@@ -58,7 +56,7 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls));
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls.clone()));
         let router = Router::new();
         router.add_realm("example", RealmConfig::default()).unwrap();
         let server = Server::yamux_tls(router.clone(), "127.0.0.1:0".parse().unwrap(), Arc::new(server_tls))
@@ -71,20 +69,13 @@ async fn tls_yamux_validates_the_server_and_carries_wamp() {
                 .await
                 .is_err()
         );
+        let url = format!("yamuxs://localhost:{}", server.local_addr.port());
         let connect = || async {
-            let socket = tokio::net::TcpStream::connect(server.local_addr).await.unwrap();
-            let tls = connector
-                .connect("localhost".try_into().unwrap(), socket)
+            Client::new(Box::new(Codec::Cbor), Box::new(AnonymousAuthenticator::default()))
+                .with_tls(client_tls.clone())
+                .connect(&url, "example")
                 .await
-                .unwrap();
-            yamux::connect(
-                Box::new(tls),
-                "example",
-                Box::new(Codec::Cbor),
-                Box::new(AnonymousAuthenticator::default()),
-            )
-            .await
-            .unwrap()
+                .unwrap()
         };
         let backend = connect().await;
         let registered = backend

@@ -423,7 +423,7 @@ export class WebRTCSession extends Session {
         readonly connection: WebRTCConnection,
         options: SessionOptions = {},
     ) {
-        super(base, options);
+        super(base, { ...options, transport: "webrtc" });
     }
 }
 

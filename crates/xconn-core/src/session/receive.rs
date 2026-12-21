@@ -129,6 +129,7 @@ impl Session {
             disconnected,
             _task: Arc::new(Task(task, peer, tokio::runtime::Handle::current())),
             executor: tokio::runtime::Handle::current(),
+            transport: None,
         }
     }
 

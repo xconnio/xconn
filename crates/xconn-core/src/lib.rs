@@ -52,3 +52,7 @@ pub use wampproto;
 
 #[cfg(feature = "crypto")]
 pub use xconn_crypto as crypto;
+
+#[cfg(test)]
+#[path = "../tests/internal/multiplex.rs"]
+mod multiplex_tests;

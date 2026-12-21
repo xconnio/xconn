@@ -7,10 +7,14 @@ use backend::{
     config::{DnsLookupFuture, DnsResolver},
     endpoint::{IncomingSessionFuture, endpoint_side},
 };
+#[cfg(test)]
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+    pki_types::{ServerName, UnixTime},
+};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -26,8 +30,8 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use wampproto::serializers::codec::Codec;
-pub use wtransport as backend;
-pub type ClientConfig = backend::ClientConfig;
+use wtransport as backend;
+type ClientConfig = backend::ClientConfig;
 
 /// The HTTP/3 ALPN that WebTransport negotiates.
 pub const ALPN: &[u8] = b"h3";
@@ -45,7 +49,7 @@ pub(crate) enum Source {
     Routed(tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
 }
 
-pub struct Stream {
+pub(crate) struct Stream {
     send: backend::SendStream,
     recv: backend::RecvStream,
     /// Dropping the last handle to a WebTransport connection closes it, so a session's stream keeps one.
@@ -84,19 +88,11 @@ impl AsyncWrite for Stream {
 }
 
 #[derive(Clone)]
-pub struct Connection {
+pub(crate) struct Connection {
     #[cfg(feature = "rpc-streams")]
     streams: Arc<crate::stream_ids::Streams>,
-    pub connection: backend::Connection,
-    _endpoint: Option<Arc<backend::Endpoint<endpoint_side::Client>>>,
-}
-
-/// A TLS connection and the identity of the endpoint that completed its handshake.
-pub struct TlsConnection {
-    pub connection: Connection,
-    pub certificates: Vec<Vec<u8>>,
-    pub local_addr: SocketAddr,
-    pub remote_addr: SocketAddr,
+    connection: backend::Connection,
+    _endpoint: Arc<backend::Endpoint<endpoint_side::Client>>,
 }
 
 /// Resolves every host to one address, so each dial attempt targets the address it was given.
@@ -135,7 +131,7 @@ fn opener(connection: backend::Connection, incoming: bool) -> crate::peer::Strea
 }
 
 impl Connection {
-    fn new(connection: backend::Connection, endpoint: Option<backend::Endpoint<endpoint_side::Client>>) -> Self {
+    fn new(connection: backend::Connection, endpoint: backend::Endpoint<endpoint_side::Client>) -> Self {
         Self {
             #[cfg(feature = "rpc-streams")]
             streams: crate::stream_ids::Streams::client(
@@ -143,32 +139,24 @@ impl Connection {
                 opener(connection.clone(), true),
             ),
             connection,
-            _endpoint: endpoint.map(Arc::new),
+            _endpoint: Arc::new(endpoint),
         }
     }
 
-    pub async fn connect(url: &str, config: ClientConfig) -> Result<Self, Error> {
+    pub(crate) async fn connect(url: &str, config: ClientConfig) -> Result<Self, Error> {
         let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
         let connection = connect_within_timeout(&endpoint, url).await?;
-        Ok(Self::new(connection, Some(endpoint)))
+        Ok(Self::new(connection, endpoint))
     }
 
     /// Dial with application-configured TLS and try both DNS address families.
     /// Each attempt owns its endpoint; dropping a losing attempt releases it.
-    pub async fn connect_with_tls(url: &str, mut tls: rustls::ClientConfig) -> Result<TlsConnection, Error> {
-        let url = url::Url::parse(url).map_err(|e| Error::new(e.to_string()))?;
-        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
-        {
-            return Err(Error::new(
-                "WebTransport requires an https URL without userinfo or fragment",
-            ));
-        }
+    async fn connect_with_tls(url: &url::Url, mut tls: rustls::ClientConfig) -> Result<Self, Error> {
         let name = url
             .host_str()
             .ok_or_else(|| Error::new("missing WebTransport host"))?
-            .trim_matches(['[', ']'])
-            .to_owned();
-        let addresses = tokio::net::lookup_host((name.as_str(), url.port().unwrap_or(443)))
+            .trim_matches(['[', ']']);
+        let addresses = tokio::net::lookup_host((name, url.port().unwrap_or(443)))
             .await
             .map_err(|e| Error::new(e.to_string()))?
             .take(8)
@@ -197,21 +185,8 @@ impl Connection {
                     .build();
                 config.set_dns_resolver(ResolvedAddress(address));
                 let endpoint = backend::Endpoint::client(config).map_err(|e| Error::new(e.to_string()))?;
-                let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
                 let connection = connect_within_timeout(&endpoint, url.as_str()).await?;
-                let certificates = connection
-                    .peer_identity()
-                    .ok_or_else(|| Error::new("missing WebTransport peer certificates"))?
-                    .as_slice()
-                    .iter()
-                    .map(|certificate| certificate.der().to_vec())
-                    .collect();
-                Ok::<_, Error>(TlsConnection {
-                    connection: Self::new(connection, Some(endpoint)),
-                    certificates,
-                    local_addr,
-                    remote_addr: address,
-                })
+                Ok::<_, Error>(Self::new(connection, endpoint))
             });
         }
         let mut last_error = Error::new("WebTransport address resolved to no addresses");
@@ -226,7 +201,7 @@ impl Connection {
     }
 
     /// Open a transport stream. Write a valid multiplexed prefix before sending data.
-    pub async fn open_raw(&self) -> Result<Stream, Error> {
+    pub(crate) async fn open_raw(&self) -> Result<Stream, Error> {
         let (send, recv) = self
             .connection
             .open_bi()
@@ -241,12 +216,7 @@ impl Connection {
         })
     }
 
-    /// Return an error. Unassociated raw streams are reserved.
-    pub async fn accept_raw(&self) -> Result<Stream, Error> {
-        Err(Error::new("raw streams are reserved"))
-    }
-
-    pub async fn open_session(
+    pub(crate) async fn open_session(
         &self,
         realm: &str,
         serializer: Box<dyn Serializer>,
@@ -255,13 +225,14 @@ impl Connection {
         let stream = self.open_raw().await?;
         let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-        let session = Session::new(details, peer, serializer);
+        let session = Session::new(details, peer, serializer).with_transport("webtransport");
         #[cfg(feature = "rpc-streams")]
         let session = session.with_streams(self.streams.clone());
         Ok(session)
     }
 
-    pub fn close(&self) {
+    #[cfg(test)]
+    pub(crate) fn close(&self) {
         self.connection.close(VarInt::from_u32(0), b"");
     }
 }
@@ -284,16 +255,32 @@ pub(crate) async fn connect_uri(
     realm: &str,
     serializer: Box<dyn Serializer>,
     auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+    tls: Option<rustls::ClientConfig>,
+    certificate_hashes: Option<Vec<[u8; 32]>>,
 ) -> Result<Session, Error> {
-    let host = crate::common::uri::Uri::parse(uri)?.host()?.to_owned();
-    let tls = crate::common::tls::client_config(&host)?;
-    let connection = Connection::connect_with_tls(uri, tls).await?.connection;
+    let url = url::Url::parse(uri).map_err(|e| Error::new(e.to_string()))?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(Error::new(
+            "WebTransport requires an https URL without userinfo or fragment",
+        ));
+    }
+    let connection = if let Some(hashes) = certificate_hashes {
+        Connection::connect(url.as_str(), client_config_with_certificate_hashes(hashes)).await?
+    } else {
+        let tls = match tls {
+            Some(tls) => tls,
+            None => crate::common::tls::client_config(
+                url.host_str().ok_or_else(|| Error::new("missing WebTransport host"))?,
+            )?,
+        };
+        Connection::connect_with_tls(&url, tls).await?
+    };
     connection.open_session(realm, serializer, auth).await
 }
 
 /// Trust servers by certificate SHA-256 hashes, as browsers do for `serverCertificateHashes`.
 /// The same rules apply: an ECDSA P-256 certificate valid for at most two weeks.
-pub fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u8; 32]>) -> ClientConfig {
+fn client_config_with_certificate_hashes(hashes: impl IntoIterator<Item = [u8; 32]>) -> ClientConfig {
     let builder = ClientConfig::builder();
     let socket =
         super::udp::socket("[::]:0".parse().unwrap()).or_else(|_| super::udp::socket("0.0.0.0:0".parse().unwrap()));
@@ -572,13 +559,14 @@ impl Listener {
     }
 
     /// A client configuration that trusts exactly this listener's certificate.
-    pub fn client_config(&self) -> Result<ClientConfig, Error> {
+    #[cfg(test)]
+    pub(crate) fn client_config(&self) -> Result<ClientConfig, Error> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| Error::new(e.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PinnedCertificate {
+            .with_custom_certificate_verifier(Arc::new(pin::PinnedCertificate {
                 certificate: self.certificate.clone(),
                 provider,
             }))
@@ -661,54 +649,58 @@ async fn serve_request(
     }
 }
 
-/// Trusts exactly one certificate, whatever its names or validity period.
-#[derive(Debug)]
-struct PinnedCertificate {
-    certificate: Vec<u8>,
-    provider: Arc<CryptoProvider>,
-}
-
-impl PinnedCertificate {
-    fn algorithms(&self) -> &WebPkiSupportedAlgorithms {
-        &self.provider.signature_verification_algorithms
+#[cfg(test)]
+mod pin {
+    use super::*;
+    /// Trusts exactly one certificate, whatever its names or validity period.
+    #[derive(Debug)]
+    pub(super) struct PinnedCertificate {
+        pub(super) certificate: Vec<u8>,
+        pub(super) provider: Arc<CryptoProvider>,
     }
-}
 
-impl ServerCertVerifier for PinnedCertificate {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        if end_entity.as_ref() == self.certificate {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rustls::CertificateError::UnknownIssuer.into())
+    impl PinnedCertificate {
+        fn algorithms(&self) -> &WebPkiSupportedAlgorithms {
+            &self.provider.signature_verification_algorithms
         }
     }
 
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, signature, self.algorithms())
-    }
+    impl ServerCertVerifier for PinnedCertificate {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            if end_entity.as_ref() == self.certificate {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::CertificateError::UnknownIssuer.into())
+            }
+        }
 
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, signature, self.algorithms())
-    }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            signature: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, signature, self.algorithms())
+        }
 
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algorithms().supported_schemes()
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            signature: &rustls::DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, signature, self.algorithms())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.algorithms().supported_schemes()
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::common::types::{Codec, Error, Serializer};
-use crate::joiner::{RawSocketJoiner, WebSocketJoiner};
+use crate::joiner::{WebSocketJoiner, join};
 use crate::session::Session;
 
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
@@ -13,6 +13,8 @@ const DEFAULT_SERIALIZER: Codec = Codec::MsgPack;
 pub struct Client {
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
+    tls: Option<rustls::ClientConfig>,
+    certificate_hashes: Option<Vec<[u8; 32]>>,
 }
 
 impl Client {
@@ -20,7 +22,25 @@ impl Client {
         Self {
             serializer,
             authenticator,
+            tls: None,
+            certificate_hashes: None,
         }
+    }
+
+    /// Use this configuration for TLS and reject plaintext URLs. Without it,
+    /// clients trust the system's certificate authorities, and `xconn://`, `quic://`, `https://`
+    /// and `yamuxs://` also trust any certificate from a loopback host.
+    pub fn with_tls(mut self, tls: rustls::ClientConfig) -> Self {
+        self.tls = Some(tls);
+        self
+    }
+
+    /// Trust an `https://` WebTransport server by the SHA-256 hash of its certificate, as browsers
+    /// do with `serverCertificateHashes`. The certificate must be ECDSA P-256 and valid for at
+    /// most two weeks. Supply at least one hash and omit `with_tls`.
+    pub fn with_certificate_hashes(mut self, hashes: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        self.certificate_hashes = Some(hashes.into_iter().collect());
+        self
     }
 
     pub async fn connect(self, uri: &str, realm: &str) -> Result<Session, Error> {
@@ -56,42 +76,74 @@ impl Client {
             with_scheme = format!("xconn://{uri}");
             &with_scheme
         };
+        let Self {
+            serializer,
+            authenticator,
+            tls,
+            certificate_hashes,
+        } = self;
+        if let Some(hashes) = &certificate_hashes {
+            if hashes.is_empty() {
+                return Err(Error::new("provide at least one WebTransport certificate hash"));
+            }
+            if tls.is_some() {
+                return Err(Error::new("choose either a TLS configuration or certificate hashes"));
+            }
+            if !uri.starts_with("https://") {
+                return Err(Error::new("certificate hashes need an https:// WebTransport URL"));
+            }
+        }
+        if tls.is_some()
+            && !matches!(
+                uri.split_once("://"),
+                Some(("xconn" | "quic" | "https" | "yamuxs" | "wss" | "rss", _))
+            )
+        {
+            return Err(Error::new("a TLS configuration requires a secure router URL"));
+        }
         if uri.starts_with("xconn://") {
             #[cfg(all(feature = "quic", feature = "yamux"))]
-            return crate::transport::auto::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+            return crate::transport::auto::connect_uri(uri, realm, serializer, authenticator, tls).await;
             #[cfg(not(all(feature = "quic", feature = "yamux")))]
             return Err(Error::new("xconn:// URLs need the quic and yamux features"));
         }
         #[cfg(feature = "quic")]
         if uri.starts_with("quic://") {
-            return super::quic::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+            return super::quic::connect_uri(uri, realm, serializer, authenticator, tls).await;
         }
         #[cfg(feature = "webtransport")]
         if uri.starts_with("https://") {
-            return super::webtransport::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+            return super::webtransport::connect_uri(uri, realm, serializer, authenticator, tls, certificate_hashes)
+                .await;
         }
         #[cfg(feature = "yamux")]
         if uri.starts_with("unix+yamux://") || uri.starts_with("yamux://") || uri.starts_with("yamuxs://") {
-            return super::yamux::connect_uri(uri, realm, self.serializer, self.authenticator).await;
+            return super::yamux::connect_uri(uri, realm, serializer, authenticator, tls).await;
         }
-        let (peer, details) = if uri.starts_with("ws://") || uri.starts_with("wss://") || uri.starts_with("unix+ws://")
-        {
-            WebSocketJoiner::new(self.serializer.clone(), self.authenticator)
-                .join(uri, realm)
-                .await?
-        } else if uri.starts_with("rs://")
-            || uri.starts_with("unix://")
-            || uri.starts_with("unix+rs://")
-            || uri.starts_with("tcp://")
-        {
-            RawSocketJoiner::new(self.serializer.clone(), self.authenticator)
-                .join(uri, realm)
-                .await?
-        } else {
-            return Err(Error::new("Invalid URI scheme"));
-        };
+        let (peer, details, transport) =
+            if uri.starts_with("ws://") || uri.starts_with("wss://") || uri.starts_with("unix+ws://") {
+                let joiner = WebSocketJoiner::new(serializer.clone(), authenticator);
+                let (peer, details) = match tls {
+                    Some(tls) => joiner.join_with_tls(uri, realm, tls).await?,
+                    None => joiner.join(uri, realm).await?,
+                };
+                (peer, details, "websocket")
+            } else if uri.starts_with("rs://")
+                || uri.starts_with("rss://")
+                || uri.starts_with("unix://")
+                || uri.starts_with("unix+rs://")
+                || uri.starts_with("tcp://")
+            {
+                let peer = crate::rawsocket::connect_rawsocket_with_tls(uri, serializer.clone(), tls)
+                    .await
+                    .map_err(|e| Error::new(format!("failed to connect: {e}")))?;
+                let (peer, details) = join(peer, realm, serializer.clone(), authenticator).await?;
+                (peer, details, "rawsocket")
+            } else {
+                return Err(Error::new("Invalid URI scheme"));
+            };
 
-        Ok(Session::new(details, peer, self.serializer))
+        Ok(Session::new(details, peer, serializer).with_transport(transport))
     }
 }
 
@@ -100,6 +152,8 @@ impl Default for Client {
         Self {
             serializer: Box::new(DEFAULT_SERIALIZER),
             authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
+            tls: None,
+            certificate_hashes: None,
         }
     }
 }

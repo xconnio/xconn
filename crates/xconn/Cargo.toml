@@ -42,7 +42,6 @@ cli = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:mimalloc",
-    "dep:quinn",
     "dep:rcgen",
     "dep:rustls",
     "dep:rustls-native-certs",
@@ -76,7 +75,6 @@ http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 mimalloc = { version = "0.1", features = ["no_thp"], optional = true }
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 rcgen = { version = "0.14", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
@@ -103,6 +101,8 @@ name = "async_example"
 path = "examples/async/main.rs"
 
 [dev-dependencies]
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 mimalloc = { version = "0.1", features = ["no_thp"] }
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 

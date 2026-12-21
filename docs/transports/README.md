@@ -22,6 +22,30 @@ is the exception: its traffic never leaves your computer, so the client also acc
 from it, and trusts any certificate from it. You need no certificate setup to try XConn on your
 own computer.
 
+## Check which transport connected
+
+After connecting, read `session.transport()` in Rust, `session.Transport()` in Go, or
+`session.transport` in Python, Dart and JavaScript. For an `xconn://` URL, native clients
+report `quic` or `yamux`. Browsers report `webtransport` or `websocket`. If a browser reports
+`websocket`, calls and events still work, but the session cannot carry RPC byte streams.
+
+With the [example service](../rpc.md#register-a-procedure) running, use
+`xconn call com.example.greet World --show-transport`. The CLI prints a line such as
+`Connected over quic` to standard error and the call result to standard output.
+
+## Configure trust in Rust
+
+Use `Client::connect(url, realm)` for both async and blocking sessions. Use a
+`quic://` or `https://` URL to require QUIC or WebTransport. Each call opens a new connection.
+
+* Pass a `rustls::ClientConfig` to `Client::with_tls` before connecting to use your own
+  certificate authorities. The client rejects plaintext URLs with this setting.
+  On `xconn://`, both QUIC and Yamux use your TLS configuration, even on loopback.
+* For `https://`, you can instead use `Client::with_certificate_hashes` with one or more
+  SHA-256 certificate hashes, each a 32-byte array. The client rejects empty lists and
+  combinations of hashes and `with_tls` before connecting. The server must use an ECDSA
+  P-256 certificate valid for at most 14 days.
+
 ## Compare
 
 | Transport | Use it for | Address | Byte streams |

@@ -139,22 +139,16 @@ fn blocking_progressive_results() {
 #[cfg(feature = "quic")]
 #[test]
 fn blocking_quic_session() {
-    use xconn_core::sync::quic::{Connection, Listener};
+    use xconn_core::sync::quic::Listener;
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let listener = Listener::bind(&router, "127.0.0.1:0".parse().unwrap()).unwrap();
-    let connection =
-        Connection::connect(listener.local_addr(), "localhost", listener.client_config().unwrap()).unwrap();
-    let session = connection
-        .open_session(
-            "realm",
-            Box::new(Codec::Json),
-            Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
-        )
+    let session = Client::default()
+        .connect(&format!("quic://{}", listener.local_addr()), "realm")
         .unwrap();
+    assert_eq!(session.transport(), Some("quic"));
     assert!(session.connected());
     session.leave().unwrap();
-    connection.close();
     listener.close();
     router.close();
 }
@@ -182,25 +176,16 @@ fn blocking_client_connects_to_an_xconn_url() {
 #[cfg(feature = "webtransport")]
 #[test]
 fn blocking_webtransport_session() {
-    use xconn_core::sync::webtransport::{Connection, Listener};
+    use xconn_core::sync::webtransport::Listener;
     let router = Router::new();
     router.add_realm("realm", RealmConfig::default()).unwrap();
     let listener = Listener::bind(&router, "127.0.0.1:0".parse().unwrap()).unwrap();
-    let connection = Connection::connect(
-        &format!("https://{}", listener.local_addr()),
-        listener.client_config().unwrap(),
-    )
-    .unwrap();
-    let session = connection
-        .open_session(
-            "realm",
-            Box::new(Codec::Json),
-            Box::new(wampproto::authenticators::anonymous::AnonymousAuthenticator::default()),
-        )
+    let session = Client::default()
+        .connect(&format!("https://{}", listener.local_addr()), "realm")
         .unwrap();
+    assert_eq!(session.transport(), Some("webtransport"));
     assert!(session.connected());
     session.leave().unwrap();
-    connection.close();
     listener.close();
     router.close();
 }

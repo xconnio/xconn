@@ -1,39 +1,8 @@
 use super::{
-    session::{Session, block_on},
+    session::block_on,
     stream::{AuthenticatedStream, Stream},
 };
-use crate::{Error, Serializer};
-
-pub struct Connection {
-    inner: crate::webtransport::Connection,
-}
-
-impl Connection {
-    pub fn connect(url: &str, config: crate::webtransport::ClientConfig) -> Result<Self, crate::Error> {
-        block_on(crate::webtransport::Connection::connect(url, config)).map(|inner| Self { inner })
-    }
-
-    pub fn open_session(
-        &self,
-        realm: &str,
-        serializer: Box<dyn Serializer>,
-        auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
-    ) -> Result<Session, Error> {
-        block_on(self.inner.open_session(realm, serializer, auth)).map(Session::from_async)
-    }
-
-    pub fn open_raw(&self) -> Result<Stream, Error> {
-        block_on(self.inner.open_raw()).map(|stream| Stream(Box::new(stream)))
-    }
-
-    pub fn accept_raw(&self) -> Result<Stream, Error> {
-        block_on(self.inner.accept_raw()).map(|stream| Stream(Box::new(stream)))
-    }
-
-    pub fn close(&self) {
-        self.inner.close();
-    }
-}
+use crate::Error;
 
 pub struct Listener {
     inner: crate::webtransport::Listener,
@@ -47,10 +16,6 @@ impl Listener {
 
     pub fn local_addr(&self) -> std::net::SocketAddr {
         self.inner.local_addr
-    }
-
-    pub fn client_config(&self) -> Result<crate::webtransport::ClientConfig, Error> {
-        self.inner.client_config()
     }
 
     pub fn accept_raw(&self) -> Option<AuthenticatedStream> {

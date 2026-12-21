@@ -31,35 +31,27 @@ enum Transport<'a> {
     Tcp(yamux::Handshake, Result<PendingQuic<'a>, Error>),
 }
 
+/// Connect to an `xconn://host[:port]` URL and join `realm`. `tls` decides which server
+/// certificates to trust, on UDP and on TCP; without it, the default trust applies.
 pub(crate) async fn connect_uri(
     uri: &str,
     realm: &str,
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
-) -> Result<Session, Error> {
-    let host = Uri::parse(uri)?.host()?.to_owned();
-    connect_with_tls(uri, realm, serializer, auth, tls::client_config(&host)?).await
-}
-
-/// Connect to an `xconn://host[:port]` URL and join `realm`, trusting the server certificates
-/// that `tls` trusts, on UDP and on TCP.
-pub async fn connect_with_tls(
-    uri: &str,
-    realm: &str,
-    serializer: Box<dyn Serializer>,
-    auth: Box<dyn ClientAuthenticator + Send + Sync>,
-    tls: rustls::ClientConfig,
+    tls: Option<rustls::ClientConfig>,
 ) -> Result<Session, Error> {
     let parsed = Uri::parse(uri)?;
-    if parsed.scheme != "xconn" {
-        return Err(Error::new(format!("expected an xconn:// URL: {uri}")));
-    }
     if !matches!(parsed.path, "" | "/") {
         return Err(Error::new(format!("an xconn:// URL has no path: {uri}")));
     }
     let host = parsed.host()?;
+    let allow_plaintext = tls.is_none() && tls::is_loopback(host);
+    let tls = match tls {
+        Some(tls) => tls,
+        None => tls::client_config(host)?,
+    };
     let port = parsed.port.unwrap_or(DEFAULT_PORT);
-    match connect(host, port, tls, serializer.codec()).await? {
+    match connect(host, port, tls, allow_plaintext, serializer.codec()).await? {
         Transport::Quic(connection) => connection.open_session(realm, serializer, auth).await,
         Transport::Tcp(handshake, quic) => {
             let retry = auth.clone_box();
@@ -87,6 +79,7 @@ async fn connect<'a>(
     host: &'a str,
     port: u16,
     tls: rustls::ClientConfig,
+    allow_plaintext: bool,
     codec: Codec,
 ) -> Result<Transport<'a>, Error> {
     let mut quic: PendingQuic<'a> = Box::pin(quic::Connection::connect_host(host, port, tls.clone()));
@@ -98,7 +91,7 @@ async fn connect<'a>(
         _ = tokio::time::sleep(FALLBACK_DELAY) => None,
     };
 
-    let tcp = tcp(host, port, Arc::new(tls), codec);
+    let tcp = tcp(host, port, Arc::new(tls), allow_plaintext, codec);
     if let Some(quic_error) = quic_error {
         return match tcp.await {
             Ok(handshake) => Ok(Transport::Tcp(handshake, Err(quic_error))),
@@ -124,16 +117,22 @@ async fn connect<'a>(
     }
 }
 
-/// Yamux on TCP, with TLS. A loopback host also tries plaintext, the default for a local
+/// Yamux on TCP, with TLS. With default trust, a loopback host also tries plaintext, the default for a local
 /// router, when the TLS handshake fails. TLS goes first because its handshake gets an answer.
-async fn tcp(host: &str, port: u16, tls: Arc<rustls::ClientConfig>, codec: Codec) -> Result<yamux::Handshake, Error> {
+async fn tcp(
+    host: &str,
+    port: u16,
+    tls: Arc<rustls::ClientConfig>,
+    allow_plaintext: bool,
+    codec: Codec,
+) -> Result<yamux::Handshake, Error> {
     let stream = tcp_stream(host, port).await?;
     let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_owned())
         .map_err(|e| Error::new(e.to_string()))?;
     let secure = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await;
     match secure {
         Ok(stream) => yamux::handshake(Box::new(stream), codec).await,
-        Err(_) if tls::is_loopback(host) => yamux::handshake(Box::new(tcp_stream(host, port).await?), codec).await,
+        Err(_) if allow_plaintext => yamux::handshake(Box::new(tcp_stream(host, port).await?), codec).await,
         Err(error) => Err(Error::new(error.to_string())),
     }
 }

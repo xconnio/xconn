@@ -34,6 +34,7 @@ func TestQUICListenerServesURLSessions(t *testing.T) {
 	session, err := xconn.ConnectAnonymous(ctx, "quic://"+listener.Address, "quic")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
+	require.Equal(t, "quic", session.Transport())
 
 	require.NoError(
 		t,

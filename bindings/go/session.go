@@ -40,6 +40,7 @@ type Session struct {
 	goodBye          *GoodBye
 	cancel           context.CancelFunc
 	handle           uint64
+	transport        string
 	details          *SessionDetails
 	mu               sync.Mutex
 	callbacks        map[uint64]handler
@@ -56,6 +57,7 @@ func newSession(ctx context.Context, fields map[string]any, callbacks ...*foreig
 		connectionHandle: optionalNativeUint(fields["connection"]),
 		cancel:           cancel,
 		handle:           nativeUint64(fields["handle"]),
+		transport:        stringField(fields, "transport"),
 		details: NewSessionDetails(
 			nativeUint64(fields["session_id"]),
 			stringField(fields, "realm"),

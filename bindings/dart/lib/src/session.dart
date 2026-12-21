@@ -79,7 +79,8 @@ class Session {
   }
 
   Session.fromNative(Map<String, dynamic> response, {HostCallbacks? callbacks, Future<void> Function()? closeBase})
-    : _handle = response["handle"] as int,
+    : transport = response["transport"] as String?,
+      _handle = response["handle"] as int,
       _id = response["session_id"] as int {
     _cleanup = _SessionCleanup(_handle, callbacks, closeBase);
     _finalizer.attach(this, _cleanup, detach: this);
@@ -93,6 +94,7 @@ class Session {
   late final _SessionCleanup _cleanup;
   final int _handle;
   final int _id;
+  final String? transport;
   late final Future<void> _reader;
   final _invocations = <int, Invocation>{};
   final _offered = Expando<int>();

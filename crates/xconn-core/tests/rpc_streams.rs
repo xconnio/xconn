@@ -6,7 +6,8 @@ use xconn_core::{
     Codec, Result as RpcResult,
     wampproto::authenticators::anonymous::AnonymousAuthenticator,
     {
-        quic::{Connection, Listener},
+        Client,
+        quic::Listener,
         router::{RealmConfig, Router},
     },
 };
@@ -19,15 +20,8 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
         let listener = Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let backend = Connection::connect(listener.local_addr, "localhost", listener.client_config().unwrap())
-            .await
-            .unwrap();
-        let service = backend
-            .open_session(
-                "example",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let service = Client::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
+            .connect(&format!("quic://{}", listener.local_addr), "example")
             .await
             .unwrap();
         let registered = service
@@ -42,15 +36,8 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
             .await
             .unwrap();
         assert!(registered.error.is_none());
-        let client = Connection::connect(listener.local_addr, "localhost", listener.client_config().unwrap())
-            .await
-            .unwrap();
-        let caller = client
-            .open_session(
-                "example",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let caller = Client::new(Box::new(Codec::Json), Box::new(AnonymousAuthenticator::default()))
+            .connect(&format!("quic://{}", listener.local_addr), "example")
             .await
             .unwrap();
         let (reference, mut outgoing) = caller.offer_stream().await.unwrap();
@@ -71,8 +58,6 @@ async fn rust_invocation_opens_the_stream_at_its_argument_index() {
         drop(writer.await.unwrap());
         caller.close().await.unwrap();
         service.close().await.unwrap();
-        client.close();
-        backend.close();
         listener.close();
         router.close();
     })

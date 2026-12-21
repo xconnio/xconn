@@ -1,34 +1,28 @@
-use crate::common::types::{Codec, Error, Serializer};
+use crate::common::types::{Error, Serializer};
 use crate::sync::session::Session;
 
-use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
 
-pub struct Client {
-    serializer: Box<dyn Serializer>,
-    authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
-}
+#[derive(Default)]
+pub struct Client(crate::client::Client);
 
 impl Client {
     pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
-        Self {
-            serializer,
-            authenticator,
-        }
+        Self(crate::client::Client::new(serializer, authenticator))
+    }
+
+    /// See [`crate::client::Client::with_tls`].
+    pub fn with_tls(self, tls: rustls::ClientConfig) -> Self {
+        Self(self.0.with_tls(tls))
+    }
+
+    /// See [`crate::client::Client::with_certificate_hashes`].
+    pub fn with_certificate_hashes(self, hashes: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        Self(self.0.with_certificate_hashes(hashes))
     }
 
     pub fn connect(self, uri: &str, realm: &str) -> Result<Session, Error> {
-        super::session::block_on(crate::client::Client::new(self.serializer, self.authenticator).connect(uri, realm))
-            .map(Session::from_async)
-    }
-}
-
-impl Default for Client {
-    fn default() -> Self {
-        Self {
-            serializer: Box::new(Codec::MsgPack),
-            authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
-        }
+        super::session::block_on(self.0.connect(uri, realm)).map(Session::from_async)
     }
 }
 

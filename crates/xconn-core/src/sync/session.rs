@@ -238,6 +238,11 @@ impl Session {
         self.inner.details()
     }
 
+    /// See [`crate::session::Session::transport`].
+    pub fn transport(&self) -> Option<&'static str> {
+        self.inner.transport()
+    }
+
     pub fn wait_disconnect(&self) {
         block_on(self.inner.wait_disconnect())
     }
