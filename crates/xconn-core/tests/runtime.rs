@@ -467,6 +467,43 @@ async fn only_the_router_uses_wamp_uris() {
 }
 
 #[tokio::test]
+async fn malformed_uris_are_refused() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        for (uri, policy, valid) in [
+            ("com.a-b_1.ünï", "exact", true),
+            ("", "exact", false),
+            ("a b", "exact", false),
+            ("a.#b", "exact", false),
+            ("a..b", "exact", false),
+            ("a.b.", "exact", false),
+            ("a.b.", "prefix", true),
+            ("a. b", "prefix", false),
+            ("a..b", "wildcard", true),
+            ("a..#", "wildcard", false),
+        ] {
+            let register = session
+                .register(uri, |_| async { RpcResult::default() })
+                .option("match", policy);
+            let subscribe = session.subscribe(uri, |_| async {}).option("match", policy);
+            let mut errors = vec![register.await.unwrap().error, subscribe.await.unwrap().error];
+            if policy == "exact" {
+                let publish = session.publish(uri).option("acknowledge", true);
+                errors.push(publish.await.unwrap().unwrap().error);
+                errors.push(session.call(uri).await.unwrap().error);
+            }
+            for error in errors {
+                let expected = (!valid).then(|| "wamp.error.invalid_uri".to_owned());
+                assert_eq!(error.map(|e| e.uri), expected, "{policy} {uri:?}");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn session_meta_api_leaves_out_the_routers_own_sessions() {
     bounded(async {
         let router = Router::new();
