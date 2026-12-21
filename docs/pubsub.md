@@ -177,6 +177,9 @@ Start this first. It keeps running and prints each event:
 
     Run it with `node --import ./setup.mjs subscriber.mjs`.
 
+Topics below `wamp.` are reserved for the router. You can subscribe to them, but publishing to one is
+not authorized.
+
 ## Publish an event
 
 Run this in another terminal. The subscriber prints `News: XConn is running`:

@@ -423,6 +423,50 @@ async fn session_meta_api_queries_events_and_kill() {
 }
 
 #[tokio::test]
+async fn only_the_router_uses_wamp_uris() {
+    bounded(async {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let session = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+        let denied = Some("wamp.error.not_authorized".to_owned());
+
+        for (uri, policy) in [
+            ("wamp.session.count", "exact"),
+            ("wamp.", "prefix"),
+            ("wamp", "prefix"),
+            ("wamp..count", "wildcard"),
+        ] {
+            let reply = session
+                .register(uri, |_| async { RpcResult::default() })
+                .option("match", policy)
+                .await
+                .unwrap();
+            assert_eq!(reply.error.map(|e| e.uri), denied, "{policy} {uri}");
+        }
+        let publish = async |topic: &str| {
+            let reply = session.publish(topic).option("acknowledge", true).await.unwrap();
+            reply.unwrap().error.map(|e| e.uri)
+        };
+        assert_eq!(publish("wamp.session.on_leave").await, denied);
+        assert_eq!(publish("wampum.session").await, None);
+
+        // A pattern that also matches reserved URIs answers only the others.
+        for (uri, policy) in [("", "prefix"), (".session.count", "wildcard")] {
+            let reply = session
+                .register(uri, |_| async { RpcResult::default() })
+                .option("match", policy)
+                .await
+                .unwrap();
+            assert!(reply.error.is_none(), "{policy} {uri}");
+        }
+        assert!(session.call("app.session.count").await.unwrap().error.is_none());
+        let reply = session.call("wamp.session.count").await.unwrap();
+        assert_eq!(reply.error.unwrap().uri, "wamp.error.no_such_procedure");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn session_meta_api_leaves_out_the_routers_own_sessions() {
     bounded(async {
         let router = Router::new();
