@@ -35,7 +35,7 @@ fn serializers() -> Vec<Box<dyn Serializer>> {
 #[tokio::test]
 async fn client_router_matrix() {
     bounded(async {
-        for transport in ["memory", "ws", "rs"] {
+        for (transport, expected) in [("memory", None), ("ws", Some("websocket")), ("rs", Some("rawsocket"))] {
             for serializer in serializers() {
                 let router = Router::new();
                 router.add_realm("realm", RealmConfig::default()).unwrap();
@@ -66,6 +66,7 @@ async fn client_router_matrix() {
                 };
                 let callee = connect().await;
                 let caller = connect().await;
+                assert_eq!(caller.transport(), expected);
                 if transport != "memory" {
                     caller.ping(Duration::from_secs(1)).await.unwrap();
                 }

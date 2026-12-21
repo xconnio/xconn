@@ -198,7 +198,7 @@ impl WebRTCSession {
                 auth,
             )
             .await?;
-            let session = Session::new(details, peer, serializer.clone());
+            let session = Session::new(details, peer, serializer.clone()).with_transport("webrtc");
             Ok(Self {
                 session,
                 connection,

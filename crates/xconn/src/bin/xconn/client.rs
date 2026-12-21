@@ -27,6 +27,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Args)]
 pub struct Connection {
+    /// Print the selected transport to standard error.
+    #[arg(long)]
+    show_transport: bool,
     /// Router URL.
     #[arg(long, default_value = "xconn://localhost:8080")]
     url: String,
@@ -342,6 +345,11 @@ async fn run_session(
         _ = stop.changed() => return Ok(None),
     };
     let connected = timed.then(Instant::now);
+    if connection.show_transport
+        && let Some(transport) = session.transport()
+    {
+        eprintln!("Connected over {transport}");
+    }
     let result = tokio::select! {
         Some(error) = output_errors.recv() => Err(error.into()),
         result = execute(&session, operation, &output_error) => result,

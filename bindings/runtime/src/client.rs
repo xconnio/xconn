@@ -149,14 +149,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                     .await
             }
             .map_err(|e| e.to_string())?;
-            let details = HashMap::from([
-                ("session_id".into(), Value::Int(s.details().id())),
-                ("authid".into(), Value::Str(s.details().authid())),
-                ("authrole".into(), Value::Str(s.details().auth_role())),
-                ("realm".into(), Value::Str(s.details().realm())),
-                ("authmethod".into(), Value::Str(s.details().auth_method().into())),
-                ("authextra".into(), Value::Dict(s.details().auth_extra().clone())),
-            ]);
+            let details = crate::values::connected_fields(&s);
             Ok(Output::resource(
                 Resource::Session({
                     let session = Arc::new(ForeignSession::new(s));

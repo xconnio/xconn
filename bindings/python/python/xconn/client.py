@@ -57,6 +57,7 @@ class Session:
         self._disconnect_callbacks = []
         self._host_callbacks = callbacks
         self._handle = response["handle"]
+        self.transport = response.get("transport")
         self.details = SessionDetails(
             response["session_id"], response["authid"], response["authrole"], response.get("realm", "")
         )

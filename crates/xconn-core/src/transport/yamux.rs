@@ -188,7 +188,7 @@ impl Peer for SessionPeer {
 }
 
 /// Join WAMP over an ordered byte transport, including a TLS or Unix stream.
-pub async fn connect(
+pub(crate) async fn connect(
     stream: BoxStream,
     realm: &str,
     serializer: Box<dyn Serializer>,
@@ -237,7 +237,7 @@ impl Handshake {
             peer,
             connection: connection.clone(),
         });
-        let session = Session::new(details, peer, serializer);
+        let session = Session::new(details, peer, serializer).with_transport("yamux");
         #[cfg(feature = "rpc-streams")]
         let session = session.with_streams(crate::stream_ids::Streams::client(
             connection.opener(false),
@@ -288,6 +288,7 @@ pub(crate) async fn connect_uri(
     realm: &str,
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
+    tls: Option<rustls::ClientConfig>,
 ) -> Result<Session, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let stream: BoxStream = match uri.scheme {
@@ -305,7 +306,10 @@ pub(crate) async fn connect_uri(
                 .map_err(|e| Error::new(e.to_string()))?;
             stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
             if uri.scheme == "yamuxs" {
-                let tls = crate::common::tls::client_config(host)?;
+                let tls = match tls {
+                    Some(tls) => tls,
+                    None => crate::common::tls::client_config(host)?,
+                };
                 let name =
                     rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| Error::new(e.to_string()))?;
                 Box::new(

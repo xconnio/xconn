@@ -4119,6 +4119,7 @@ dependencies = [
  "url",
  "uuid",
  "wampproto",
+ "wtransport",
  "xconn-core",
  "xconn-iam",
  "xconn-webrtc",

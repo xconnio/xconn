@@ -49,6 +49,7 @@ export async function exerciseWebTransport(api, ByteStream, peer, variant) {
                 : [new api.JSONSerializer(), new api.CBORSerializer(), new api.MsgPackSerializer()];
         for (const serializer of serializers) {
             const session = await api.connect(peer.webtransport, "realm", { ...options, serializer });
+            check(session.transport === "webtransport", "expected WebTransport");
             sessions.push(session);
             await exerciseRPCStreams(session);
             const large = "x".repeat(200000);

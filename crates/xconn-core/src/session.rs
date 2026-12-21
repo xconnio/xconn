@@ -176,6 +176,7 @@ pub struct Session {
     disconnected: watch::Receiver<bool>,
     _task: Arc<Task>,
     executor: tokio::runtime::Handle,
+    transport: Option<&'static str>,
 }
 
 impl std::fmt::Debug for Session {
@@ -568,6 +569,18 @@ impl Session {
 
     pub fn details(&self) -> &SessionDetails {
         &self.details
+    }
+
+    /// The transport this session connected over: `websocket`, `rawsocket`, `yamux`, `quic`,
+    /// `webtransport` or `webrtc`. `None` for a session in the router's process or on a custom peer.
+    pub fn transport(&self) -> Option<&'static str> {
+        self.transport
+    }
+
+    /// Record the transport this session connected over, as [`Session::transport`] reports it.
+    pub fn with_transport(mut self, transport: &'static str) -> Self {
+        self.transport = Some(transport);
+        self
     }
 
     pub fn send(&self, msg: &dyn Message) -> impl Future<Output = Result<(), Error>> + Send + '_ {

@@ -6,7 +6,7 @@ use crate::{
     callbacks::{authenticator, codec, server_authentication},
     resources::{ForeignSession, Output, Resource as BridgeResource, get_resource, get_router, get_session},
     runtime,
-    values::{duration_field, handle_field, request_options, session_fields, string_field},
+    values::{connected_fields, duration_field, handle_field, request_options, string_field},
 };
 use peer::ManagedPeer;
 use std::{collections::HashMap, sync::Arc};
@@ -220,7 +220,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             .map_err(|e| e.to_string())?;
             let output = Output::resource(
                 BridgeResource::Session(Arc::new(ForeignSession::new(session.session.clone()))),
-                session_fields(session.details()),
+                connected_fields(&session.session),
             );
             Ok(output.with_resource(
                 "connection",
@@ -239,7 +239,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 .map_err(|e| e.to_string())?;
             Ok(Output::resource(
                 BridgeResource::Session(Arc::new(ForeignSession::new(session.session.clone()))),
-                session_fields(session.details()),
+                connected_fields(&session.session),
             ))
         }
         "webrtc_provider_start" => {

@@ -6,7 +6,7 @@ use crate::{
     resources::{
         ForeignSession, Output, OwnedResource, Resource as BridgeResource, get_resource, get_router, get_session,
     },
-    values::{duration_field, handle_field, session_fields},
+    values::{connected_fields, duration_field, handle_field},
 };
 use std::{collections::HashMap, sync::Arc};
 use xconn_webrtc::wamp::WebRTCSession;
@@ -68,7 +68,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                             .unwrap_or(""),
                     ) {
                         Some(direct) => {
-                            let mut fields = session_fields(direct.session.details());
+                            let mut fields = connected_fields(&direct.session);
                             fields.insert("handle".into(), Value::UInt(direct.view.handle()));
                             fields
                         }

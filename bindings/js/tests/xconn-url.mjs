@@ -4,6 +4,7 @@ import { check, rejects } from "./helpers.mjs";
 export async function exerciseXConnURL(api, uri) {
     const address = new URL(uri).host;
     const roundTrip = async (session, procedure) => {
+        check(session.transport === "websocket", "expected WebSocket fallback");
         await session.register(procedure, (inv) => new api.Result(inv.args)).send();
         check((await session.call(procedure).arg(1).send()).args[0] === 1, `${procedure} round trip failed`);
     };

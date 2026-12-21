@@ -42,11 +42,13 @@ interface Subscribed {
 }
 
 export interface SessionOptions {
+    transport?: "websocket" | "webtransport" | "webrtc";
     closeTimeout?: number;
     streamOpener?: MultiplexedStreams;
 }
 
 export class Session {
+    readonly transport: SessionOptions["transport"];
     private readonly ids: RequestIds;
     private readonly pending = new Map<number, Pending>();
     private readonly registrations = new Map<number, Registered>();
@@ -77,6 +79,7 @@ export class Session {
         private readonly base: BaseSession,
         options: SessionOptions = {},
     ) {
+        this.transport = options.transport;
         this.streamOpener = options.streamOpener;
         this.closeTimeout = timeoutValue(options.closeTimeout ?? 10000, "closeTimeout");
         this.ids = new (getNative().RequestIds)();

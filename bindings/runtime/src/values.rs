@@ -6,6 +6,14 @@ use xconn::{
     {requests::CallBuilder, session::Session},
 };
 
+pub(super) fn connected_fields(session: &Session) -> HashMap<String, Value> {
+    let mut fields = session_fields(session.details());
+    if let Some(transport) = session.transport() {
+        fields.insert("transport".into(), Value::Str(transport.into()));
+    }
+    fields
+}
+
 pub(super) fn session_fields(details: &xconn::SessionDetails) -> HashMap<String, Value> {
     HashMap::from([
         ("session_id".into(), Value::Int(details.id())),

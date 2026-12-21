@@ -371,15 +371,40 @@ pub(crate) async fn server_handshake_header(
 }
 
 pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Result<Box<dyn Peer>, Error> {
+    connect_rawsocket_with_tls(uri, serializer, None).await
+}
+
+/// Connect to a RawSocket URL. `tls` decides which server certificates an `rss://` URL trusts;
+/// without it, the system's certificate authorities apply.
+pub(crate) async fn connect_rawsocket_with_tls(
+    uri: &str,
+    serializer: Box<dyn Serializer>,
+    tls: Option<rustls::ClientConfig>,
+) -> Result<Box<dyn Peer>, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let stream: BoxStream = match uri.scheme {
-        "rs" | "tcp" => {
-            let stream =
-                tokio::net::TcpStream::connect((uri.host()?, uri.port.ok_or_else(|| Error::new("missing port"))?))
-                    .await
-                    .map_err(|e| Error::new(e.to_string()))?;
+        "rs" | "tcp" | "rss" => {
+            let host = uri.host()?;
+            let stream = tokio::net::TcpStream::connect((host, uri.port.ok_or_else(|| Error::new("missing port"))?))
+                .await
+                .map_err(|e| Error::new(e.to_string()))?;
             stream.set_nodelay(true).map_err(|e| Error::new(e.to_string()))?;
-            Box::new(stream)
+            if uri.scheme == "rss" {
+                let tls = match tls {
+                    Some(tls) => tls,
+                    None => crate::common::tls::system_config()?,
+                };
+                let name =
+                    rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| Error::new(e.to_string()))?;
+                Box::new(
+                    tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls))
+                        .connect(name, stream)
+                        .await
+                        .map_err(|e| Error::new(e.to_string()))?,
+                )
+            } else {
+                Box::new(stream)
+            }
         }
         #[cfg(unix)]
         "unix" | "unix+rs" => Box::new(

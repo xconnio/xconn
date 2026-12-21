@@ -91,6 +91,8 @@ func (s *Session) publish(
 
 func (s *Session) Leave() error { return s.LeaveContext(context.Background()) }
 
+func (s *Session) Transport() string { return s.transport }
+
 func (s *Session) Details() *SessionDetails { return s.details }
 
 func (s *Session) ID() uint64 { return s.details.ID() }

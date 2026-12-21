@@ -348,6 +348,7 @@ async fn xconn_router_initializes_validates_and_starts() {
         .args([
             "call",
             "echo",
+            "--show-transport",
             "2",
             "--realm",
             "realm1",
@@ -357,6 +358,7 @@ async fn xconn_router_initializes_validates_and_starts() {
         .output()
         .await
         .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "Connected over quic");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     child.kill().await.unwrap();
 }
@@ -897,30 +899,25 @@ async fn assert_udp_shutdown(mut child: tokio::process::Child, stream: xconn::ra
     assert!(child.wait().await.unwrap().success());
 }
 
-fn quic_test_identity(files: &Files) -> quinn::ClientConfig {
-    use xconn::quic::ALPN;
+fn test_client(codec: Codec) -> Client {
+    Client::new(Box::new(codec), Box::new(AnonymousAuthenticator::default()))
+}
 
+fn quic_test_identity(files: &Files) -> rustls::ClientConfig {
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     std::fs::write(files.0.join("cert.pem"), generated.cert.pem()).unwrap();
     std::fs::write(files.0.join("key.pem"), generated.signing_key.serialize_pem()).unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(generated.cert.der().clone()).unwrap();
-    let mut tls =
-        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
-    quinn::ClientConfig::new(std::sync::Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
-    ))
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 #[tokio::test]
 async fn quic_listener_routes_rpc_streams() {
-    use xconn::quic::Connection;
-
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
         let path = files.config("quic", "json");
@@ -931,38 +928,33 @@ async fn quic_listener_routes_rpc_streams() {
         );
         std::fs::write(&path, text).unwrap();
         let (child, address) = start(&path).await;
-        let address = address.parse().unwrap();
-        let a = Connection::connect(address, "localhost", config.clone()).await.unwrap();
-        let b = Connection::connect(address, "localhost", config).await.unwrap();
-        let caller = a
-            .open_session(
-                "realm",
-                Box::new(Codec::Cbor),
-                Box::new(AnonymousAuthenticator::default()),
-            )
-            .await
-            .unwrap();
-        let callee = b
-            .open_session(
-                "realm",
-                Box::new(Codec::Cbor),
-                Box::new(AnonymousAuthenticator::default()),
-            )
-            .await
-            .unwrap();
+        let address: std::net::SocketAddr = address.parse().unwrap();
+        let url = format!("quic://localhost:{}", address.port());
+        let client = |codec| test_client(codec).with_tls(config.clone());
+        let caller = client(Codec::Cbor).connect(&url, "realm").await.unwrap();
+        let callee = client(Codec::Cbor).connect(&url, "realm").await.unwrap();
         assert_rpc_stream(&caller, &callee).await;
-        assert!(
-            a.open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        assert!(client(Codec::Json).connect(&url, "realm").await.is_err());
+
+        // Use the protocol directly to send invalid stream prefixes and inspect GOODBYE.
+        let mut tls = config;
+        tls.alpn_protocols = vec![xconn::quic::ALPN.to_vec()];
+        let config = quinn::ClientConfig::new(std::sync::Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap(),
+        ));
+        let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let connection = endpoint
+            .connect_with(config, address, "localhost")
+            .unwrap()
             .await
-            .is_err()
-        );
-        assert_unassociated_stream_rejected(Box::new(a.open_raw().await.unwrap())).await;
+            .unwrap();
+        let raw = || async {
+            let (send, recv) = connection.open_bi().await.unwrap();
+            Box::new(tokio::io::join(recv, send)) as xconn::rawsocket::BoxStream
+        };
+        assert_unassociated_stream_rejected(raw().await).await;
         #[cfg(unix)]
-        assert_udp_shutdown(child, Box::new(a.open_raw().await.unwrap())).await;
+        assert_udp_shutdown(child, raw().await).await;
         #[cfg(not(unix))]
         {
             let mut child = child;
@@ -977,7 +969,6 @@ async fn quic_listener_routes_rpc_streams() {
 async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate_hash() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -1049,46 +1040,36 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
             .strip_suffix(r#""}"#)
             .unwrap();
         let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
-        let config = || client_config_with_certificate_hashes([hash]);
+        let client = |codec| test_client(codec).with_certificate_hashes([hash]);
         assert!(
-            Connection::connect(endpoint.join("/wrong").unwrap().as_str(), config())
+            client(Codec::Cbor)
+                .connect(endpoint.join("/wrong").unwrap().as_str(), "realm")
                 .await
                 .is_err()
         );
-        let a = Connection::connect(endpoint.as_str(), config()).await.unwrap();
-        let quic_address = listeners[2].1.strip_prefix("quic://").unwrap().parse().unwrap();
-        let b = xconn::quic::Connection::connect(quic_address, "localhost", quic_config)
-            .await
-            .unwrap();
-        let caller = a
-            .open_session(
-                "realm",
-                Box::new(Codec::Cbor),
-                Box::new(AnonymousAuthenticator::default()),
-            )
-            .await
-            .unwrap();
-        let callee = b
-            .open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let caller = client(Codec::Cbor).connect(endpoint.as_str(), "realm").await.unwrap();
+        let port = url::Url::parse(&listeners[2].1).unwrap().port().unwrap();
+        let callee = test_client(Codec::Json)
+            .with_tls(quic_config)
+            .connect(&format!("quic://localhost:{port}"), "realm")
             .await
             .unwrap();
         assert_rpc_stream(&caller, &callee).await;
-        assert!(
-            a.open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
-            .await
-            .is_err()
-        );
-        assert_unassociated_stream_rejected(Box::new(a.open_raw().await.unwrap())).await;
+        assert!(client(Codec::Json).connect(endpoint.as_str(), "realm").await.is_err());
+
+        let config = wtransport::ClientConfig::builder()
+            .with_bind_default()
+            .with_server_certificate_hashes([wtransport::tls::Sha256Digest::new(hash)])
+            .build();
+        let client = wtransport::Endpoint::client(config).unwrap();
+        let connection = client.connect(endpoint.as_str()).await.unwrap();
+        let raw = || async {
+            let (send, recv) = connection.open_bi().await.unwrap().await.unwrap();
+            Box::new(tokio::io::join(recv, send)) as xconn::rawsocket::BoxStream
+        };
+        assert_unassociated_stream_rejected(raw().await).await;
         #[cfg(unix)]
-        assert_udp_shutdown(child, Box::new(a.open_raw().await.unwrap())).await;
+        assert_udp_shutdown(child, raw().await).await;
         #[cfg(not(unix))]
         {
             let mut child = child;
@@ -1103,7 +1084,6 @@ async fn webtransport_routes_rpc_streams_to_quic_using_the_published_certificate
 async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -1154,16 +1134,9 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
             .unwrap();
         let hash: [u8; 32] = STANDARD.decode(encoded).unwrap().try_into().unwrap();
 
-        let native =
-            xconn::quic::Connection::connect(format!("127.0.0.1:{port}").parse().unwrap(), "localhost", quic_config)
-                .await
-                .unwrap();
-        let callee = native
-            .open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let callee = test_client(Codec::Json)
+            .with_tls(quic_config)
+            .connect(&format!("quic://localhost:{port}"), "realm")
             .await
             .unwrap();
         callee
@@ -1171,15 +1144,9 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
             .send()
             .await
             .unwrap();
-        let browser = Connection::connect(&listeners[1].1, client_config_with_certificate_hashes([hash]))
-            .await
-            .unwrap();
-        let caller = browser
-            .open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let caller = test_client(Codec::Json)
+            .with_certificate_hashes([hash])
+            .connect(&listeners[1].1, "realm")
             .await
             .unwrap();
         assert_eq!(
@@ -1196,7 +1163,6 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
 async fn websocket_on_the_webtransport_address_serves_the_certificate_hash() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use xconn::webtransport::{Connection, client_config_with_certificate_hashes};
 
     tokio::time::timeout(Duration::from_secs(15), async {
         let files = Files::new();
@@ -1248,15 +1214,9 @@ async fn websocket_on_the_webtransport_address_serves_the_certificate_hash() {
             .send()
             .await
             .unwrap();
-        let browser = Connection::connect(&listeners[1].1, client_config_with_certificate_hashes([hash]))
-            .await
-            .unwrap();
-        let caller = browser
-            .open_session(
-                "realm",
-                Box::new(Codec::Json),
-                Box::new(AnonymousAuthenticator::default()),
-            )
+        let caller = test_client(Codec::Json)
+            .with_certificate_hashes([hash])
+            .connect(&listeners[1].1, "realm")
             .await
             .unwrap();
         assert_eq!(

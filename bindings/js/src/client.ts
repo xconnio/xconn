@@ -58,7 +58,12 @@ export async function connect(uri: string, realm: string, options: ClientOptions
         return connectWebTransport(uri, realm, options);
     }
 
-    return connectPeer((serializer, signal) => webSocketPeer(uri, serializer, signal, options), realm, options);
+    return connectPeer(
+        (serializer, signal) => webSocketPeer(uri, serializer, signal, options),
+        realm,
+        options,
+        (base, config) => new Session(base, { ...config, transport: "websocket" }),
+    );
 }
 
 async function webSocketPeer(
@@ -113,7 +118,8 @@ function connectWebTransport(uri: string, realm: string, options: ClientOptions)
         },
         realm,
         options,
-        (base, config) => new Session(base, { ...config, streamOpener: streams }),
+        (base, config) =>
+            new Session(base, { ...config, transport: streams ? "webtransport" : "websocket", streamOpener: streams }),
     );
 }
 
@@ -149,7 +155,8 @@ function connectXConn(uri: string, realm: string, options: ClientOptions): Promi
         },
         realm,
         options,
-        (base, config) => new Session(base, { ...config, streamOpener: streams }),
+        (base, config) =>
+            new Session(base, { ...config, transport: streams ? "webtransport" : "websocket", streamOpener: streams }),
     );
 }
 

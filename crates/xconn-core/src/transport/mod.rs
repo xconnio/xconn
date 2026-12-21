@@ -8,7 +8,7 @@ mod multiplex;
 mod udp;
 
 #[cfg(all(feature = "quic", feature = "yamux"))]
-pub mod auto;
+pub(crate) mod auto;
 #[cfg(feature = "quic")]
 pub mod quic;
 #[cfg(all(feature = "quic", feature = "webtransport"))]

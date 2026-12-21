@@ -10,7 +10,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::mpsc,
     task::JoinHandle,
 };
 use wampproto::serializers::codec::Codec;
@@ -24,7 +23,7 @@ type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connecti
 pub(crate) enum Source {
     Endpoint,
     #[cfg(feature = "webtransport")]
-    Routed(mpsc::Receiver<quinn::Connection>),
+    Routed(tokio::sync::mpsc::Receiver<quinn::Connection>),
 }
 
 impl Source {
@@ -43,9 +42,9 @@ impl Source {
     }
 }
 
-pub struct Stream {
-    pub send: quinn::SendStream,
-    pub recv: quinn::RecvStream,
+pub(crate) struct Stream {
+    pub(crate) send: quinn::SendStream,
+    pub(crate) recv: quinn::RecvStream,
 }
 
 impl AsyncRead for Stream {
@@ -73,10 +72,10 @@ impl AsyncWrite for Stream {
 }
 
 #[derive(Clone)]
-pub struct Connection {
+pub(crate) struct Connection {
     #[cfg(feature = "rpc-streams")]
     streams: Arc<crate::stream_ids::Streams>,
-    pub connection: quinn::Connection,
+    connection: quinn::Connection,
     _endpoint: quinn::Endpoint,
 }
 
@@ -96,7 +95,7 @@ fn opener(connection: quinn::Connection, incoming: bool) -> crate::peer::StreamO
 }
 
 impl Connection {
-    pub async fn connect(addr: SocketAddr, name: &str, config: quinn::ClientConfig) -> Result<Self, Error> {
+    pub(crate) async fn connect(addr: SocketAddr, name: &str, config: quinn::ClientConfig) -> Result<Self, Error> {
         let bind = if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
         let mut endpoint = super::udp::endpoint(bind.parse().unwrap(), None).map_err(|e| Error::new(e.to_string()))?;
         endpoint.set_default_client_config(config);
@@ -117,7 +116,7 @@ impl Connection {
     }
 
     /// Connect to `host`, trying up to eight of its addresses at once. `tls` gets the QUIC ALPN.
-    pub async fn connect_host(host: &str, port: u16, mut tls: rustls::ClientConfig) -> Result<Self, Error> {
+    pub(crate) async fn connect_host(host: &str, port: u16, mut tls: rustls::ClientConfig) -> Result<Self, Error> {
         use futures_util::{StreamExt, stream::FuturesUnordered};
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut config = quinn::ClientConfig::new(Arc::new(
@@ -140,22 +139,13 @@ impl Connection {
         Err(last_error.unwrap_or_else(|| Error::new(format!("{host} resolved to no addresses"))))
     }
 
-    pub fn local_addr(&self) -> Result<SocketAddr, Error> {
-        self._endpoint.local_addr().map_err(|e| Error::new(e.to_string()))
-    }
-
     /// Open a transport stream. Write a valid multiplexed prefix before sending data.
-    pub async fn open_raw(&self) -> Result<Stream, Error> {
+    pub(crate) async fn open_raw(&self) -> Result<Stream, Error> {
         let (send, recv) = self.connection.open_bi().await.map_err(|e| Error::new(e.to_string()))?;
         Ok(Stream { send, recv })
     }
 
-    /// Return an error. Unassociated raw streams are reserved.
-    pub async fn accept_raw(&self) -> Result<Stream, Error> {
-        Err(Error::new("raw streams are reserved"))
-    }
-
-    pub async fn open_session(
+    pub(crate) async fn open_session(
         &self,
         realm: &str,
         serializer: Box<dyn Serializer>,
@@ -164,13 +154,14 @@ impl Connection {
         let stream = self.open_raw().await?;
         let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
         let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-        let session = Session::new(details, peer, serializer);
+        let session = Session::new(details, peer, serializer).with_transport("quic");
         #[cfg(feature = "rpc-streams")]
         let session = session.with_streams(self.streams.clone());
         Ok(session)
     }
 
-    pub fn close(&self) {
+    #[cfg(test)]
+    pub(crate) fn close(&self) {
         self.connection.close(0u32.into(), b"");
     }
 }
@@ -182,11 +173,15 @@ pub(crate) async fn connect_uri(
     realm: &str,
     serializer: Box<dyn Serializer>,
     auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+    tls: Option<rustls::ClientConfig>,
 ) -> Result<Session, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let host = uri.host()?;
-    let connection =
-        Connection::connect_host(host, uri.port.unwrap_or(443), crate::common::tls::client_config(host)?).await?;
+    let tls = match tls {
+        Some(tls) => tls,
+        None => crate::common::tls::client_config(host)?,
+    };
+    let connection = Connection::connect_host(host, uri.port.unwrap_or(443), tls).await?;
     connection.open_session(realm, serializer, auth).await
 }
 
@@ -306,21 +301,14 @@ impl Listener {
                         let Some(connection) = connection else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();
-                        let endpoint = incoming.clone();
                         connections.spawn(async move {
                             let Ok(connection) = connection.await else {
                                 return;
                             };
-                            let accepted = Connection {
-                                #[cfg(feature = "rpc-streams")]
-                                streams: crate::stream_ids::Streams::new(opener(connection.clone(),false)),
-                                connection: connection.clone(),
-                                _endpoint: endpoint,
-                            };
                             let transport = crate::router::SessionTransport {
                                 authenticated: None,
                                 #[cfg(feature = "rpc-streams")]
-                                streams: Some(accepted.streams.clone()),
+                                streams: Some(crate::stream_ids::Streams::new(opener(connection.clone(), false))),
                             };
                             let mut streams = tokio::task::JoinSet::new();
 
@@ -363,7 +351,8 @@ impl Listener {
         self.endpoint.close(0u32.into(), b"");
     }
 
-    pub fn client_config(&self) -> Result<quinn::ClientConfig, Error> {
+    #[cfg(test)]
+    pub(crate) fn client_config(&self) -> Result<quinn::ClientConfig, Error> {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(rustls::pki_types::CertificateDer::from(self.certificate.clone()))
