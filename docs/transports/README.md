@@ -14,11 +14,11 @@ through most firewalls and proxies.
 | [RawSocket](rawsocket.md) | Backend services, with less overhead | `rs://` | No |
 | [QUIC](quic.md) | Native apps on mobile or unreliable networks | `host:port` (UDP) | Yes |
 | [WebTransport](webtransport.md) | QUIC features in a browser | `https://` (UDP) | Yes |
-| [WebRTC](webrtc.md) | Direct connections between peers | Set up through a router | Yes |
+| [WebRTC](webrtc.md) | Direct access to an edge router | Set up through a router | Yes |
 | [Yamux](yamux.md) | Byte streams over TCP or Unix sockets | `yamux://`, `yamuxs://` | Yes |
 
 Byte streams let a call carry files or other raw data. See
-[streams as arguments and results](../rpc-streams.md).
+[byte streams](../byte-streams.md).
 
 ## Language support
 
@@ -28,12 +28,12 @@ Byte streams let a call carry files or other raw data. See
 | RawSocket | Yes | Yes | Yes | Yes | No |
 | QUIC | Yes | Yes | Yes | Yes | No |
 | WebTransport | Yes | Yes | Yes | Yes | Browser only |
-| WebRTC | Not published yet | Yes | Yes | Yes | Browser only |
+| WebRTC | `webrtc` feature | Yes | Yes | Yes | Browser only |
 | Yamux | Yes | Yes | No | Yes | No |
 
 ## Router ports
 
-The config from `xconn init` already listens on these:
+The config from `xconn init router` already listens on these:
 
 | Transport | Address |
 | --- | --- |

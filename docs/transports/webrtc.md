@@ -1,11 +1,11 @@
 # WebRTC
 
-WebRTC connects two peers directly, even when both are behind home routers. They find each
-other through a normal router first, which is called signaling. After that, calls go straight
-between them and are always encrypted.
+WebRTC lets a client connect directly to an edge router. First, they exchange
+connection details through a shared hub router. This step is called signaling.
+Once connected, the client sends calls over the encrypted WebRTC connection.
 
-This page sets up each step by hand. To have XConn switch to a direct connection by itself, see
-[managed direct connections](../peer-connections.md).
+This guide sets up the connection manually. For automatic switching between
+hub and direct routes, see [Direct edge connections](../direct-edge-connections.md).
 
 Before you start, [run a router and set up a project](../README.md).
 
@@ -228,7 +228,7 @@ Clients can use Go, Python, Dart or a browser. This prints `Hello, WebRTC!`:
     }
     ```
 
-    This runs in a browser, not in Node.js. Load it from a page with
+    Use the [browser setup](../languages/javascript.md#use-it-in-a-browser) and replace the caller script with
     `<script type="module" src="webrtc.mjs"></script>`. The result appears in the browser console.
 
 ## Connect across networks

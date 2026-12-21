@@ -50,3 +50,18 @@ Stream IDs identify endpoints within a connection. They are predictable and
 do not authenticate a session. All sessions on one connection must trust
 each other, even across realms. Use separate connections for mutually
 untrusted clients. WAMP still authenticates and authorizes each session.
+
+## Native WebRTC carrier
+
+On native Rust and Go WebRTC sessions, each byte stream opens a reliable, ordered SCTP data channel with protocol
+`xconn.rpc.stream.v2`. Its first data bytes carry the same `0x01` prefix and
+variable-length stream ID as the other transports.
+
+Binary packets contain a zero byte followed by up to 16 KiB of data. A single
+`1` byte signals write-side EOF, preserving the reverse direction. Closing a
+channel before receiving EOF produces an I/O error. Unordered and partially
+reliable channels are rejected. Each connection allows up to 64 stream channels,
+with bounded packet queues and 64 KiB duplex buffers.
+
+SCTP has a shared receive window: a paused stream can also stall other data
+channels until its consumer resumes reading.

@@ -1,36 +1,107 @@
-# Reusable services and application ownership
+# Service bridges
 
-Enable `xconn`'s optional `services` feature to use RPC bridging,
-attachment supervision, and endpoint discovery. The separate `crypto` feature
-re-exports portable packet encryption. Ordinary WAMP clients and routers do not
-need either feature.
+Use an RPC bridge when a procedure lives on one router and callers connect
+to another. For example, a gateway can expose a single device procedure
+to a dashboard without giving the dashboard a connection to the device's
+router. To share registrations and subscriptions across a whole realm,
+consider [cluster links](cluster.md).
 
-| Responsibility | Owner |
-| --- | --- |
-| WAMP protocol, clients, routers, transport connections and TLS | XConn |
-| RPC forwarding, cancellation and owned caller-session cleanup | XConn |
-| Attachment retry/backoff and detachment supervision | XConn |
-| Endpoint directory, validation, ownership and presence cleanup | XConn |
-| Packet encryption and key-agreement primitives | XConn |
-| Enrollment protocol and credential issuance/revocation | Application or service provider |
-| Credential storage, machine identifiers, roles and permissions | Application |
-| Shell, files, VPN, UI and operating-system integration | Application |
+```mermaid
+flowchart TD
+    Dashboard --> S[Source router] --> Bridge --> T[Target router] --> Device
+```
 
-Core services impose no product-specific procedure prefix, identity format,
-credential files, enrollment server, or local socket architecture.
-
-Closing a bridge, discovery service or managed peer starts cleanup on its
-original Tokio runtime. Dropping the pending `close()` future stops waiting
-for cleanup. The cleanup continues while the runtime is alive. Await
-`close()` again to wait for completion.
+The bridge registers a procedure on the source and calls it on the target.
+The caller receives the device's reply or application error.
 
 ## RPC bridges
 
-`services::bridge::Bridge` owns forwarding registrations. It can forward
-to a shared target session or use an application-supplied factory that creates
-an owned target session for each disclosed caller. It preserves payloads,
-progressive inputs/results, and WAMP application errors, and propagates call
-cancellation.
+Start the [quickstart router](router.md#start) on port 8080. In a separate
+terminal, start a second router using this local demo file.
+
+```yaml title="target.yaml"
+version: '1'
+listen:
+  websocket: 127.0.0.1:8085
+realms:
+  realm1:
+    anonymous_role: demo
+    roles:
+      demo:
+        - uri: com.example.echo
+          match: exact
+          allow: [call, register]
+```
+
+```sh
+xconn serve -c target.yaml
+```
+
+In another terminal, register the echo service on the target. Stop any
+earlier registration of `com.example.echo` on port 8080 first.
+
+```sh
+xconn register --url ws://127.0.0.1:8085 com.example.echo
+```
+
+In your [Go project](languages/go.md), save the bridge as `bridge/main.go`.
+
+```go title="bridge/main.go"
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+
+    "github.com/xconnio/xconn/bindings/go"
+)
+
+func main() {
+    ctx := context.Background()
+    source, err := xconn.ConnectAnonymous(ctx, "ws://127.0.0.1:8080", "realm1")
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer source.Close()
+
+    target, err := xconn.ConnectAnonymous(ctx, "ws://127.0.0.1:8085", "realm1")
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer target.Close()
+
+    bridge, err := source.Bridge(ctx, xconn.BridgeConfig{
+        Target: target,
+        Routes: []xconn.BridgeRoute{{Procedure: "com.example.echo"}},
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer bridge.Close()
+
+    fmt.Println("Forwarding calls")
+    <-source.Done()
+}
+```
+
+Run `go run ./bridge`. When you see `Forwarding calls`, call the **source**
+router from another terminal.
+
+```sh
+xconn call --url ws://127.0.0.1:8080 com.example.echo hello
+```
+
+The target terminal should show the invocation and the caller should receive
+`hello` in `args`. Stop the bridge with Ctrl+C. Repeating the call on port
+8080 should now return `wamp.error.no_such_procedure`.
+
+## Session ownership
+
+Use a shared target session when all forwarded calls should use the same
+identity. To give each caller its own target session, supply a factory
+(`BridgeConfig.NewSession` in Go). In Rust, enable the `services` feature
+and use `services::bridge::Bridge`.
 
 The application owns the source and shared target sessions. The bridge owns
 sessions created by its factory and closes them when their callers leave.
@@ -38,83 +109,13 @@ Factory mode requires caller disclosure and `wamp.session.on_leave` meta events.
 Explicit `close` waits for cleanup. Dropping the bridge schedules cleanup on its
 original Tokio runtime, which must remain alive for that work to complete.
 
-A forwarded progressive call remains correlated until its source invocation
-finishes writing the final reply or is interrupted. Trailing input chunks cannot
-reopen an already-completed backend invocation. Tests cover this race, independent
-input/results options, and cancellation of the backend handler.
+The bridge forwards [streaming calls](streaming-calls.md)
+and propagates cancellation. Late input cannot reopen a completed call.
 
 With `rpc-streams` enabled, bridges also translate stream arguments/results and
 own byte forwarding across session boundaries. Result streams can outlive the
 final RPC reply; closing the bridge stops its transfers while leaving shared
-sessions open. See [RPC stream forwarding](rpc-streams.md#rpc-bridges).
+sessions open. See [forwarding byte streams](byte-streams.md#rpc-bridges).
 
-## Attachment lifecycle
-
-`services::attachment::supervise` runs application-provided attachment
-cycles with bounded exponential retry backoff. A disconnected established
-attachment resets backoff. A detached outcome returns control to the application
-so it can apply enrollment and credential policy.
-
-Dropping the supervisor future cancels its current cycle or retry wait. A cycle
-must own and release its resources when cancelled. The supervisor does not issue
-credentials or prescribe an enrollment RPC or storage format.
-
-## Endpoint discovery
-
-`DiscoveryService::start(session, prefix, policy)` hosts an in-memory directory
-over ordinary WAMP RPC. It requires an explicit authorization callback. Enable
-caller disclosure and session meta events on the hosting realm; realm permissions
-remain the application's responsibility.
-
-An endpoint is a service, application, or device. A record contains:
-
-- `id`: nonempty string.
-- `addresses`: array of connection hints.
-- `capabilities`: string array.
-- `metadata`: dictionary visible to authorized readers; omit credentials.
-
-| Procedure suffix | Positional arguments | First result argument |
-| --- | --- | --- |
-| `.advertise` | Endpoint record | Normalized endpoint record |
-| `.get` | Endpoint ID | Endpoint record |
-| `.list` | None | Endpoints sorted by ID |
-| `.withdraw` | Endpoint ID | Removed endpoint record |
-
-Every operation applies host policy, including filtering list results per caller.
-Another authid cannot overwrite or withdraw an existing record. Advertisements
-belong to the announcing session and disappear when it leaves. Refreshing a
-record from a new session of the same identity transfers its session ownership.
-
-`DiscoveryClient` provides the Rust client API. Discovery does not authenticate
-an advertised address or connect automatically. The directory currently supports
-queries, not pushed availability subscriptions or persistent storage.
-
-Run the example host:
-
-```sh
-cargo run -p xconn --features services --example discovery
-```
-
-It prints a WebSocket URI and serves realm `example` with prefix `example.peers`.
-Its example policy permits public discovery/advertising; production hosts supply
-their own authorization policy.
-
-## Packet encryption
-
-The optional `crypto` feature exposes `xconn::crypto`. The independent
-[`xconn-crypto`](https://github.com/xconnio/xconn/tree/main/crates/xconn-crypto) crate provides X25519, HKDF-SHA256, and
-ChaCha20-Poly1305 packets for native and browser WASM consumers.
-
-Packets contain `12-byte random nonce || ciphertext || 16-byte tag`. Associated
-data can authenticate application context without transmitting it. Key agreement
-does not authenticate a peer: the application must establish trust in the public
-key. Core does not impose an encrypted-stream handshake, replay policy, or key
-persistence format.
-
-## Managed direct connections
-
-The optional `services::peer::Peer` owns direct connections and retry
-scheduling while borrowing a hub session. Select once before starting an RPC;
-existing calls and streams are never migrated or replayed. Go supplies
-automatic routing through `Client.Connect` and realm-scoped `Session.Expose`. See
-[peer connection APIs and lifecycle](peer-connections.md).
+For reconnection, endpoint discovery, packet encryption and managed
+connections, see [Rust service APIs](service-apis.md).

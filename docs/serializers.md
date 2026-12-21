@@ -11,7 +11,9 @@ MessagePack unless you choose another, and most programs never need to change it
 
 ## Choose a serializer
 
-This program starts a service, then calls it with each serializer in turn:
+[Run a router and set up a project](README.md). Stop the quickstart echo
+service if it is running. This program registers `com.example.echo` itself,
+then calls it with each serializer in turn.
 
 === "Rust"
 

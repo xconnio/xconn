@@ -1,10 +1,10 @@
-# Streaming calls
+# Streaming call reference
 
 Options, cancellation and limits for streaming calls in every language. For complete programs
-to copy, start with the [streaming call examples](progressive-calls.md).
+to copy, start with the [streaming call examples](streaming-calls.md).
 
 WAMP calls these progressive calls, so the option names start with `progressive`. They carry
-ordinary messages. To send raw bytes such as files, use [byte streams](rpc-streams.md).
+ordinary messages. To send raw bytes such as files, use [byte streams](byte-streams.md).
 
 ## Start a call
 

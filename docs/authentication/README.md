@@ -11,15 +11,16 @@ role, and the role decides what it may do.
 | [Challenge Response](wampcra.md) | A secret, which it never sends | The same secret | Passwords |
 | [Cryptosign](cryptosign.md) | A private key, which it never sends | Only the public key | Services and devices |
 
-If you aren't sure, use cryptosign. A copy of the router's config doesn't let anyone log in,
-because it holds no secrets.
+For services and devices, start with Cryptosign. The router stores only
+the public key for that login. Keep the configuration private because it
+can also contain tickets or passwords for other users.
 
 Use TLS (`wss://`) on any network you don't control, whichever method you choose. Without it,
 others can read your messages.
 
 ## Anonymous login
 
-The config that `xconn init` creates also lets clients in without credentials. The other
+The config that `xconn init router` creates also lets clients in without credentials. The other
 examples in these docs rely on that. This line turns it on:
 
 ```yaml
@@ -45,3 +46,5 @@ roles:
 ```
 
 In these examples, `uri: ''` matches everything.
+
+[Try roles and permissions](../permissions.md) with two users and verify which operations the router denies.

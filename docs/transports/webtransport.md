@@ -4,8 +4,7 @@ WebTransport brings QUIC to browsers. It runs over HTTP/3, is always encrypted, 
 byte streams next to your calls. Native programs can use it too, but [QUIC](quic.md) is the
 simpler choice there.
 
-Before you start, [run a router and set up a project](../README.md), then start the
-[RPC service](../rpc.md#register-a-procedure) in any language.
+Before you start, [initialize a router and set up a project](../README.md).
 
 ## Set up the router
 
@@ -23,12 +22,13 @@ restart the router:
       cert_hash_address: 127.0.0.1:8084
 ```
 
-Browsers don't accept the certificate from `xconn init`. The second listener makes a temporary
+Browsers don't accept the certificate from `xconn init router`. The second listener makes a temporary
 one that they do, and shares its fingerprint on port 8084.
 
 ## Connect
 
-This prints `Hello, WebTransport!`:
+After restarting the router, start the [RPC service](../rpc.md#register-a-procedure)
+in any language. The following clients print `Hello, WebTransport!`.
 
 === "Rust"
 
@@ -169,10 +169,10 @@ This prints `Hello, WebTransport!`:
     }
     ```
 
-    This runs in a browser, not in Node.js. Load it from a page with
+    Use the [browser setup](../languages/javascript.md#use-it-in-a-browser) and replace the caller script with
     `<script type="module" src="webtransport.mjs"></script>`. The result appears in the browser console.
 
-For the native programs: the router uses a certificate that `xconn init` made for local use, which your computer
+For the native programs: the router uses a certificate that `xconn init router` made for local use, which your computer
 doesn't trust yet. Set `SSL_CERT_FILE` to the `tls-cert.pem` next to your `xconn.yaml`, only
 for this command. You don't need it for a server with a certificate from a public authority.
 

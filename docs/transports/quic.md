@@ -127,13 +127,13 @@ You open a connection first, then a session on it. This prints `Hello, QUIC!`:
 
     Run it with `SSL_CERT_FILE=/path/to/xconn/tls-cert.pem dart run bin/quic.dart`.
 
-The router uses a certificate that `xconn init` made for local use, which your computer
+The router uses a certificate that `xconn init router` made for local use, which your computer
 doesn't trust yet. Set `SSL_CERT_FILE` to the `tls-cert.pem` next to your `xconn.yaml`, only
 for this command. You don't need it for a server with a certificate from a public authority.
 
 ## Set up the router
 
-The config from `xconn init` already turns QUIC on. QUIC always needs a certificate:
+The config from `xconn init router` already turns QUIC on. QUIC always needs a certificate:
 
 ```yaml
 listen:

@@ -1,8 +1,8 @@
-# Payload parsing
+# Reading payloads
 
 Invocation, Event and Result expose the same strict typed accessors for positional
-and keyword arguments in each language. Lifecycle methods and metadata remain on
-their respective types. Raw argument containers are still available.
+and keyword arguments in each language. Use a strict accessor for required values
+and a defaulting accessor when a fallback is appropriate.
 
 | Type | Python suffix | JS suffix | Dart suffix | Go suffix | Rust suffix |
 | --- | --- | --- | --- | --- | --- |
@@ -84,12 +84,5 @@ Existing optional raw lookup helpers remain available where already provided.
 Host struct/dataclass decoding and generic Dart argAt/kwargAt remain convenience
 APIs outside this typed conversion contract.
 
-The change intentionally removes Python's old Result string/numeric coercions,
-Dart's fractional truncation, and Go's fractional truncation/string-to-bytes
-conversion. Invocation/Event access no longer differs from Result access.
-
-The shared acceptance matrix lives in [tests/payload/cases.json](https://github.com/xconnio/xconn/blob/main/tests/payload/cases.json).
-Each language checks positional/keyword parsing, typed defaults, missing indices
-and keys, binary/container distinctions, 64-bit bounds and non-finite numbers.
-The JS suite runs in Node and Chromium. Rust aliases Invocation and Event to the
-same incoming payload type; one Payload trait also covers Result.
+For example, asking for an integer from `"42"` reports a type error. Send
+the number `42` if the receiver expects an integer.

@@ -1,11 +1,68 @@
 # Event history
 
-A realm can keep recent events so that clients can read them later, as described
-in the WAMP Advanced Profile (Event History). The router announces
-`event_history` in the broker role, and also the `callee` role, when the realm has
-at least one history rule. It does not depend on the session meta API.
+A dashboard that just connected can show the last temperature reading before
+the sensor publishes again. Enable history on the router to keep recent events
+in memory. A [live subscription](pubsub.md) alone only delivers new events.
+
+```mermaid
+sequenceDiagram
+    Sensor->>Router: Publish 21 °C
+    Dashboard->>Router: Get last reading
+    Router-->>Dashboard: Return 21 °C
+    Dashboard->>Router: Subscribe
+    Sensor->>Router: Publish 22 °C
+    Router-->>Dashboard: Live event 22 °C
+```
+
+## Try it locally
+
+Save this as `history.yaml`. The demo lets local clients publish and read
+the last two readings on one topic. It also grants [probe access](probe.md)
+so you can check for live subscribers.
+
+```yaml title="history.yaml"
+version: '1'
+listen:
+  websocket: 127.0.0.1:8083
+realms:
+  realm1:
+    anonymous_role: demo
+    roles:
+      demo:
+        - uri: device.temperature
+          match: exact
+          allow: [publish, history, probe]
+    event_history:
+      rules:
+        - uri: device.temperature
+          max_samples: 2
+```
+
+In one terminal, run `xconn serve -c history.yaml`. In another, publish
+three readings, then ask the router for the retained events.
+
+```sh
+xconn publish --url ws://127.0.0.1:8083 device.temperature 20
+xconn publish --url ws://127.0.0.1:8083 device.temperature 21
+xconn publish --url ws://127.0.0.1:8083 device.temperature 22
+xconn call --url ws://127.0.0.1:8083 io.xconn.history device.temperature
+```
+
+Look for `21` and `22` in the event arguments, oldest first. The third
+publication displaced the first. Stop the router with Ctrl+C to clear the
+history.
+
+To expire readings after an hour, add `max_age_secs: 3600` beside
+`max_samples`. See the [YAML settings](router-settings.md#event-history)
+for the per-topic and per-realm limits.
+
+## Configure an embedded Rust router
+
+This fragment adds a realm to an existing `router`. It keeps the latest
+temperature and up to an hour of telemetry, capped at 100 events per topic.
 
 ```rust
+use std::time::Duration;
 use xconn::router::{EventHistory, HistoryRule, RealmConfig};
 
 let config = RealmConfig {
@@ -39,23 +96,16 @@ needs its room.
 
 ## Memory budget
 
-A pattern rule keeps a separate history for every topic it matches, so even
-`max_samples(1)` can keep an event for each of many topics. `max_bytes` bounds
-the whole realm's history, 16 MiB by default. It counts each stored topic's
-name once. Each event contributes its fixed record size, retained payload,
-disclosed publisher identity and identity filters. The budget counts encoded
-bytes for encoded payloads and the size of the values for decoded payloads.
-For encoded JSON messages, this includes the two array brackets retained for decoding.
-It excludes spare container capacity, allocator and index overhead.
-For encoded publications, history copies only the payload. The router can
-release the original frame and cached decoded values after live delivery.
+The default budget is 16 MiB per realm. A prefix rule can match thousands
+of topics, each with its own sample limit. Set `event_history.max_bytes`
+to bound the total. This budget covers topic names, event records, retained
+payloads, disclosed publisher identities and filters. Allow extra process
+memory for indexes and allocation overhead.
 
-When an event pushes the realm over its budget, the oldest events of the realm
-are dropped, by publication, whatever their topic, until it fits again. A topic
-whose last event is dropped is removed and its name no longer counts. An event
-that does not fit the budget by itself, with its topic name, is not kept, and
-nothing else is dropped for it, so the topic's earlier events are still
-returned.
+When a new event exceeds the remaining budget, the router evicts the oldest
+events across all topics until it fits. If the event and its topic name
+cannot fit even in an empty history, the router skips the event and leaves
+earlier readings intact.
 
 ## Reading the history
 

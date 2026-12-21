@@ -8,31 +8,58 @@ Before you start, [run a router and set up a project](README.md). Pick your lang
 example below and the others switch with it. Services and clients work across languages, so
 you can run each side in a different one.
 
+For Rust and Python, choose **Async** or **Blocking** and save only that version
+of each file. [Blocking Rust](languages/rust.md#install) needs the `sync` feature.
+Async Python uses [asyncio](languages/python.md#use-asyncio).
+
 ## Subscribe to a topic
 
 Start this first. It keeps running and prints each event:
 
 === "Rust"
 
-    ```rust title="src/bin/subscriber.rs"
-    use xconn::Payload;
-    use xconn::client::connect_anonymous;
-    use xconn::types::Event;
+    === "Async"
 
-    async fn on_news(event: Event) {
-        println!("News: {}", event.arg_str_or(0, ""));
-    }
+        ```rust title="src/bin/subscriber.rs"
+        use xconn::Payload;
+        use xconn::client::connect_anonymous;
+        use xconn::types::Event;
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
-        session.subscribe("com.example.news", on_news).await?;
+        async fn on_news(event: Event) {
+            println!("News: {}", event.arg_str_or(0, ""));
+        }
 
-        println!("Waiting for events");
-        session.wait_disconnect().await;
-        Ok(())
-    }
-    ```
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+            session.subscribe("com.example.news", on_news).await?;
+
+            println!("Waiting for events");
+            session.wait_disconnect().await;
+            Ok(())
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/subscriber.rs"
+        use xconn::Payload;
+        use xconn::sync::client::connect_anonymous;
+        use xconn::types::Event;
+
+        fn on_news(event: Event) {
+            println!("News: {}", event.arg_str_or(0, ""));
+        }
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+            session.subscribe("com.example.news", on_news).send()?;
+
+            println!("Waiting for events");
+            session.wait_disconnect();
+            Ok(())
+        }
+        ```
 
     Run it with `cargo run --bin subscriber`.
 
@@ -73,19 +100,46 @@ Start this first. It keeps running and prints each event:
 
 === "Python"
 
-    ```python title="subscriber.py"
-    from xconn import Client, Event
+    === "Async"
+
+        ```python title="subscriber.py"
+        import asyncio
+
+        from xconn import AsyncClient, Event
 
 
-    def on_news(event: Event) -> None:
-        print("News:", event.arg_str(0))
+        async def on_news(event: Event) -> None:
+            print("News:", event.arg_str(0))
 
 
-    with Client().connect("ws://localhost:8080", "realm1") as session:
-        session.subscribe("com.example.news", on_news).send()
-        print("Waiting for events")
-        session.run_forever()
-    ```
+        async def main() -> None:
+            disconnected = asyncio.Event()
+            async with await AsyncClient().connect(
+                "ws://localhost:8080", "realm1", disconnect_callback=disconnected.set
+            ) as session:
+                await session.subscribe("com.example.news", on_news)
+                print("Waiting for events")
+                await disconnected.wait()
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="subscriber.py"
+        from xconn import Client, Event
+
+
+        def on_news(event: Event) -> None:
+            print("News:", event.arg_str(0))
+
+
+        with Client().connect("ws://localhost:8080", "realm1") as session:
+            session.subscribe("com.example.news", on_news).send()
+            print("Waiting for events")
+            session.run_forever()
+        ```
 
     Run it with `uv run subscriber.py`.
 
@@ -129,23 +183,44 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
 === "Rust"
 
-    ```rust title="src/bin/publisher.rs"
-    use xconn::client::connect_anonymous;
+    === "Async"
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
+        ```rust title="src/bin/publisher.rs"
+        use xconn::client::connect_anonymous;
 
-        session
-            .publish("com.example.news")
-            .arg("XConn is running")
-            .option("acknowledge", true)
-            .await?;
-        println!("Published");
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1").await?;
 
-        session.leave().await
-    }
-    ```
+            session
+                .publish("com.example.news")
+                .arg("XConn is running")
+                .option("acknowledge", true)
+                .await?;
+            println!("Published");
+
+            session.leave().await
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/publisher.rs"
+        use xconn::sync::client::connect_anonymous;
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_anonymous("ws://localhost:8080", "realm1")?;
+
+            session
+                .publish("com.example.news")
+                .arg("XConn is running")
+                .option("acknowledge", true)
+                .send()?;
+            println!("Published");
+
+            session.leave()
+        }
+        ```
 
     Run it with `cargo run --bin publisher`.
 
@@ -182,13 +257,32 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
 === "Python"
 
-    ```python title="publisher.py"
-    from xconn import Client
+    === "Async"
 
-    with Client().connect("ws://localhost:8080", "realm1") as session:
-        session.publish("com.example.news").arg("XConn is running").option("acknowledge", True).send()
-        print("Published")
-    ```
+        ```python title="publisher.py"
+        import asyncio
+
+        from xconn import AsyncClient
+
+
+        async def main() -> None:
+            async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
+                await session.publish("com.example.news").arg("XConn is running").option("acknowledge", True)
+                print("Published")
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="publisher.py"
+        from xconn import Client
+
+        with Client().connect("ws://localhost:8080", "realm1") as session:
+            session.publish("com.example.news").arg("XConn is running").option("acknowledge", True).send()
+            print("Published")
+        ```
 
     Run it with `uv run publisher.py`.
 

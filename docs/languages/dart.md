@@ -11,7 +11,7 @@ cd demo
 dart pub add xconn
 ```
 
-In a Flutter app:
+In an existing Flutter app, use this command instead.
 
 ```sh
 flutter pub add xconn
@@ -41,7 +41,7 @@ Windows and Intel Macs aren't supported yet.
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Streaming calls](../progressive-calls.md)
+- [Streaming calls](../streaming-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [QUIC, WebTransport and WebRTC in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#quic)

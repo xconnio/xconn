@@ -12,7 +12,7 @@ cd demo
 uv add xconn
 ```
 
-Run programs with `uv run caller.py`.
+Run the [RPC caller](../rpc.md#call-it) with `uv run caller.py` after saving it.
 
 Or use pip in a virtual environment, and run programs with `python caller.py`:
 
@@ -30,29 +30,16 @@ which needs a [Rust toolchain](https://rustup.rs/).
 
 ## Use asyncio
 
-[Start a service](../rpc.md#register-a-procedure) first. `AsyncClient`
-has the same methods. Await each request:
-
-```python
-import asyncio
-
-from xconn import AsyncClient
-
-
-async def main() -> None:
-    async with await AsyncClient().connect("ws://localhost:8080", "realm1") as session:
-        result = await session.call("com.example.greet").arg("asyncio")
-        print(result.arg_str(0))
-
-
-asyncio.run(main())
-```
+The same installation includes both clients. Choose **Python → Blocking**
+in the [RPC walkthrough](../rpc.md) for a script using `Client` and `.send()`.
+Choose **Python → Async** for an asyncio application using `AsyncClient`.
+Await each request and use `async with` to close the session on exit.
 
 ## Examples
 
 - [RPC](../rpc.md)
 - [Pub/Sub](../pubsub.md)
-- [Streaming calls](../progressive-calls.md)
+- [Streaming calls](../streaming-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [QUIC, WebTransport and WebRTC in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#quic-connections)

@@ -1,5 +1,6 @@
 [project]
 site_name = "XConn Docs"
+extra_css = ["stylesheets/dark.css"]
 site_url = "https://docs.xconn.io/"
 repo_url = "https://github.com/xconnio/xconn"
 repo_name = "xconnio/xconn"
@@ -7,13 +8,26 @@ edit_uri = "edit/main/docs/"
 nav = [
   { "Get started" = [
     { "Overview" = "README.md" },
-    "router.md",
+    { "Quickstart" = "router.md" },
+    "concepts.md",
   ] },
-  { "Examples" = [
+  { "Languages" = [
+    "languages/rust.md",
+    "languages/go.md",
+    "languages/python.md",
+    "languages/dart.md",
+    "languages/javascript.md",
+  ] },
+  { "Build applications" = [
     "rpc.md",
     "pubsub.md",
-    "progressive-calls.md",
-    "serializers.md",
+    "streaming-calls.md",
+    "byte-streams.md",
+    { "Event history" = "event-history.md" },
+    "direct-edge-connections.md",
+    { "Probing" = "probe.md" },
+    { "Service bridges" = "services.md" },
+    { "Subscription guards" = "subscription-guards.md" },
   ] },
   { "Authentication" = [
     { "Overview" = "authentication/README.md" },
@@ -28,37 +42,38 @@ nav = [
     "transports/quic.md",
     "transports/webtransport.md",
     "transports/webrtc.md",
-    { "Multiplexed wire protocol" = "multiplex.md" },
     "transports/yamux.md",
   ] },
-  { "Languages" = [
-    "languages/rust.md",
-    "languages/go.md",
-    "languages/python.md",
-    "languages/dart.md",
-    "languages/javascript.md",
+  { "Router" = [
+    { "Configure a router" = "configuration.md" },
+    "permissions.md",
+    { "Reload and remote management" = "management.md" },
+    { "Slow consumers" = "slow-consumers.md" },
+    { "Troubleshooting" = "troubleshooting.md" },
   ] },
-  { "Guides" = [
-    { "Byte streams" = "rpc-streams.md" },
-    { "Event history" = "event-history.md" },
-    { "Direct connections" = "peer-connections.md" },
-    { "Probing" = "probe.md" },
-    { "Service bridges" = "services.md" },
-    { "Subscription guards" = "subscription-guards.md" },
+  { "Clustering" = [
     { "Cluster links" = "cluster.md" },
+    "controller.md",
+    "replicas.md",
+    "cluster-management.md",
+    { "Kubernetes" = "kubernetes/README.md" },
   ] },
   { "Reference" = [
+    { "Router configuration" = "router-settings.md" },
     { "Sending requests" = "fluent-api.md" },
     { "Streaming calls" = "streaming.md" },
     { "Results" = "results.md" },
     { "Reading payloads" = "payload.md" },
-    { "Slow consumers" = "slow-consumers.md" },
+    "serializers.md",
+    "service-apis.md",
+    { "Multiplexed wire protocol" = "multiplex.md" },
     { "Native SDK" = "native-install.md" },
   ] },
 ]
 # Maintainer notes: kept in the repository, left off the site.
 exclude_docs = """
 /consolidation.md
+/idle-memory.md
 /releases.md
 /rtc-patch.md
 /webtransport-eof.md
@@ -89,5 +104,7 @@ toggle.name = "Switch to light mode"
 [project.markdown_extensions]
 toc.permalink = true
 pymdownx.highlight = {}
-pymdownx.superfences = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
 pymdownx.tabbed.alternate_style = true

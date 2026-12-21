@@ -7,7 +7,8 @@ RPC within the pod network. Allow TCP 8443 to the controller and TCP 9000
 between routers. Use an image with this version of `xconn` on PATH.
 Load it as `xconn:local` on each node or replace both image names.
 
-Run these commands from this directory. Keep generated secrets outside
+Save [cluster.yaml](cluster.yaml) and [smoke.sh](smoke.sh) in the same directory.
+Run these commands there. Keep generated secrets outside
 the repository.
 
 ```bash

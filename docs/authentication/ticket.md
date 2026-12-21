@@ -25,27 +25,50 @@ Check the file with `xconn validate`, then restart `xconn serve`.
 
 ## Log in
 
+Choose **Async** or **Blocking** for [Rust](../languages/rust.md#install) or
+[Python](../languages/python.md#use-asyncio). Save just one version of the file.
+
 This prints `Logged in as alice`:
 
 === "Rust"
 
-    ```rust title="src/bin/ticket.rs"
-    use xconn::client::connect_ticket;
+    === "Async"
 
-    #[tokio::main]
-    async fn main() -> Result<(), xconn::Error> {
-        let session = connect_ticket(
-            "ws://localhost:8080",
-            "realm1",
-            "alice",
-            "alice-ticket",
-        )
-        .await?;
-        println!("Logged in as {}", session.details().authid());
+        ```rust title="src/bin/ticket.rs"
+        use xconn::client::connect_ticket;
 
-        session.leave().await
-    }
-    ```
+        #[tokio::main]
+        async fn main() -> Result<(), xconn::Error> {
+            let session = connect_ticket(
+                "ws://localhost:8080",
+                "realm1",
+                "alice",
+                "alice-ticket",
+            )
+            .await?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave().await
+        }
+        ```
+
+    === "Blocking"
+
+        ```rust title="src/bin/ticket.rs"
+        use xconn::sync::client::connect_ticket;
+
+        fn main() -> Result<(), xconn::Error> {
+            let session = connect_ticket(
+                "ws://localhost:8080",
+                "realm1",
+                "alice",
+                "alice-ticket",
+            )?;
+            println!("Logged in as {}", session.details().authid());
+
+            session.leave()
+        }
+        ```
 
     Run it with `cargo run --bin ticket`.
 
@@ -79,14 +102,34 @@ This prints `Logged in as alice`:
 
 === "Python"
 
-    ```python title="ticket.py"
-    from xconn import Client, TicketAuthenticator
+    === "Async"
 
-    authenticator = TicketAuthenticator("alice", "alice-ticket")
+        ```python title="ticket.py"
+        import asyncio
 
-    with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
-        print("Logged in as", session.details.authid)
-    ```
+        from xconn import AsyncClient, TicketAuthenticator
+
+
+        async def main() -> None:
+            authenticator = TicketAuthenticator("alice", "alice-ticket")
+
+            async with await AsyncClient(authenticator).connect("ws://localhost:8080", "realm1") as session:
+                print("Logged in as", session.details.authid)
+
+
+        asyncio.run(main())
+        ```
+
+    === "Blocking"
+
+        ```python title="ticket.py"
+        from xconn import Client, TicketAuthenticator
+
+        authenticator = TicketAuthenticator("alice", "alice-ticket")
+
+        with Client(authenticator).connect("ws://localhost:8080", "realm1") as session:
+            print("Logged in as", session.details.authid)
+        ```
 
     Run it with `uv run ticket.py`.
 

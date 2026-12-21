@@ -272,8 +272,8 @@ previously under `bindings/go/xconn` now lives in DeskConn’s `internal/connect
 
 `Client.Connect` returns a session that automatically prefers a direct connection
 and falls back to the hub for new calls. Set `Client.RoutedOnly` to disable direct
-discovery. `Session.Expose` accepts direct peers using standard realm-scoped signaling. See
-[peer connections and lifecycle rules](../../docs/peer-connections.md).
+discovery. `Session.Expose` accepts direct connections from clients using standard realm-scoped signaling. See
+[Direct edge connections](../../docs/direct-edge-connections.md).
 
 ## Progressive RPC
 

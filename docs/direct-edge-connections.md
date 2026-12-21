@@ -1,12 +1,46 @@
-# Managed direct connections
+# Direct edge connections
 
-The peer manager keeps a WAMP session open to the hub while it establishes
-a separately authenticated WebRTC session to the edge. It selects a path for
-each new call. Go clients use the same `Session` for both paths.
+A client can reach a service through a shared **hub router** or connect
+directly to the **edge router** that serves the application. The client keeps
+its hub session open while it establishes a separate [WebRTC session](transports/webrtc.md)
+with the edge router.
+
+For example, a laptop can call a service on an office PC through the hub.
+Once the direct connection is ready, new calls go straight to the edge
+router running on the PC.
+
+```mermaid
+flowchart TD
+    L[Client on laptop] <-->|Routed calls| H[Hub router]
+    H <--> E[Edge router on office PC]
+    L <-->|Direct WebRTC| E
+```
+
+| Situation | How the manager handles it |
+| --- | --- |
+| Still connecting or direct connection unavailable | Through the hub |
+| Direct connection healthy | Directly to the edge |
+| Direct path fails during a call | That call fails. New calls can use the hub. |
+
+The manager never replays an interrupted call. Subscriptions and publications
+stay on the hub. For [byte streams](byte-streams.md), the fallback route
+also needs a stream-capable transport such as Yamux or QUIC.
+
+## Before you connect
+
+1. Connect the client and the edge router to the same hub realm.
+2. Make the same procedures available through both routes. Use an
+   [RPC bridge](services.md#rpc-bridges) if the procedures live only on the edge.
+3. Configure authentication and permissions on the edge router.
+   The direct session authenticates independently.
+
+The snippets below assume you already have a hub URL, credentials and
+a service. For a manual connection walkthrough, use the [WebRTC guide](transports/webrtc.md).
 
 ## Go
 
-Connect normally on the client:
+In Go, use the same session for both paths. This upload assumes an open
+file and a context that stays active throughout the transfer.
 
 ```go
 client := &xconn.Client{Authenticator: userAuthenticator}
@@ -49,10 +83,8 @@ defer endpoint.Close()
 accepts direct connections with `Expose`. Discovery also skips its own session's
 advertisement, so it cannot initiate a connection to itself.
 
-The hub and local router must already expose equivalent application procedures.
-Existing RPC bridges provide that forwarding; `Expose` only advertises and accepts
-direct connections. It does not create realms, permissions, application bridges,
-or credentials. Do not configure an existing WebRTC provider with the same names.
+`Expose` advertises the edge and accepts direct connections. Avoid registering
+a second WebRTC provider with the same names.
 
 Nil ICE servers use `stun:stun.l.google.com:19302`. An explicitly empty
 `ICEServers` slice disables external servers; supplied servers replace the default.
@@ -87,7 +119,7 @@ print(await session.path());
 If the direct manager cannot start, the session stays routed and `directError()`
 reports why.
 
-Calls, progressive calls and `openStream` select a path once, when they start. A
+Calls, streaming calls and `openStream` select a path once, when they start. A
 dropped direct path fails calls and streams pinned to it; it does not reroute them
 to the hub. Pass the procedure to `offerStream(procedure: ...)` so the stream is
 offered on the path that call will use. Calls that carry that reference stay on
@@ -184,13 +216,13 @@ the edge, not an individual backend behind it.
 
 ## Rust
 
-Discovery, signaling defaults, STUN defaults, advertisement ownership and
-connection establishment are implemented by `xconn_webrtc::peer` (feature
-`services`). These APIs need no binding callbacks:
+Enable the `webrtc` and `services` features on `xconn`. This fragment shows
+the edge and caller together. In separate programs, expose the endpoint on
+the edge and call `peer::connect` on the client.
 
 ```rust
 use xconn::{Codec, wampproto::authenticators::anonymous::AnonymousAuthenticator};
-use xconn_webrtc::peer::{self, Config, Endpoint};
+use xconn::webrtc::peer::{self, Config, Endpoint};
 
 // Edge: local_router carries its authentication and realm policy.
 let endpoint = Endpoint::expose(upstream.clone(), local_router, Config::default()).await?;
@@ -219,9 +251,3 @@ The transport-neutral ownership/retry building block remains
 `Connector<C>` supplies `C: DirectConnection`. `session_for` keeps meta/signaling
 operations on the hub and selects one path for other operations. Additional
 transport connectors can implement this trait without changing RPC or stream APIs.
-
-The shared native bridge calls these same Rust APIs. Go supplies configuration,
-optional host authentication/serialization callbacks, and handle lifetime glue;
-it does not implement discovery or advertise endpoints. Other bindings can expose
-this native interface without reproducing the protocol. Their public convenience
-APIs and transparent operation resumption are outside this change.

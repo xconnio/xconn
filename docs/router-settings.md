@@ -1,0 +1,119 @@
+# Router configuration reference
+
+Use this reference for a standalone router. For a complete file you can run,
+see [Configure a router](configuration.md). Controllers and agents use
+[separate configuration files](controller.md).
+
+## File selection
+
+Both `xconn validate` and `xconn serve` look for `xconn/xconn.yaml` and
+`xconn.yaml` in the current directory. If both exist, choose one explicitly.
+Relative certificate and key paths start at the configuration file's directory.
+
+```sh
+xconn validate -c xconn/xconn.yaml
+xconn serve -c xconn/xconn.yaml
+```
+
+Validation checks the configuration and TLS files without binding sockets.
+A port conflict can still prevent startup.
+
+## Top-level keys
+
+| Key | If omitted | Purpose |
+| --- | --- | --- |
+| `version` | Required | Use the string `'1'` for the YAML format. |
+| `listen` | Required | Define at least one listener. |
+| `realms` | Required | Define at least one realm. With `management` enabled, `realms: {}` is valid. |
+| `tls` | No shared certificate | Set `cert` and `key` to PEM file paths. |
+| `loglevel` | `info` | Choose `trace`, `debug`, `info`, `warn` or `error`. Override with `xconn serve --log-level debug`. |
+| `clients` | [Default limits](#client-limits) | Control handshakes, queues and timeouts. |
+| `management` | Disabled | Define management `roles` and `users`. [Remote configuration](management.md#manage-configuration-over-wamp) requires `runtime_config: true`. |
+| `iam` | Disabled | Configure the [account service](https://github.com/xconnio/xconn/blob/main/crates/xconn/CLI.md#accounts). |
+| `cluster` | Disabled | Configure [links to other routers](cluster.md). |
+
+## Listeners
+
+Under `listen`, use `websocket`, `rawsocket`, `yamux`, `quic` or `webtransport`.
+Each accepts an address, a mapping with an `address` field, or a list of
+either form. This fragment accepts WebSocket connections on two ports.
+Only the second port requires JSON.
+
+```yaml
+listen:
+  websocket:
+    - 127.0.0.1:8080
+    - address: 127.0.0.1:8081
+      serializers: [json]
+```
+
+| Listener field | Behavior |
+| --- | --- |
+| `address` | Required in a mapping. Use an IP address and port, or a Unix socket path for a supported local transport. |
+| `serializers` | Defaults to all three [serializers](serializers.md). Choose from `json`, `cbor` and `msgpack`. |
+| `cert`, `key` | Supply both to use a listener-specific TLS certificate and private key. Otherwise the listener inherits the top-level pair when available. |
+| `tls` | Set to `false` on a TCP listener to opt out of shared TLS. Unix sockets never use TLS. |
+| `path`, `cert_hash_address` | [WebTransport](transports/webtransport.md) only. The latter serves the fingerprint of an automatically generated certificate. |
+
+WebSocket, RawSocket and Yamux can share a TCP address if their TLS and
+serializer settings agree. Without a certificate these TCP listeners use
+plaintext. QUIC requires a certificate. QUIC and WebTransport can share a
+UDP address while keeping separate certificates and serializers.
+
+## Realms
+
+Each key under `realms` names a realm. Configure these fields inside that realm.
+
+| Field | Default and effect |
+| --- | --- |
+| `roles` | Required. Map role names to [permission rules](permissions.md#choose-a-match-rule). |
+| `anonymous_role` | Omit to refuse anonymous logins. Otherwise name a role in this realm. |
+| `anonymous_authid` | Defaults to `anonymous`. A different requested anonymous ID gets a random ID. |
+| `users` | Empty. Each static user needs an `authid`, a `role` and at least one credential. |
+| `meta_api` | `false`. Enable the session meta API with `true`. |
+| `disclose_caller` | `false`. Enable caller disclosure to procedure handlers with `true`. |
+| `event_history` | No retained topics. Configure [history rules](event-history.md) to keep recent events. |
+
+User credentials can include a [ticket](authentication/ticket.md), a
+[WAMP-CRA secret](authentication/wampcra.md) or [Cryptosign public keys](authentication/cryptosign.md)
+in `authorized_keys`.
+
+## Event history
+
+Under `realms.<name>.event_history`, set `max_bytes` for the whole realm
+(default 16 MiB) and add entries to `rules`. The first matching rule wins.
+All limits must be positive.
+
+| Rule field | Default and effect |
+| --- | --- |
+| `uri` | Required. Topic name or pattern. |
+| `match` | `exact`, `prefix` or `wildcard`. History defaults to `exact`, while permissions default to `prefix`. |
+| `max_samples` | Keep one event per matching topic unless you specify a larger count. |
+| `max_age_secs` | No age limit by default. Set a lifetime in seconds, such as `3600` for one hour. |
+
+See the [local example](event-history.md#try-it-locally) to publish and retrieve readings.
+
+## Client limits
+
+All fields under `clients` are optional positive integers. Only
+`ping_interval_secs` accepts zero, which disables keepalive pings.
+
+| Field | Default | Effect |
+| --- | ---: | --- |
+| `max_pending_handshakes` | 1024 | Concurrent [handshakes per TCP or Unix listener](configuration.md#connection-bursts). |
+| `max_queued_bytes` | 16777216 | Outgoing queue budget in bytes per network client. A separate 65,536-message limit also applies. |
+| `write_deadline_secs` | 10 | Disconnect a client if a write blocks longer than this. |
+| `ping_interval_secs` | 30 | Idle seconds before pinging a client on a transport that supports it. |
+| `ping_timeout_secs` | 10 | Seconds to wait for a ping reply. |
+
+See [Slow consumers](slow-consumers.md) for how the router handles a full
+queue. A procedure call's [timeout](slow-consumers.md#call-timeouts) is a
+per-call option in milliseconds.
+
+## Applying changes
+
+[Reload](management.md#reload-a-running-router) to change listeners, standalone
+realms or cluster dial targets. Changing a realm disconnects its clients.
+Restart for client limits, logging, management, IAM or its realm, and cluster
+identity, listener, secret or queue limits. Restart after replacing TLS
+files at unchanged paths.

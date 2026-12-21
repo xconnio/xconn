@@ -1,19 +1,40 @@
 # Probing for callees and subscribers
 
-`Session::probe` asks the router whether a call to a procedure would reach a
-callee, or whether a topic has subscribers.
+Use a probe to check whether a service is ready or whether anyone is listening
+to a topic. The router answers yes or no without revealing a count. A probe
+doesn't reserve a service. A subsequent [call](rpc.md) can still fail with
+`wamp.error.no_such_procedure`.
+
+## Try it locally
+
+Start the [event history demo](event-history.md#try-it-locally). Its role
+allows `probe` on `device.temperature`. The default quickstart role lacks
+this permission.
+
+```sh
+xconn call --url ws://127.0.0.1:8083 io.xconn.probe device.temperature subscribers
+```
+
+Expect `false` in the result's `args` array. The router can keep past
+events even when nobody is listening. To see `true`, add `subscribe` to
+the demo role's `allow` list, restart the router and leave this command
+running in a separate terminal while you repeat the probe.
+
+```sh
+xconn subscribe --url ws://127.0.0.1:8083 device.temperature
+```
+
+## Check once in Rust
+
+The following fragments use a connected session with [probe permission](#permissions)
+on `com.foo.bar`. Use `callees()` for a procedure or `subscribers()` for a topic.
+The blocking API requires an explicit `send()`.
 
 ```rust
 if session.probe("com.foo.bar").callees().await? {
-    // A callee is registered.
+    println!("Service available");
 }
 ```
-
-Use `subscribers()` for a topic. The answer is a boolean, and does not reveal how
-many sessions there are. The blocking API is the same, with an explicit `send()`.
-
-The answer is a hint. A callee can leave between the probe and the call, so
-callers must still handle `wamp.error.no_such_procedure`.
 
 ## What is included
 
@@ -23,8 +44,7 @@ callers must still handle `wamp.error.no_such_procedure`.
   the topic. The calling session's own subscriptions are left out, because a
   publisher does not receive its own events by default.
 
-A procedure that the router answers itself has a callee, the router, whatever is
-registered:
+The router itself answers probes for these built-in procedures:
 
 - `io.xconn.probe`, always.
 - `io.xconn.history` and `wamp.subscription.get_events`, with
@@ -41,6 +61,8 @@ A probe answers at once, even when nobody is there. `wait` returns once there is
 a callee or subscriber, immediately if there already is:
 
 ```rust
+use std::time::Duration;
+
 session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
 ```
 
