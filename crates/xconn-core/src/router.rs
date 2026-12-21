@@ -494,7 +494,7 @@ impl Realm {
             if let Some(mut timer) = timeouts.remove(&request_id) {
                 timer.task = None;
             }
-            if !realm.end_watch(caller, request_id)
+            if !realm.end_watch(caller, request_id, "wamp.error.timeout")
                 && let Ok(messages) = realm.dealer.receive_timeout(caller, request_id)
             {
                 realm.routed(messages);
@@ -629,11 +629,11 @@ impl Realm {
 
     /// Ends a watch that its caller canceled or whose timeout expired. Returns false if the
     /// request is not a watch.
-    fn end_watch(&mut self, caller: i64, request_id: i64) -> bool {
+    fn end_watch(&mut self, caller: i64, request_id: i64, uri: &str) -> bool {
         if !self.probes.close((caller, request_id)) {
             return false;
         }
-        let error = call_error(request_id, "wamp.error.canceled");
+        let error = call_error(request_id, uri);
         self.call_ended(caller, &error);
         let _ = self.deliver_own(caller, Arc::new(error));
         true
@@ -829,7 +829,9 @@ impl Realm {
                     .as_any()
                     .downcast_ref::<Cancel>()
                     .ok_or_else(|| Error::new("invalid CANCEL"))?;
-                if !self.end_watch(id, cancel.request_id) && !self.cancel_guarded_call(id, cancel.request_id) {
+                if !self.end_watch(id, cancel.request_id, "wamp.error.canceled")
+                    && !self.cancel_guarded_call(id, cancel.request_id)
+                {
                     let out = self.dealer.receive_cancel(id, cancel)?;
                     self.routed(out);
                 }

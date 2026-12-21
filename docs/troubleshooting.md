@@ -68,8 +68,8 @@ and a denied one. If only a subscription fails, also check whether a
   A registration ends when its session disconnects.
 - **`wamp.error.unavailable`** — Check whether every eligible service has a
   [full queue](slow-consumers.md#what-happens-when-the-queue-is-full).
-- **`wamp.error.canceled`** — If the caller set a timeout, check the elapsed
-  time. The timeout is in milliseconds. To give the quickstart echo service
+- **`wamp.error.timeout`** — The call took longer than the timeout the caller
+  set. The timeout is in milliseconds. To give the quickstart echo service
   five seconds to reply, run the following command with the service registered.
 
 ```sh

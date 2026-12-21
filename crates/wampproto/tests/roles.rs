@@ -27,7 +27,7 @@ fn client_roles() -> Json {
 fn router_roles(meta_api: bool, event_history: bool) -> Json {
     let mut roles = json!({
         "dealer": {"features": {
-            "call_canceling": true, "caller_identification": true,
+            "call_canceling": true, "call_timeout": true, "caller_identification": true,
             "pattern_based_registration": true, "shared_registration": true,
             "progressive_call_invocations": true, "progressive_call_results": true,
         }},

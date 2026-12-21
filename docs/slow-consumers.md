@@ -75,7 +75,7 @@ to disable pings.
 ## Call timeouts
 
 A call with the `timeout` option, in milliseconds, ends with
-`wamp.error.canceled` when the timeout expires, and the callee receives
+`wamp.error.timeout` when the timeout expires, and the callee receives
 `INTERRUPT`.
 
 ```rust
