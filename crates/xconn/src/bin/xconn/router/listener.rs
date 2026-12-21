@@ -20,8 +20,6 @@ use xconn::{
     webtransport::{self, ServedCertificate},
 };
 
-const WEBTRANSPORT_PATH: &str = "/xconn";
-
 /// Browsers accept a certificate by its fingerprint only if it is valid for at most 14 days.
 const GENERATED_VALIDITY: time::Duration = time::Duration::days(13);
 const RENEW_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -104,7 +102,7 @@ impl Listener {
                 config.address.parse()?,
                 chain,
                 key,
-                Some(webtransport_path(config).into()),
+                config.path.clone(),
                 serializers,
             )
             .await?;
@@ -126,7 +124,7 @@ impl Listener {
             quic.address.parse()?,
             (quic_identity, codecs(quic)),
             (webtransport_identity, codecs(webtransport)),
-            Some(webtransport_path(webtransport).into()),
+            webtransport.path.clone(),
         )
         .await?;
         listener.quic.disable_raw_streams();
@@ -137,7 +135,7 @@ impl Listener {
 
     /// The WebTransport URL of a listener serving `config`.
     pub fn webtransport_endpoint(&self, config: &Transport) -> String {
-        format!("https://{}{}", self.address(), webtransport_path(config))
+        format!("https://{}{}", self.address(), config.path.as_deref().unwrap_or(""))
     }
 
     pub fn endpoints(&self, config: &Transport) -> (String, Option<String>) {
@@ -290,10 +288,6 @@ fn webtransport_identity(config: &Transport) -> Result<TlsIdentity> {
         Some(tls) => tls_identity(tls),
         None => self_signed_webtransport_identity(),
     }
-}
-
-fn webtransport_path(config: &Transport) -> &str {
-    config.path.as_deref().unwrap_or(WEBTRANSPORT_PATH)
 }
 
 fn self_signed_webtransport_identity() -> Result<TlsIdentity> {

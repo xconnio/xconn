@@ -1122,7 +1122,7 @@ async fn quic_and_webtransport_listed_on_one_address_share_the_udp_port() {
         let kinds: Vec<_> = listeners.iter().map(|(kind, _)| kind.as_str()).collect();
         assert_eq!(kinds, ["QUIC", "WebTransport", "cert-hash"]);
         assert_eq!(listeners[0].1, format!("quic://127.0.0.1:{port}"));
-        assert_eq!(listeners[1].1, format!("https://127.0.0.1:{port}/xconn"));
+        assert_eq!(listeners[1].1, format!("https://127.0.0.1:{port}"));
 
         let hash_url = url::Url::parse(&listeners[2].1).unwrap();
         let mut stream = tokio::net::TcpStream::connect((hash_url.host_str().unwrap(), hash_url.port().unwrap()))

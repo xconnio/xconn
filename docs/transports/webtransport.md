@@ -46,7 +46,7 @@ import { connect } from "@xconnio/xconn";
 const { hash } = await (await fetch("http://localhost:8080/wt-cert-hash")).json();
 const value = Uint8Array.from(atob(hash), (character) => character.charCodeAt(0));
 
-const session = await connect("https://localhost:8080/xconn", "realm1", {
+const session = await connect("https://localhost:8080", "realm1", {
     serverCertificateHashes: [{ algorithm: "sha-256", value }],
 });
 ```
@@ -65,7 +65,7 @@ Native programs connect to `https://` URLs. This prints `Hello, WebTransport!`:
 
     #[tokio::main]
     async fn main() -> Result<(), xconn::Error> {
-        let session = connect_anonymous("https://localhost:8080/xconn", "realm1").await?;
+        let session = connect_anonymous("https://localhost:8080", "realm1").await?;
 
         let result = session.call("com.example.greet").arg("WebTransport").await?;
         println!("{}", result.arg_str_or(0, ""));
@@ -90,7 +90,7 @@ Native programs connect to `https://` URLs. This prints `Hello, WebTransport!`:
     )
 
     func main() {
-    	session, err := xconn.ConnectAnonymous(context.Background(), "https://localhost:8080/xconn", "realm1")
+    	session, err := xconn.ConnectAnonymous(context.Background(), "https://localhost:8080", "realm1")
     	if err != nil {
     		log.Fatal(err)
     	}
@@ -112,7 +112,7 @@ Native programs connect to `https://` URLs. This prints `Hello, WebTransport!`:
     ```python title="webtransport.py"
     from xconn import Client
 
-    with Client().connect("https://localhost:8080/xconn", "realm1") as session:
+    with Client().connect("https://localhost:8080", "realm1") as session:
         result = session.call("com.example.greet").arg("WebTransport").send()
         print(result.arg_str(0))
     ```
@@ -125,7 +125,7 @@ Native programs connect to `https://` URLs. This prints `Hello, WebTransport!`:
     import "package:xconn/xconn.dart";
 
     Future<void> main() async {
-      final session = await connectAnonymous("https://localhost:8080/xconn", "realm1");
+      final session = await connectAnonymous("https://localhost:8080", "realm1");
 
       try {
         final result = await session.call("com.example.greet").arg("WebTransport");
