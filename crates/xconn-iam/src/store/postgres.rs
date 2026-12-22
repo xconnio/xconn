@@ -41,7 +41,8 @@ impl PgStore {
             .map_err(backend)?
             .is_some();
         if !exists {
-            match sqlx::query(&format!("CREATE SCHEMA \"{schema}\""))
+            // `schema` was checked above to be a lowercase identifier.
+            match sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
                 .execute(&pool)
                 .await
                 .map_err(classify)

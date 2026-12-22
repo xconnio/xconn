@@ -38,7 +38,7 @@ impl Stores {
         if let Some((url, schema)) = &self.postgres_schema {
             use sqlx::Connection;
             let mut connection = sqlx::PgConnection::connect(url).await.unwrap();
-            sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
                 .execute(&mut connection)
                 .await
                 .unwrap();
