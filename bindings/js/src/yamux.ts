@@ -1,9 +1,9 @@
 import { ProtocolError } from "./exception.js";
+import { ByteStream, RawSocketPeer } from "./multiplex.js";
 import { getNative } from "./native.js";
 import { MultiplexedStreams } from "./rpc-streams.js";
 import type { Serializer } from "./serializers.js";
 import { SocketInbox, sendPayload } from "./transport.js";
-import { ByteStream, RawSocketPeer } from "./webtransport.js";
 import type { YamuxStream } from "./wasm/xconn_browser.js";
 
 export const yamuxProtocol = "io.xconn.1";

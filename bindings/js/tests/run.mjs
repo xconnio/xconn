@@ -205,7 +205,7 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
             const {exerciseYamux} = await import(${JSON.stringify(`${base}/yamux.mjs`)});
             result.yamux = await exerciseYamux(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             const {exerciseWebTransport} = await import(${JSON.stringify(`${base}/webtransport.mjs`)});
-            const {ByteStream} = await import(${JSON.stringify(`${base}/webtransport.js`)});
+            const {ByteStream} = await import(${JSON.stringify(`${base}/multiplex.js`)});
             result.webtransport = await exerciseWebTransport(module, ByteStream, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});
             const {exerciseWebRTC} = await import(${JSON.stringify(`${base}/webrtc.mjs`)});
             result.webrtc = await exerciseWebRTC(module, ${JSON.stringify(transportPeer)}, ${JSON.stringify(variant)});

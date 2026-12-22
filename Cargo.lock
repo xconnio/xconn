@@ -4166,7 +4166,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "xconn-crypto",
  "xconn-framing",
- "yamux",
 ]
 
 [[package]]
@@ -4207,7 +4206,7 @@ dependencies = [
  "wtransport",
  "xconn-cluster",
  "xconn-crypto",
- "yamux",
+ "xconn-framing",
  "zeroize",
 ]
 
@@ -4238,6 +4237,8 @@ name = "xconn-framing"
 version = "0.10.0"
 dependencies = [
  "bytes",
+ "futures-util",
+ "yamux",
 ]
 
 [[package]]

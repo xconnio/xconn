@@ -144,7 +144,16 @@ Closing a client session closes its yamux connection. Closing a listener cancels
 its accepted connections and their tasks. The connection driver polls independently
 of logical stream I/O. Yamux supplies flow control, half-close and stream resets;
 the configuration allows 64 logical streams and a maximum aggregate receive window
-of 16 MiB per connection.
+of 16 MiB per connection. The WAMP session uses one stream, leaving 63 for
+[RPC byte streams](../byte-streams.md) across both directions. Once the local
+limit is reached, another open fails without disconnecting the session. If
+both peers open the last slot simultaneously, the connection can still close.
+Close unused streams to free their slots. If the socket is blocked, slots may
+remain occupied until writes resume.
+
+A write-side close lets the other end read to EOF and send a reply. Keep the
+session open until both ends finish reading. If the connection closes first,
+a read can fail even when the peer already sent all its data.
 
 Enable `rpc-streams` as well to attach application byte streams to WAMP calls
 and results; see [byte streams](../byte-streams.md). Bridge forwarding is separate.

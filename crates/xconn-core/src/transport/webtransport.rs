@@ -1,7 +1,6 @@
 //! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
 pub use super::multiplex::AuthenticatedStream;
-use super::multiplex::client_handshake;
-use crate::{Error, Serializer, joiner::join, router::Router, session::Session};
+use crate::{Error, Serializer, router::Router, session::Session};
 use backend::{
     VarInt,
     config::{DnsLookupFuture, DnsResolver},
@@ -228,13 +227,16 @@ impl Connection {
         serializer: Box<dyn Serializer>,
         auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     ) -> Result<Session, Error> {
-        let stream = self.open_raw().await?;
-        let peer = client_handshake(Box::new(stream), serializer.codec()).await?;
-        let (peer, details) = join(peer, realm, serializer.clone(), auth).await?;
-        let session = Session::new(details, peer, serializer).with_transport("webtransport");
-        #[cfg(feature = "rpc-streams")]
-        let session = session.with_streams(self.streams.clone());
-        Ok(session)
+        super::multiplex::open_session(
+            Box::new(self.open_raw().await?),
+            "webtransport",
+            realm,
+            serializer,
+            auth,
+            #[cfg(feature = "rpc-streams")]
+            &self.streams,
+        )
+        .await
     }
 
     #[cfg(test)]
