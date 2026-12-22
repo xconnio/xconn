@@ -3,14 +3,12 @@ use super::{
     message::{Field, Wire},
     types::{ByteArray, Error, Value},
 };
+use crate::HashMap;
 use crate::serializers::{NONE_SERIALIZER_ID, codec::Codec, frame, payload};
+use crate::sync::{Arc, OnceLock};
+use alloc::{string::String, vec, vec::Vec};
 use bytes::Bytes;
-use std::{
-    collections::HashMap,
-    fmt,
-    ops::Range,
-    sync::{Arc, OnceLock},
-};
+use core::{fmt, ops::Range};
 
 pub type Parts = (Option<Vec<Value>>, Option<HashMap<String, Value>>);
 pub(crate) type PartsRef<'a> = (Option<&'a [Value]>, Option<&'a HashMap<String, Value>>);

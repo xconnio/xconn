@@ -1,5 +1,6 @@
 use crate::messages::types::Error;
 use crate::serializers::codec::Codec;
+use alloc::{format, vec, vec::Vec};
 
 pub const MAGIC: u8 = 0x7F;
 pub const PROTOCOL_MAX_MSG_SIZE: usize = 1 << 24;

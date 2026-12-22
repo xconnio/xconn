@@ -1,7 +1,13 @@
 //! Shared message layouts and validation, usable with native or foreign values.
 //! Foreign adapters keep payload values opaque; protocol rules live here.
 
-use std::collections::BTreeMap;
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

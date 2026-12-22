@@ -1,7 +1,8 @@
 use crate::messages::message::Message;
 use crate::messages::types::Error;
 use crate::serializers::codec::Codec;
-use std::fmt::Debug;
+use alloc::{boxed::Box, vec::Vec};
+use core::fmt::Debug;
 
 pub trait Serializer: XClone + Debug + Send + Sync {
     /// The wire format, which sets the handshake ID, subprotocol and frame type.

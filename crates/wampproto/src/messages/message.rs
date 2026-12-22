@@ -1,10 +1,11 @@
 use crate::messages;
+use alloc::{boxed::Box, string::String, vec::Vec};
 
+use crate::HashMap;
+use core::any::Any;
 use messages::payload::Payload;
 use messages::types::{Error, Value};
 use serde::Serialize;
-use std::any::Any;
-use std::collections::HashMap;
 
 /// ERROR with both args and kwargs is the longest WAMP message.
 pub type Wire<'a> = smallvec::SmallVec<[Field<'a>; 7]>;

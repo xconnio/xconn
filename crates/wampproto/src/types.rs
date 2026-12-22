@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 #[derive(Clone, Debug)]
 pub struct SessionDetails {
     pub id: i64,
@@ -6,9 +8,9 @@ pub struct SessionDetails {
     pub auth_role: String,
     pub static_serializer: bool,
     pub auth_method: String,
-    pub auth_extra: std::collections::HashMap<String, crate::messages::types::Value>,
+    pub auth_extra: crate::HashMap<String, crate::messages::types::Value>,
     /// The peer's roles as WELCOME announced them; empty in the router's own details.
-    pub roles: std::collections::HashMap<String, crate::messages::types::Value>,
+    pub roles: crate::HashMap<String, crate::messages::types::Value>,
     pub created_at: String,
 }
 
@@ -33,8 +35,8 @@ impl SessionDetails {
     pub fn with_authentication(
         mut self,
         method: String,
-        extra: std::collections::HashMap<String, crate::messages::types::Value>,
-        roles: std::collections::HashMap<String, crate::messages::types::Value>,
+        extra: crate::HashMap<String, crate::messages::types::Value>,
+        roles: crate::HashMap<String, crate::messages::types::Value>,
         created_at: String,
     ) -> Self {
         self.auth_method = method;

@@ -338,6 +338,9 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "cc"
@@ -1087,6 +1090,7 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
+ "serde",
 ]
 
 [[package]]
@@ -1926,6 +1930,15 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "potential_utf"
@@ -2991,6 +3004,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
+ "portable-atomic",
 ]
 
 [[package]]
@@ -3693,11 +3707,13 @@ dependencies = [
  "ed25519-dalek",
  "foldhash",
  "getrandom 0.4.3",
+ "hashbrown 0.15.5",
  "hex",
  "hmac 0.13.0",
  "memchr",
  "patricia_tree",
  "pbkdf2",
+ "portable-atomic-util",
  "rand 0.10.3",
  "rmp",
  "rmp-serde",
@@ -3707,6 +3723,7 @@ dependencies = [
  "sha2 0.11.3",
  "slab",
  "smallvec",
+ "spin",
  "time",
 ]
 

@@ -1,10 +1,11 @@
 pub const AUTH_METHOD: &str = "anonymous";
 
+use crate::HashMap;
 use crate::authenticators::authenticator::ClientAuthenticator;
 use crate::messages::authenticate::Authenticate;
 use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
-use std::collections::HashMap;
+use alloc::string::{String, ToString};
 
 #[derive(Debug, Clone)]
 pub struct AnonymousAuthenticator {

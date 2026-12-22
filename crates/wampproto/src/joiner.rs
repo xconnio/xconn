@@ -1,3 +1,4 @@
+use crate::HashMap;
 use crate::authenticators::authenticator::ClientAuthenticator;
 use crate::messages::abort::{Abort, MESSAGE_TYPE_ABORT};
 use crate::messages::challenge::{Challenge, MESSAGE_TYPE_CHALLENGE};
@@ -7,7 +8,13 @@ use crate::messages::types::{Error, Value};
 use crate::messages::welcome::{MESSAGE_TYPE_WELCOME, Welcome};
 use crate::serializers::serializer::Serializer;
 use crate::types::SessionDetails;
-use std::collections::HashMap;
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 type JoinerState = u8;
 

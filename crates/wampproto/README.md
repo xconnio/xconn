@@ -21,12 +21,15 @@ Starting with 0.10, the default build is a MessagePack client. Add `json`
 or `cbor` for other serializers. To restore the previous feature set, add
 `router`, `json`, `cbor`, `cryptosign` and `wampcra` alongside the defaults.
 
-For a CBOR-only client, disable the defaults.
+For a CBOR-only client, disable the defaults and keep `std`.
 
 ```toml
 [dependencies]
-wampproto = { version = "0.10", default-features = false, features = ["cbor"] }
+wampproto = { version = "0.10", default-features = false, features = ["std", "cbor"] }
 ```
+
+Disabling the defaults requires either `std` or `alloc`. The `json`,
+`msgpack`, `cryptosign`, `wampcra` and `router` features enable `std`.
 
 Anonymous and Ticket authentication, RawSocket framing and request IDs
 are always available. Add `cryptosign` or `wampcra` independently. WAMP-CRA
@@ -39,6 +42,33 @@ the first argument to `Acceptor::new`.
 At least one serializer must be enabled. `Codec::ALL` lists only enabled
 serializers. Their wire IDs stay fixed.
 
+## Without the standard library
+
+Use `alloc` instead of `std` for a `no_std` client on a target with a heap
+allocator, such as a microcontroller. This build supports CBOR, Anonymous
+and Ticket authentication, the joiner, WAMP messages and RawSocket framing.
+WAMP dictionaries use `wampproto::HashMap`, which is `hashbrown::HashMap`
+without `std`. If both features are enabled, `std` takes precedence.
+
+```toml
+[dependencies]
+wampproto = { version = "0.10", default-features = false, features = ["alloc", "cbor"] }
+```
+
+Targets without atomic compare-and-swap, such as `riscv32imc-unknown-none-elf`
+for ESP32-C3, use [portable-atomic](https://docs.rs/portable-atomic). The
+application must say how atomics are provided. On a single-core chip, build
+with the `portable_atomic_unsafe_assume_single_core` cfg:
+
+```sh
+RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" \
+  cargo build --target riscv32imc-unknown-none-elf
+```
+
+Without it, the build fails in `portable-atomic`. On a multi-core chip,
+enable portable-atomic's `critical-section` feature and provide a
+critical-section implementation instead.
+
 ## Testing
 
 Protocol tests cover message validation, codec round trips, authentication,
@@ -48,6 +78,16 @@ a Go dependency to the Rust test suite.
 
 ```sh
 cargo test --locked -p wampproto --all-features
+cargo test --locked -p wampproto --no-default-features --features alloc,cbor
+```
+
+Check the `no_std` client on bare-metal targets:
+
+```sh
+rustup target add riscv32imc-unknown-none-elf thumbv7em-none-eabihf
+cargo build --locked -p wampproto --no-default-features --features alloc,cbor --target thumbv7em-none-eabihf
+RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" \
+  cargo build --locked -p wampproto --no-default-features --features alloc,cbor --target riscv32imc-unknown-none-elf
 ```
 
 MIT. Copyright XConnIO Ltd.

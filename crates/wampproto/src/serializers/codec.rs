@@ -1,5 +1,6 @@
 //! Map WAMP serializer IDs, names and subprotocols to message and value codecs.
 
+use alloc::{boxed::Box, format, vec::Vec};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::messages::message::Message;
