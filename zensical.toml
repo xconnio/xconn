@@ -75,7 +75,6 @@ exclude_docs = """
 /consolidation.md
 /idle-memory.md
 /releases.md
-/rtc-patch.md
 /webtransport-eof.md
 """
 

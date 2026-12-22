@@ -14,9 +14,6 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
 | `xconn` on pub.dev | `dart-release.yaml`, called by the SDK workflow | SDK publication |
 | Go submodule tag | SDK workflow | SDK publication |
 
-The native SDK uses the workspace's [pinned `rtc` patch](rtc-patch.md).
-Cargo does not apply this patch to downstream users of `xconn-webrtc`.
-
 ## Prepare and release
 
 1. Open **Actions → Prepare release → Run workflow**, select `main`, and enter

@@ -13,8 +13,6 @@ Before you start, [run a router and set up a project](../README.md).
 
 The service needs an embedded router for its direct clients. This example uses Go.
 Rust services can run `cargo add xconn --features webrtc` and use `xconn::webrtc`.
-See the [RTC patch instructions](https://github.com/xconnio/xconn/blob/main/docs/rtc-patch.md)
-to avoid a delay during connection setup.
 
 Start this first:
 

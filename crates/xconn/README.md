@@ -106,8 +106,6 @@ from transport byte streams. Close unfinished calls to cancel remote work.
 See the workspace guide at `docs/streaming.md` for ownership and buffering rules.
 
 Enable `webrtc` together with `services` for managed peer connections.
-See the [RTC patch notes](https://github.com/xconnio/xconn/blob/main/docs/rtc-patch.md)
-for the optional handshake latency fix.
 
 ## Command-line tools
 

@@ -35,7 +35,3 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
-
-# Send the DTLS ClientHello immediately after ICE nomination; see docs/rtc-patch.md.
-[patch.crates-io]
-rtc = { git = "https://github.com/xconnio/rtc", rev = "e657301c7bd440da137b60b3abbe5617279200ad" }
