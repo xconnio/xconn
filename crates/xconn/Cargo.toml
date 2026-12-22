@@ -60,7 +60,7 @@ cli = [
 ]
 
 [dependencies]
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
 wampproto = { version = "0.10.0", path = "../wampproto" }
 xconn-core = { version = "0.10.0", path = "../xconn-core", default-features = false }
 xconn-iam = { version = "0.10.0", path = "../xconn-iam", optional = true }
@@ -80,7 +80,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"], optional = true }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"], optional = true }
 sha2 = { version = "0.11", optional = true }
 time = { version = "0.3", optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }

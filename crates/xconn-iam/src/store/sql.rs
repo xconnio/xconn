@@ -118,7 +118,7 @@ fn invite_from(row: &DbRow) -> Result<Invite, StoreError> {
 }
 
 impl SqlStore {
-    async fn exists(&self, query: &str, key: Uuid) -> Result<bool, StoreError> {
+    async fn exists(&self, query: &'static str, key: Uuid) -> Result<bool, StoreError> {
         let row = sqlx::query(query)
             .bind(id(key))
             .fetch_optional(&self.pool)
