@@ -1,8 +1,9 @@
+use crate::HashMap;
 use crate::messages::authenticate::Authenticate;
 use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
-use std::collections::HashMap;
-use std::fmt::Debug;
+use alloc::{boxed::Box, string::String};
+use core::fmt::Debug;
 
 pub trait ClientAuthenticator: XClone + Debug + Send + Sync {
     fn auth_method(&self) -> String;

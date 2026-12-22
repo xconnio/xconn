@@ -1,6 +1,7 @@
 //! Role declarations shared by native hosts and the browser adapter.
+use crate::HashMap;
 use crate::messages::types::Value;
-use std::collections::HashMap;
+use alloc::string::String;
 
 fn role(features: &[&str]) -> Value {
     Value::Dict(HashMap::from([(

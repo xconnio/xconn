@@ -1,9 +1,10 @@
+use crate::HashMap;
 use crate::messages;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::any::Any;
 use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
-use std::any::Any;
-use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_INTERRUPT: Value = Value::Int(69);
 pub const MESSAGE_NAME_INTERRUPT: &str = "INTERRUPT";

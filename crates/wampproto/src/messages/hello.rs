@@ -1,10 +1,16 @@
+use crate::HashMap;
 use crate::messages;
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::any::Any;
+use core::fmt::Debug;
 use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
-use std::any::Any;
-use std::collections::HashMap;
-use std::fmt::Debug;
 
 pub const MESSAGE_TYPE_HELLO: Value = Value::Int(1);
 pub const MESSAGE_NAME_HELLO: &str = "HELLO";

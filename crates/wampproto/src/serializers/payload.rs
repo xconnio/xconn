@@ -1,7 +1,8 @@
 //! Payload envelopes shared by language bindings and static serializers.
 use super::codec::Codec;
+use crate::HashMap;
 use crate::messages::types::{ByteArray, Error, Value};
-use std::collections::HashMap;
+use alloc::{string::String, vec, vec::Vec};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Payload {

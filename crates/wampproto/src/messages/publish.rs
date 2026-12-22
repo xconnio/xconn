@@ -1,10 +1,11 @@
+use crate::HashMap;
 use crate::messages;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::any::Any;
 use messages::message::{Field, Message, Wire};
 use messages::payload::Payload;
 use messages::types::{Error, Value};
 use messages::validator::Fields;
-use std::any::Any;
-use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_PUBLISH: Value = Value::Int(16);
 pub const MESSAGE_NAME_PUBLISH: &str = "PUBLISH";

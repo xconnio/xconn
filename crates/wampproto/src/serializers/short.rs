@@ -1,14 +1,16 @@
 //! Decode short payload messages directly, without an intermediate message array.
 use super::codec::Codec;
+use crate::HashMap;
 use crate::messages::{
     call::Call, error::Error as ProtocolError, event::Event, invocation::Invocation, message::Message,
     payload::Payload, publish::Publish, result::Result_, schema::MAX_ID, types::Value, yield_::Yield,
 };
+use alloc::{boxed::Box, string::String};
+use core::fmt;
 use serde::{
     Deserialize, Deserializer,
     de::{self, SeqAccess, Visitor},
 };
-use std::{collections::HashMap, fmt};
 
 /// Recognize the usual array and code prefixes. Other encodings of the same
 /// message (such as JSON with whitespace) still go through the shared parser.

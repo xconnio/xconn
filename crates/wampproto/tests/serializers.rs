@@ -211,7 +211,7 @@ fn cbor(values: &[Value]) -> Vec<u8> {
 
 #[test]
 fn borrowed_wire_fields_encode_like_the_schema_layout() {
-    use std::collections::HashMap;
+    use wampproto::HashMap;
     use wampproto::messages::{call::Call, error::Error, message::Message, result::Result_, schema, types::ByteArray};
     use wampproto::serializers::codec::Codec;
 

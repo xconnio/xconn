@@ -1,8 +1,10 @@
 use crate::messages::types::Error;
-#[cfg(not(target_has_atomic = "64"))]
-use std::sync::Mutex;
 #[cfg(target_has_atomic = "64")]
-use std::sync::atomic::{AtomicI64, Ordering};
+use core::sync::atomic::{AtomicI64, Ordering};
+#[cfg(all(not(target_has_atomic = "64"), not(feature = "std")))]
+use spin::Mutex;
+#[cfg(all(not(target_has_atomic = "64"), feature = "std"))]
+use std::sync::Mutex;
 
 pub const ID_MIN: i64 = 1;
 pub const ID_MAX: i64 = 1 << 53;
@@ -28,6 +30,14 @@ impl SessionScopeIDGenerator {
         Self::default()
     }
 
+    #[cfg(not(target_has_atomic = "64"))]
+    fn lock(&self) -> impl core::ops::DerefMut<Target = i64> + '_ {
+        #[cfg(feature = "std")]
+        return self.id.lock().unwrap();
+        #[cfg(not(feature = "std"))]
+        return self.id.lock();
+    }
+
     pub fn next_id(&self) -> i64 {
         let next = |id| if id == ID_MAX { 1 } else { id + 1 };
         #[cfg(target_has_atomic = "64")]
@@ -37,7 +47,7 @@ impl SessionScopeIDGenerator {
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
-            let mut id = self.id.lock().unwrap();
+            let mut id = self.lock();
             *id = next(*id);
             *id
         }
@@ -50,7 +60,7 @@ impl SessionScopeIDGenerator {
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
-            *self.id.lock().unwrap()
+            *self.lock()
         }
     }
 
@@ -64,7 +74,7 @@ impl SessionScopeIDGenerator {
         self.id.store(id, Ordering::Relaxed);
         #[cfg(not(target_has_atomic = "64"))]
         {
-            *self.id.lock().unwrap() = id;
+            *self.lock() = id;
         }
         Ok(())
     }

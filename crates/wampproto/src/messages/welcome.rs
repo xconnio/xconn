@@ -1,6 +1,7 @@
+use crate::HashMap;
 use crate::messages;
-use std::any::Any;
-use std::collections::HashMap;
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+use core::any::Any;
 
 use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};

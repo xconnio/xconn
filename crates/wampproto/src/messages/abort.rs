@@ -1,10 +1,11 @@
+use crate::HashMap;
 use crate::messages;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::any::Any;
+use core::option::Option;
 use messages::message::{Field, Message, Wire};
 use messages::types::{Error, Value};
 use messages::validator::Fields;
-use std::any::Any;
-use std::collections::HashMap;
-use std::option::Option;
 
 pub const MESSAGE_TYPE_ABORT: Value = Value::Int(3);
 pub const MESSAGE_NAME_ABORT: &str = "ABORT";

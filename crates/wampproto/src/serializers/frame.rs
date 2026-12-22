@@ -8,13 +8,14 @@ use crate::messages::{
     payload::{Parts, Payload},
     types::{Error, Value},
 };
+use alloc::{boxed::Box, vec::Vec};
+use core::{fmt, marker::PhantomData};
 use serde::{
     Serialize,
     de::{
         self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
     },
 };
-use std::{fmt, marker::PhantomData};
 
 /// Frames shorter than this are decoded whole: copying their payload through saves less than
 /// reading the header field by field costs.
@@ -340,7 +341,7 @@ impl<'de> Visitor<'de> for Key {
     }
 
     fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<(), E> {
-        std::str::from_utf8(value)
+        core::str::from_utf8(value)
             .map(|_| ())
             .map_err(|_| E::invalid_value(de::Unexpected::Bytes(value), &self))
     }

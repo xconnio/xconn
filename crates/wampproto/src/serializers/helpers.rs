@@ -24,6 +24,7 @@ use crate::messages::unsubscribe::{MESSAGE_TYPE_UNSUBSCRIBE, Unsubscribe};
 use crate::messages::unsubscribed::{MESSAGE_TYPE_UNSUBSCRIBED, Unsubscribed};
 use crate::messages::welcome::{MESSAGE_TYPE_WELCOME, Welcome};
 use crate::messages::yield_::{MESSAGE_TYPE_YIELD, Yield};
+use alloc::{boxed::Box, format, vec::Vec};
 
 pub fn to_message(wamp_msg: Vec<Value>) -> Result<Box<dyn Message>, XError> {
     if wamp_msg.is_empty() {

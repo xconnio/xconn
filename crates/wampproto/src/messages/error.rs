@@ -1,10 +1,11 @@
+use crate::HashMap;
 use crate::messages;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::any::Any;
 use messages::message::{Field, Message, Wire};
 use messages::payload::Payload;
 use messages::types::{Error as XError, Value};
 use messages::validator::Fields;
-use std::any::Any;
-use std::collections::HashMap;
 
 pub const MESSAGE_TYPE_ERROR: Value = Value::Int(8);
 pub const MESSAGE_NAME_ERROR: &str = "ERROR";

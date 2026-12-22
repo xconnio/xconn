@@ -1,9 +1,10 @@
+use crate::HashMap;
 use crate::messages::types::{Error, Value};
-use std::collections::HashMap;
+use alloc::{format, string::String, vec::Vec};
 
 /// Moves the fields of a validated message out in wire order.
 pub(super) struct Fields {
-    values: std::vec::IntoIter<Value>,
+    values: alloc::vec::IntoIter<Value>,
     name: &'static str,
 }
 
