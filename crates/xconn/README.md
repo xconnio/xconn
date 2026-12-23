@@ -84,10 +84,64 @@ config.authorizer = Some(Arc::new(|session, request| {
 The router checks the role's permissions first. If no rule grants access,
 the authorizer decides. Without an authorizer, the router denies the request.
 
+## Without the standard library
+
+The `portable` feature adds `xconn::portable::Session`, a RawSocket client for
+microcontrollers with a heap allocator. It joins as a caller, publisher and
+subscriber over any socket that implements the `Read` and `Write` traits of
+`embedded-io-async` 0.7, such as an embassy-net TCP socket. Pick the serializer
+and authentication through `wampproto`; without `std`, CBOR with Anonymous or
+Ticket authentication is available.
+
+```toml
+xconn = { version = "0.10", default-features = false, features = ["portable"] }
+wampproto = { version = "0.10", default-features = false, features = ["alloc", "cbor"] }
+```
+
+The application connects the socket and drives the session. Each request waits
+for its reply, and `next_event` returns events, including those that arrived
+during a request. This partial example runs inside the application's async task:
+
+```rust,ignore
+use wampproto::authenticators::ticket::TicketAuthenticator;
+use wampproto::serializers::codec::Codec;
+use wampproto::{HashMap, messages::types::Value};
+use xconn::portable::{Config, Session};
+
+let authenticator = TicketAuthenticator::new("device", "ticket", HashMap::new());
+let mut session = Session::join(socket, "realm1", Codec::Cbor, Box::new(authenticator), Config::default()).await?;
+
+let subscription = session.subscribe("example.commands").await?;
+session.publish("example.readings", vec![Value::Int(21)], HashMap::new()).await?;
+let result = session.call("example.echo", vec![Value::Str("hello".into())], HashMap::new()).await?;
+let event = session.next_event().await?;
+session.leave().await?;
+```
+
+`Config` bounds the largest frame accepted from the router, 64 KiB by default,
+and the events held while a request waits, 16 by default. The session rejects a
+larger frame from its header, before reading the payload, and closes when the
+event queue overflows. Router pings are answered while the session reads. Any
+future may be dropped, for example in a `select` with a timer, if the socket's
+`read` and `write` lose no data when dropped. A dropped request may still reach
+the router; its reply is discarded.
+
+At the defaults, the queue can hold 16 frames of up to 64 KiB, about 1 MiB of
+wire data, and decoded events can take more heap than that. On a device with
+little memory, lower both limits to what the application expects:
+
+```rust,ignore
+let config = Config { max_message_size: 4096, max_queued_events: 4 };
+```
+
+Disabling the defaults requires either `std` or `portable`.
+
 ## Features
 
 | Feature | Purpose |
 | --- | --- |
+| `std` | The clients, routers and transports above (default) |
+| `portable` | RawSocket client for targets without the standard library (`xconn::portable`) |
 | `services` | Generic RPC bridges, endpoint discovery, and attachment supervision |
 | `crypto` | Re-export portable packet encryption as `xconn::crypto` |
 | `cli` | Client commands and router executable with in-memory, SQLite and PostgreSQL account storage |
