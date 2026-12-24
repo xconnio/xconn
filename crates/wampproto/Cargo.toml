@@ -12,10 +12,10 @@ readme = "README.md"
 default = ["std", "msgpack"]
 # Build without std, using only alloc. std takes precedence when both are enabled.
 alloc = ["dep:hashbrown", "dep:spin"]
-std = ["serde/std", "serde_bytes/std", "ciborium?/std", "memchr/std", "bytes/std"]
+std = ["serde/std", "serde_bytes/std", "ciborium?/std", "dep:rmp-serde", "memchr/std", "bytes/std"]
 router = ["std", "dep:patricia_tree", "dep:slab", "dep:foldhash", "dep:rand", "dep:getrandom", "dep:time"]
 json = ["std", "dep:serde_json", "dep:base64"]
-msgpack = ["std", "dep:rmp", "dep:rmp-serde"]
+msgpack = ["dep:rmp"]
 cbor = ["dep:ciborium"]
 cryptosign = ["std", "dep:ed25519-dalek", "dep:hex", "dep:getrandom"]
 wampcra = ["std", "dep:base64", "dep:getrandom", "dep:hex", "dep:hmac", "dep:pbkdf2", "dep:serde_json", "dep:sha2", "dep:time"]
@@ -33,7 +33,7 @@ serde_bytes = { version = "0.11", default-features = false, features = ["alloc"]
 ciborium = { version = "0.2.2", default-features = false, optional = true }
 serde_json = { version = "1.0.140", optional = true }
 rmp-serde = { version = "1.3.0", optional = true }
-rmp = { version = "0.8", optional = true }
+rmp = { version = "0.8", default-features = false, optional = true }
 memchr = { version = "2.7", default-features = false, features = ["alloc"] }
 bytes = { version = "1", default-features = false }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "serde"], optional = true }
@@ -57,6 +57,7 @@ spin = { version = "0.12", default-features = false, features = ["portable_atomi
 
 [dev-dependencies]
 hex = "0.4.3"
+rmp-serde = "1.3.0"
 serde_json = "1.0.140"
 
 [[example]]

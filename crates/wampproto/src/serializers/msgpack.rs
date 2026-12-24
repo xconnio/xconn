@@ -1,10 +1,19 @@
-use super::frame::{self, Check, Format, Header, Kind};
+use super::frame::Format;
+#[cfg(feature = "std")]
+use super::frame::{self, Check, Header, Kind};
 use crate::messages::types::{Error, Value};
+use alloc::{string::ToString, vec::Vec};
+use core::fmt;
+#[cfg(feature = "std")]
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{DeserializeOwned, DeserializeSeed, Visitor},
 };
-use std::{fmt, io::Cursor};
+#[cfg(feature = "std")]
+use std::io::Cursor;
+
+#[cfg(not(feature = "std"))]
+mod portable;
 
 /// rmp_serde's nesting limit for a whole message. A payload element sits one level inside the
 /// message array, so it is read with one level less.
@@ -18,6 +27,7 @@ fn error(e: impl fmt::Display) -> Error {
 
 // The borrowed decoder does not expose its position. deserialize_option reads just
 // one marker, so even an incomplete trailing value is distinguishable from EOF.
+#[cfg(feature = "std")]
 fn at_end<'de>(decoder: impl Deserializer<'de, Error = rmp_serde::decode::Error>) -> bool {
     struct Marker;
     impl<'de> Visitor<'de> for Marker {
@@ -40,6 +50,7 @@ fn at_end<'de>(decoder: impl Deserializer<'de, Error = rmp_serde::decode::Error>
         Err(rmp_serde::decode::Error::InvalidMarkerRead(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof)
 }
 
+#[cfg(feature = "std")]
 fn value(frame: &[u8], pos: &mut usize) -> Result<Value, Error> {
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&frame[*pos..]));
     decoder.set_max_depth(DEPTH - 1);
@@ -48,6 +59,7 @@ fn value(frame: &[u8], pos: &mut usize) -> Result<Value, Error> {
     Ok(value)
 }
 
+#[cfg(feature = "std")]
 impl Format for MsgPack {
     fn encode<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<(), Error> {
         rmp_serde::encode::write(out, value).map_err(error)
@@ -144,7 +156,7 @@ pub(crate) fn encode_preserving_integers(value: &Value) -> Result<Vec<u8>, Error
                     write(out, value, depth + 1)?;
                 }
             }
-            _ => out.extend(rmp_serde::to_vec(value).map_err(error)?),
+            _ => MsgPack::encode(out, value)?,
         }
 
         Ok(())

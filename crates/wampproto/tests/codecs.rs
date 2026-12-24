@@ -114,7 +114,7 @@ fn language_profile_preserves_messagepack_signed_and_unsigned_integer_tags() {
     let value = Value::List(vec![
         Value::Int(100),
         Value::UInt(100),
-        Value::Dict(std::collections::HashMap::from([
+        Value::Dict(wampproto::HashMap::from([
             ("signed".into(), Value::Int(7)),
             ("unsigned".into(), Value::UInt(7)),
         ])),
@@ -137,4 +137,215 @@ fn msgpack_rejects_every_trailing_marker_even_without_its_data() {
         let bytes = [0x91, 1, marker];
         assert!(Codec::MsgPack.decode::<Vec<Value>>(&bytes).is_err(), "{marker:#x}");
     }
+}
+
+/// Values at each MessagePack width boundary, with binary data and nesting.
+#[cfg(feature = "msgpack")]
+fn msgpack_samples() -> Vec<Value> {
+    let mut values = vec![Value::Null, Value::Bool(true), Value::Bool(false), Value::Float(-1.5)];
+    let ints = [
+        0,
+        -1,
+        -32,
+        -33,
+        -128,
+        -129,
+        -32768,
+        -32769,
+        i32::MIN.into(),
+        i64::from(i32::MIN) - 1,
+        i64::MIN,
+    ];
+    values.extend(ints.map(Value::Int));
+    let uints = [
+        0,
+        127,
+        128,
+        255,
+        256,
+        65535,
+        65536,
+        u32::MAX.into(),
+        u64::from(u32::MAX) + 1,
+        u64::MAX,
+    ];
+    values.extend(uints.map(Value::UInt));
+    for len in [0, 31, 32, 255, 256, 65536] {
+        values.push(Value::Str("s".repeat(len)));
+        values.push(Value::Bytes(ByteArray(vec![0xab; len])));
+    }
+    values.push(Value::Dict((0..20).map(|i| (i.to_string(), Value::Int(i))).collect()));
+    values.push(Value::List(vec![Value::Dict(wampproto::HashMap::from([(
+        "bytes".into(),
+        Value::List(vec![Value::Bytes(ByteArray(vec![0, 255]))]),
+    )]))]));
+    values.push(Value::List(values.clone()));
+    values
+}
+
+/// rmp_serde's reading of `bytes` as a whole message, refusing trailing data.
+#[cfg(feature = "msgpack")]
+fn rmp_decode(bytes: &[u8]) -> Option<Vec<Value>> {
+    use serde::Deserialize;
+    let mut decoder = rmp_serde::Deserializer::new(bytes);
+    let values = Vec::<Value>::deserialize(&mut decoder).ok()?;
+    decoder.get_ref().is_empty().then_some(values)
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_writes_and_reads_what_rmp_serde_does() {
+    for value in msgpack_samples() {
+        let encoded = rmp_serde::to_vec(&value).unwrap();
+        assert_eq!(Codec::MsgPack.encode(&value).unwrap(), encoded, "{value:?}");
+        let expected: Value = rmp_serde::from_slice(&encoded).unwrap();
+        assert_eq!(Codec::MsgPack.decode::<Value>(&encoded).unwrap(), expected);
+    }
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_writes_rust_types_as_rmp_serde_does() {
+    use serde::{Serialize, Serializer};
+
+    #[derive(Serialize)]
+    enum Variant {
+        Unit,
+        Newtype(i8),
+        Tuple(u16, bool),
+        Struct { name: &'static str },
+    }
+
+    #[derive(Serialize)]
+    struct Record {
+        id: u32,
+        missing: Option<String>,
+        variants: Vec<Variant>,
+        bytes: [u8; 3],
+    }
+
+    /// Filtered elements, a sequence or a map whose length is known only once written.
+    struct Unsized(bool);
+
+    impl Serialize for Unsized {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let evens = (0..40).filter(|i| i % 2 == 0);
+            if self.0 {
+                serializer.collect_map(evens.map(|i| (i, 'é')))
+            } else {
+                serializer.collect_seq(evens)
+            }
+        }
+    }
+
+    let record = Record {
+        id: 70000,
+        missing: None,
+        variants: vec![
+            Variant::Unit,
+            Variant::Newtype(-5),
+            Variant::Tuple(300, true),
+            Variant::Struct { name: "x" },
+        ],
+        bytes: [1, 2, 3],
+    };
+    assert_eq!(
+        Codec::MsgPack.encode(&record).unwrap(),
+        rmp_serde::to_vec(&record).unwrap()
+    );
+    let unsized_values = [Unsized(false), Unsized(true)];
+    assert_eq!(
+        Codec::MsgPack.encode(&unsized_values).unwrap(),
+        rmp_serde::to_vec(&unsized_values).unwrap()
+    );
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_messages_with_binary_and_nested_payloads_match_rmp_serde() {
+    use wampproto::messages::{call::Call, payload::Payload};
+    use wampproto::serializers::serializer::Serializer;
+
+    let nested = Value::List(vec![Value::Dict(wampproto::HashMap::from([(
+        "bytes".into(),
+        Value::List(vec![Value::Bytes(ByteArray(vec![1, 2]))]),
+    )]))]);
+    let args = vec![Value::Bytes(ByteArray(vec![7; 300])), nested.clone()];
+    let kwargs = wampproto::HashMap::from([("nested".to_string(), nested)]);
+    let call = Call {
+        request_id: 1,
+        options: wampproto::HashMap::new(),
+        procedure: "example.echo".into(),
+        payload: Payload::new(Some(args.clone()), Some(kwargs.clone())),
+    };
+    let options = wampproto::HashMap::<String, Value>::new();
+    let frame = rmp_serde::to_vec(&(48, 1, options, "example.echo", &args, &kwargs)).unwrap();
+    assert_eq!(Codec::MsgPack.serialize(&call).unwrap(), frame);
+
+    // A frame this large keeps its payload encoded and reads it in place.
+    let message = Codec::MsgPack.deserialize(frame.clone()).unwrap();
+    let payload = message.payload().unwrap();
+    assert_eq!(payload.codec(), Some(Codec::MsgPack));
+    assert_eq!(payload.args().unwrap(), Some(args.as_slice()));
+    assert_eq!(Codec::MsgPack.serialize(message.as_ref()).unwrap(), frame);
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_accepts_and_rejects_the_same_input_as_rmp_serde() {
+    // Each marker, followed by too little data, enough data, or invalid UTF-8.
+    let tails: [&[u8]; 6] = [&[], &[0], &[1, 0xff], &[0, 1, 0xa1], &[0; 4], &[0x7f; 9]];
+    for marker in 0..=u8::MAX {
+        for tail in tails {
+            let bytes = [&[0x91, marker][..], tail].concat();
+            assert_eq!(
+                Codec::MsgPack.decode::<Vec<Value>>(&bytes).ok(),
+                rmp_decode(&bytes),
+                "{bytes:x?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
+fn msgpack_nesting_limit_matches_rmp_serde() {
+    use wampproto::serializers::serializer::Serializer;
+
+    // The limit is deeper than a debug build's default test stack.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            // Padding keeps the CALL large enough to read its payload in place.
+            let pad = "x".repeat(wampproto::serializers::frame::ENCODED_MIN);
+            let options: wampproto::HashMap<_, _> = [("pad", pad)].into_iter().collect();
+            let mut header = rmp_serde::to_vec(&(48, 1, options, "p")).unwrap();
+            header[0] = 0x95;
+            let mut accepted = Vec::new();
+            for depth in 1020..1026 {
+                let args = [vec![0x91; depth], vec![1]].concat();
+                let whole = rmp_decode(&args).is_some();
+                assert_eq!(
+                    Codec::MsgPack.decode::<Vec<Value>>(&args).is_ok(),
+                    whole,
+                    "depth {depth}"
+                );
+
+                let frame = [header.as_slice(), &args].concat();
+                let whole = rmp_decode(&frame).is_some();
+                accepted.push(whole);
+                let Ok(message) = Codec::MsgPack.deserialize(frame) else {
+                    assert!(!whole, "message at depth {depth}");
+                    continue;
+                };
+                let payload = message.payload().unwrap();
+                assert_eq!(payload.codec(), Some(Codec::MsgPack));
+                assert_eq!(payload.prepare(Codec::MsgPack).is_ok(), whole, "check at depth {depth}");
+                assert_eq!(payload.args().is_ok(), whole, "payload at depth {depth}");
+            }
+            assert!(accepted.contains(&true) && accepted.contains(&false));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
