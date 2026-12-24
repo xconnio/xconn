@@ -1,14 +1,16 @@
 pub const AUTH_METHOD: &str = "wampcra";
 
+use crate::HashMap;
 use crate::authenticators::authenticator::ClientAuthenticator;
 use crate::messages::authenticate::Authenticate;
 use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
+use alloc::string::{String, ToString};
+use alloc::{format, vec};
 use base64::{Engine as _, engine::general_purpose};
 use hmac::{Hmac, KeyInit, Mac};
 use pbkdf2::pbkdf2_hmac;
 use sha2::Sha256;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct WAMPCRAAuthenticator {
@@ -133,6 +135,7 @@ pub fn verify_wampcra_signature(signature: &str, challenge: &str, key: &[u8]) ->
     mac.verify_slice(&signature).is_ok()
 }
 
+#[cfg(feature = "std")]
 pub fn generate_wampcra_nonce() -> Result<String, Error> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate nonce: {e}")))?;
@@ -162,9 +165,11 @@ pub fn validate_cra_parameters(iterations: i64, keylen: i64) -> Result<(u32, usi
     ))
 }
 
+#[cfg(feature = "std")]
 pub use super::utcnow;
 
 /// Build the complete JSON challenge; callers sign this exact string.
+#[cfg(feature = "std")]
 pub fn generate_wampcra_challenge(
     session_id: i64,
     authid: &str,
@@ -175,6 +180,7 @@ pub fn generate_wampcra_challenge(
 }
 
 /// Hosts without a system clock (including WASM) supply their UTC timestamp.
+#[cfg(feature = "std")]
 pub fn generate_wampcra_challenge_with_timestamp(
     session_id: i64,
     authid: &str,

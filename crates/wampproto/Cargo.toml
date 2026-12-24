@@ -12,13 +12,14 @@ readme = "README.md"
 default = ["std", "msgpack"]
 # Build without std, using only alloc. std takes precedence when both are enabled.
 alloc = ["dep:hashbrown", "dep:spin"]
-std = ["serde/std", "serde_bytes/std", "ciborium?/std", "dep:rmp-serde", "memchr/std", "bytes/std"]
+# std also brings the generators for keys, challenges and nonces.
+std = ["serde/std", "serde_bytes/std", "ciborium?/std", "dep:rmp-serde", "memchr/std", "bytes/std", "hex?/std", "base64?/std", "base64?/simd-unsafe", "dep:getrandom", "dep:serde_json", "dep:time"]
 router = ["std", "dep:patricia_tree", "dep:slab", "dep:foldhash", "dep:rand", "dep:getrandom", "dep:time"]
 json = ["std", "dep:serde_json", "dep:base64"]
 msgpack = ["dep:rmp"]
 cbor = ["dep:ciborium"]
-cryptosign = ["std", "dep:ed25519-dalek", "dep:hex", "dep:getrandom"]
-wampcra = ["std", "dep:base64", "dep:getrandom", "dep:hex", "dep:hmac", "dep:pbkdf2", "dep:serde_json", "dep:sha2", "dep:time"]
+cryptosign = ["dep:ed25519-dalek", "dep:hex"]
+wampcra = ["dep:base64", "dep:hex", "dep:hmac", "dep:pbkdf2", "dep:sha2"]
 
 [dependencies]
 slab = { version = "0.4", optional = true }
@@ -40,9 +41,9 @@ hashbrown = { version = "0.17", default-features = false, features = ["default-h
 spin = { version = "0.12", default-features = false, features = ["once", "spin_mutex"], optional = true }
 
 # authentication deps
-hex = { version = "0.4.3", optional = true }
+hex = { version = "0.4.3", default-features = false, features = ["alloc"], optional = true }
 ed25519-dalek = { version = "3", optional = true }
-base64 = { version = "0.23", optional = true }
+base64 = { version = "0.23", default-features = false, features = ["alloc"], optional = true }
 hmac = { version = "0.13", optional = true }
 sha2 = { version = "0.11", optional = true }
 pbkdf2 = { version = "0.13", optional = true }
@@ -54,6 +55,10 @@ time = { optional = true, version = "0.3", default-features = false, features = 
 bytes = { version = "1", default-features = false, features = ["extra-platforms"] }
 portable-atomic-util = { version = "0.2", default-features = false, features = ["alloc"] }
 spin = { version = "0.12", default-features = false, features = ["portable_atomic"], optional = true }
+
+# Browsers provide randomness to the std generators through JavaScript.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
 
 [dev-dependencies]
 hex = "0.4.3"

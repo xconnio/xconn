@@ -8,7 +8,7 @@ pub mod ticket;
 #[cfg(feature = "wampcra")]
 pub mod wampcra;
 
-#[cfg(any(feature = "router", feature = "wampcra"))]
+#[cfg(all(feature = "std", any(feature = "router", feature = "wampcra")))]
 /// Current UTC timestamp in WAMP-CRA's millisecond format.
 pub fn utcnow() -> String {
     let format =
