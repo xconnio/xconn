@@ -71,3 +71,8 @@ required-features = ["router"]
 [[example]]
 name = "broker_memory"
 required-features = ["router"]
+
+# Cargo cannot enable a dependency only when two features are on, so std brings some that
+# other features use.
+[lints.cargo]
+unused_dependencies = "allow"
