@@ -29,7 +29,7 @@ wampproto = { version = "0.10", default-features = false, features = ["std", "cb
 ```
 
 Disabling the defaults requires either `std` or `alloc`. The `json`,
-`msgpack`, `cryptosign`, `wampcra` and `router` features enable `std`.
+`cryptosign`, `wampcra` and `router` features enable `std`.
 
 Anonymous and Ticket authentication, RawSocket framing and request IDs
 are always available. Add `cryptosign` or `wampcra` independently. WAMP-CRA
@@ -45,15 +45,21 @@ serializers. Their wire IDs stay fixed.
 ## Without the standard library
 
 Use `alloc` instead of `std` for a `no_std` client on a target with a heap
-allocator, such as a microcontroller. This build supports CBOR, Anonymous
-and Ticket authentication, the joiner, WAMP messages and RawSocket framing.
-WAMP dictionaries use `wampproto::HashMap`, which is `hashbrown::HashMap`
-without `std`. If both features are enabled, `std` takes precedence.
+allocator, such as a microcontroller. This build supports CBOR and
+MessagePack, Anonymous and Ticket authentication, the joiner, WAMP messages
+and RawSocket framing. WAMP dictionaries use `wampproto::HashMap`, which is
+`hashbrown::HashMap` without `std`. If both features are enabled, `std` takes
+precedence.
 
 ```toml
 [dependencies]
 wampproto = { version = "0.10", default-features = false, features = ["alloc", "cbor"] }
 ```
+
+Use `msgpack` in place of `cbor` for MessagePack. Without `std` it writes and
+reads the same bytes as with `std`, and refuses values nested deeper than
+1024 levels in a message. Unlike the `std` build, `Codec::decode` cannot read
+Rust enums.
 
 Targets without atomic compare-and-swap, such as `riscv32imc-unknown-none-elf`
 for ESP32-C3, use [portable-atomic](https://docs.rs/portable-atomic). The
@@ -79,6 +85,7 @@ a Go dependency to the Rust test suite.
 ```sh
 cargo test --locked -p wampproto --all-features
 cargo test --locked -p wampproto --no-default-features --features alloc,cbor
+cargo test --locked -p wampproto --no-default-features --features alloc,msgpack
 ```
 
 Check the `no_std` client on bare-metal targets:
@@ -89,5 +96,7 @@ cargo build --locked -p wampproto --no-default-features --features alloc,cbor --
 RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" \
   cargo build --locked -p wampproto --no-default-features --features alloc,cbor --target riscv32imc-unknown-none-elf
 ```
+
+Repeat both builds with `alloc,msgpack` for MessagePack.
 
 MIT. Copyright XConnIO Ltd.
