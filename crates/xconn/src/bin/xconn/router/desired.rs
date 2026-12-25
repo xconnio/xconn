@@ -30,6 +30,7 @@ pub(super) struct Change {
 }
 
 impl Desired {
+    #[cfg(unix)]
     pub fn load(path: &Path, revision: u64) -> Result<Self> {
         Self::parse(
             &std::fs::read_to_string(path)?,

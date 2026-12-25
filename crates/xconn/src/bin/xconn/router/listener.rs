@@ -343,13 +343,11 @@ impl StreamListener {
     async fn bind(router: Router, config: &Transport) -> Result<Self> {
         // Parse credentials before reserving a socket, so startup errors unwind cleanly.
         let tls = config.tls.as_ref().map(tls_config).transpose()?.map(TlsAcceptor::from);
-        let mut local = None;
-        let (socket, address, unix_path) = match config.listener.as_str() {
+        let (socket, address, unix_path, local) = match config.listener.as_str() {
             "tcp" => {
                 let socket = xconn::server::bind_tcp(&config.address).await?;
-                local = Some(socket.local_addr()?);
-                let address = socket.local_addr()?.to_string();
-                (Socket::Tcp(socket), address, None)
+                let local = socket.local_addr()?;
+                (Socket::Tcp(socket), local.to_string(), None, Some(local))
             }
 
             #[cfg(unix)]
@@ -359,6 +357,7 @@ impl StreamListener {
                     Socket::Unix(socket),
                     config.address.clone(),
                     Some(PathBuf::from(&config.address)),
+                    None,
                 )
             }
             _ => return Err("unsupported listener".into()),
