@@ -245,7 +245,7 @@ try {
     await module.initializeWasm(await readFile(path.join(artifacts, "wasm/xconn_browser_bg.wasm")));
     const result = await exercise(module, variant, uri);
     result.edges = await exerciseEdges(module, uri);
-    result.xconnURL = await exerciseXConnURL(module, uri);
+    if (uri) result.xconnURL = await exerciseXConnURL(module, uri);
     if (transportPeer) result.yamux = await exerciseYamux(module, transportPeer, variant);
     const { SocketInbox } = await import(pathToFileURL(path.join(artifacts, "transport.js")));
     result.queue = await exerciseQueue(SocketInbox);
