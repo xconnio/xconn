@@ -60,6 +60,7 @@ class ReleasePreparationTests(unittest.TestCase):
         paths = [
             ROOT / "Cargo.toml",
             ROOT / "Cargo.lock",
+            ROOT / "benchmarks/bare-metal/Cargo.lock",
             ROOT / "scripts/install-xconn-sdk.sh",
             *ROOT.glob("crates/*/Cargo.toml"),
             *ROOT.glob("bindings/*/Cargo.toml"),
@@ -98,6 +99,9 @@ class ReleasePreparationTests(unittest.TestCase):
             self.assertIn(f"## {self.version}\n", (self.root / f"bindings/{language}/CHANGELOG.md").read_text())
         for name in (*CRATES, "xconn-ffi"):
             self.assertIn(f'[[package]]\nname = "{name}"\nversion = "{self.version}"\n', updated_lock)
+        bare_metal_lock = (self.root / "benchmarks/bare-metal/Cargo.lock").read_text()
+        for name in ("xconn", "wampproto"):
+            self.assertIn(f'[[package]]\nname = "{name}"\nversion = "{self.version}"\n', bare_metal_lock)
         for relative in (
             "crates/xconn/Cargo.toml",
             "crates/xconn-core/Cargo.toml",

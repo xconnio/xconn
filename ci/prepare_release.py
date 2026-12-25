@@ -42,17 +42,20 @@ def prepare_release(version, root=ROOT):
         if updated != source:
             edits[path] = updated
 
-    path = root / "Cargo.lock"
-    source = path.read_text(encoding="utf-8")
-    for crate in (*CRATES, "xconn-ffi"):
-        source, count = re.subn(
-            rf'(\[\[package\]\]\nname = "{crate}"\nversion = ")[^"]+("\n)',
-            rf"\g<1>{version}\2",
-            source,
-        )
-        if count != 1:
-            raise ValueError(f"Expected one lockfile entry for {crate}")
-    edits[path] = source
+    for path, crates in (
+        (root / "Cargo.lock", (*CRATES, "xconn-ffi")),
+        (root / "benchmarks/bare-metal/Cargo.lock", ("xconn", "wampproto")),
+    ):
+        source = path.read_text(encoding="utf-8")
+        for crate in crates:
+            source, count = re.subn(
+                rf'(\[\[package\]\]\nname = "{crate}"\nversion = ")[^"]+("\n)',
+                rf"\g<1>{version}\2",
+                source,
+            )
+            if count != 1:
+                raise ValueError(f"Expected one lockfile entry for {crate} in {path}")
+        edits[path] = source
 
     replacements = {
         "bindings/python/pyproject.toml": (r'^version = "[^"]+"$', f'version = "{version}"'),
