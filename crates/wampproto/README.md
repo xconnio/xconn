@@ -28,8 +28,8 @@ For a CBOR-only client, disable the defaults and keep `std`.
 wampproto = { version = "0.10", default-features = false, features = ["std", "cbor"] }
 ```
 
-Disabling the defaults requires either `std` or `alloc`. The `json` and
-`router` features enable `std`.
+Disabling the defaults requires either `std` or `alloc`. The `router`
+feature enables `std`.
 
 Anonymous and Ticket authentication, RawSocket framing and request IDs
 are always available. Add `cryptosign` or `wampcra` independently. WAMP-CRA
@@ -45,9 +45,9 @@ serializers. Their wire IDs stay fixed.
 ## Without the standard library
 
 Use `alloc` instead of `std` for a `no_std` client on a target with a heap
-allocator, such as a microcontroller. This build supports CBOR and
-MessagePack, Anonymous and Ticket authentication, the joiner, WAMP messages
-and RawSocket framing. WAMP dictionaries use `wampproto::HashMap`, which is
+allocator, such as a microcontroller. This build supports CBOR, MessagePack
+and JSON, Anonymous and Ticket authentication, the joiner, WAMP messages and
+RawSocket framing. WAMP dictionaries use `wampproto::HashMap`, which is
 `hashbrown::HashMap` without `std`. If both features are enabled, `std` takes
 precedence.
 
@@ -60,6 +60,11 @@ Use `msgpack` in place of `cbor` for MessagePack. Without `std` it writes and
 reads the same bytes as with `std`, and refuses values nested deeper than
 1024 levels in a message. Unlike the `std` build, `Codec::decode` cannot read
 Rust enums.
+
+Use `json` for JSON. It reads and writes binary values as WAMP does: a string
+of NUL followed by the bytes in base64. Only `Value` reads such a string back as
+bytes. Your own types keep it as a string, and a `ByteArray` field reads the
+string's own bytes, so binary fields of your own types don't round-trip.
 
 Add `cryptosign` or `wampcra` for their client authenticators. Each brings
 only its own crypto crates, and a Ticket-only build has neither. Without
@@ -93,6 +98,7 @@ a Go dependency to the Rust test suite.
 cargo test --locked -p wampproto --all-features
 cargo test --locked -p wampproto --no-default-features --features alloc,cbor
 cargo test --locked -p wampproto --no-default-features --features alloc,msgpack
+cargo test --locked -p wampproto --no-default-features --features alloc,json
 cargo test --locked -p wampproto --no-default-features --features alloc,cbor,cryptosign,wampcra
 ```
 
@@ -105,7 +111,7 @@ RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" \
   cargo build --locked -p wampproto --no-default-features --features alloc,cbor --target riscv32imc-unknown-none-elf
 ```
 
-Repeat both builds with `alloc,msgpack` for MessagePack.
+Repeat both builds with `alloc,msgpack` for MessagePack or `alloc,json` for JSON.
 
 Add `cryptosign` or `wampcra` to check each authenticator on its own.
 
