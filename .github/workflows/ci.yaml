@@ -100,6 +100,7 @@ jobs:
           cargo test --locked -p wampproto --no-default-features --features std,cbor
           cargo test --locked -p wampproto --no-default-features --features alloc,cbor
           cargo test --locked -p wampproto --no-default-features --features alloc,msgpack
+          cargo test --locked -p wampproto --no-default-features --features alloc,json
           cargo test --locked -p wampproto --no-default-features --features alloc,cbor,cryptosign,wampcra
           cargo test --locked -p wampproto --no-default-features --features std,msgpack,cryptosign
           cargo test --locked -p wampproto --no-default-features --features router,msgpack,wampcra

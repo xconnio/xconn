@@ -51,6 +51,151 @@ fn json_carries_bytes_as_nul_and_base64() {
     assert_eq!(Codec::Json.decode::<Value>(&encoded).unwrap(), text);
 }
 
+#[cfg(feature = "json")]
+#[test]
+fn json_reads_nested_binary_keeps_other_strings_and_rejects_malformed_input() {
+    use wampproto::HashMap;
+    use wampproto::serializers::serializer::Serializer as _;
+    let bytes = |b: &[u8]| Value::Bytes(ByteArray(b.to_vec()));
+    let wire = br#"[["\u0000AQ==",[{"\u0000AQ==":"\u0000Ag=="}]],"","a\u0000AQ==",{"k":null}]"#;
+    let values = vec![
+        Value::List(vec![
+            bytes(&[1]),
+            Value::List(vec![Value::Dict(HashMap::from([("\0AQ==".into(), bytes(&[2]))]))]),
+        ]),
+        Value::Str(String::new()),
+        Value::Str("a\0AQ==".into()),
+        Value::Dict(HashMap::from([("k".into(), Value::Null)])),
+    ];
+    assert_eq!(Codec::Json.decode::<Vec<Value>>(wire).unwrap(), values);
+    assert_eq!(
+        Codec::Json
+            .decode::<Vec<Value>>(&Codec::Json.encode(&values).unwrap())
+            .unwrap(),
+        values
+    );
+
+    // Whole messages, so the fields before the payload and the payload itself are read. A long
+    // frame is read field by field, leaving its payload encoded.
+    for pad in [0, 300] {
+        let call = format!(
+            r#"[48,1,{{"x":"\u0000AQ=="}},"com.example",["\u0000AAEC/w==",["\u0000"]],{{"k":{{"n":"\u0000Ag=="}},"pad":"{}"}}]"#,
+            "a".repeat(pad)
+        );
+        let message = Codec::Json.deserialize(call.into_bytes()).unwrap().marshal().unwrap();
+        assert_eq!(
+            message,
+            vec![
+                Value::Int(48),
+                Value::Int(1),
+                Value::Dict(HashMap::from([("x".into(), bytes(&[1]))])),
+                Value::Str("com.example".into()),
+                Value::List(vec![bytes(&[0, 1, 2, 255]), Value::List(vec![bytes(&[])])]),
+                Value::Dict(HashMap::from([
+                    ("k".into(), Value::Dict(HashMap::from([("n".into(), bytes(&[2]))]))),
+                    ("pad".into(), Value::Str("a".repeat(pad))),
+                ])),
+            ]
+        );
+    }
+
+    for malformed in [
+        &br#"["\u0000AQ==""#[..],
+        br#"["\u0000AQ==",]"#,
+        br#"{"\u0000AQ==":}"#,
+        br#"["\u00"]"#,
+        b"[\"\xff\"]",
+        br#"[48,1,{},"com.example",["\u0000AQ=="],{}"#,
+    ] {
+        assert!(Codec::Json.decode::<Vec<Value>>(malformed).is_err(), "{malformed:?}");
+        assert!(Codec::Json.deserialize(malformed.to_vec()).is_err(), "{malformed:?}");
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_writes_and_reads_rust_types_with_binary_fields() {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    enum Variant {
+        Unit,
+        Newtype(ByteArray),
+        Tuple(u16, ByteArray),
+        Struct { data: ByteArray },
+    }
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct Id(ByteArray);
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct Record {
+        name: String,
+        some: Option<ByteArray>,
+        none: Option<ByteArray>,
+        id: Id,
+        pair: (ByteArray, i8),
+        variants: Vec<Variant>,
+        value: Value,
+    }
+
+    let b = |v: &[u8]| ByteArray(v.to_vec());
+    let record = Record {
+        name: "\0AQ==".into(),
+        some: Some(b(&[1])),
+        none: None,
+        id: Id(b(&[2])),
+        pair: (b(&[3]), -1),
+        variants: vec![
+            Variant::Unit,
+            Variant::Newtype(b(&[4])),
+            Variant::Tuple(7, b(&[5])),
+            Variant::Struct { data: b(&[6]) },
+        ],
+        value: Value::List(vec![Value::Bytes(b(&[7])), Value::Str("\0not base64!".into())]),
+    };
+    let wire = concat!(
+        r#"{"name":"\u0000AQ==","some":"\u0000AQ==","none":null,"id":"\u0000Ag==","#,
+        r#""pair":["\u0000Aw==",-1],"variants":["Unit",{"Newtype":"\u0000BA=="},"#,
+        r#"{"Tuple":[7,"\u0000BQ=="]},{"Struct":{"data":"\u0000Bg=="}}],"#,
+        r#""value":["\u0000Bw==","\u0000not base64!"]}"#
+    );
+    assert_eq!(String::from_utf8(Codec::Json.encode(&record).unwrap()).unwrap(), wire);
+    // Only `Value` turns NUL strings back into bytes. A typed `ByteArray` reads the string's
+    // own bytes, so it does not round-trip through JSON.
+    let raw = |text: &str| ByteArray(text.as_bytes().to_vec());
+    let expected = Record {
+        some: Some(raw("\0AQ==")),
+        id: Id(raw("\0Ag==")),
+        pair: (raw("\0Aw=="), -1),
+        variants: vec![
+            Variant::Unit,
+            Variant::Newtype(raw("\0BA==")),
+            Variant::Tuple(7, raw("\0BQ==")),
+            Variant::Struct { data: raw("\0Bg==") },
+        ],
+        ..record
+    };
+    assert_eq!(Codec::Json.decode::<Record>(wire.as_bytes()).unwrap(), expected);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_leaves_strings_of_other_types_alone() {
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    #[serde(untagged)]
+    enum Field {
+        Text(String),
+        Number(i32),
+    }
+
+    let value: serde_json::Value = Codec::Json.decode(br#"{"s":"\u0000AQ==","n":[1]}"#).unwrap();
+    assert_eq!(value, serde_json::json!({"s": "\0AQ==", "n": [1]}));
+    let field: Field = Codec::Json.decode(br#""\u0000AQ==""#).unwrap();
+    assert_eq!(field, Field::Text("\0AQ==".into()));
+    assert_eq!(Codec::Json.decode::<Field>(b"7").unwrap(), Field::Number(7));
+}
+
 #[test]
 fn binary_codecs_preserve_nul_prefixed_strings() {
     let text = Value::Str("\0AA==".into());
