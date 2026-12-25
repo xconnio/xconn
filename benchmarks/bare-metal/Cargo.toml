@@ -1,0 +1,27 @@
+[package]
+name = "bare-metal-size"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the main workspace: this binary links only for bare-metal targets.
+[workspace]
+
+[features]
+client = ["dep:xconn", "dep:wampproto"]
+cbor = ["client", "wampproto/cbor"]
+msgpack = ["client", "wampproto/msgpack"]
+json = ["client", "wampproto/json"]
+cryptosign = ["client", "wampproto/cryptosign"]
+wampcra = ["client", "wampproto/wampcra"]
+
+[dependencies]
+embedded-io-async = "0.7"
+wampproto = { path = "../../crates/wampproto", default-features = false, features = ["alloc"], optional = true }
+xconn = { path = "../../crates/xconn", default-features = false, features = ["portable"], optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -90,8 +90,9 @@ The `portable` feature adds `xconn::portable::Session`, a RawSocket client for
 microcontrollers with a heap allocator. It joins as a caller, publisher and
 subscriber over any socket that implements the `Read` and `Write` traits of
 `embedded-io-async` 0.7, such as an embassy-net TCP socket. Pick the serializer
-and authentication through `wampproto`; without `std`, CBOR with Anonymous or
-Ticket authentication is available.
+(`cbor`, `msgpack` or `json`) and authentication (`cryptosign` or `wampcra`,
+besides Anonymous and Ticket) through `wampproto`'s features. Flash sizes for
+each are in [benchmarks/bare-metal](https://github.com/xconnio/xconn/tree/main/benchmarks/bare-metal).
 
 ```toml
 xconn = { version = "0.10", default-features = false, features = ["portable"] }

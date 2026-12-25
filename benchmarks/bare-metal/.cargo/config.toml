@@ -1,0 +1,3 @@
+# riscv32imc has no atomic compare-and-swap; the measured application runs on one core.
+[target.riscv32imc-unknown-none-elf]
+rustflags = ["--cfg", "portable_atomic_unsafe_assume_single_core"]
