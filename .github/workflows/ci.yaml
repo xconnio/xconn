@@ -140,6 +140,23 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo check --locked -p xconn-crypto --target wasm32-unknown-unknown
 
+  bare-metal:
+    name: Bare-metal builds
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      # Installs the toolchain, components and targets pinned in rust-toolchain.toml.
+      - working-directory: benchmarks/bare-metal
+        run: |
+          rustup toolchain install
+          cargo fmt -- --check
+          cargo clippy --locked --release --target thumbv7em-none-eabihf --features cbor,msgpack,json,cryptosign,wampcra -- -D warnings
+      # Links the portable client with each serializer and authentication method on both targets.
+      - run: benchmarks/bare-metal/build.sh
+
   ios:
     needs: changes
     if: needs.changes.outputs.ios-sdk == 'true'

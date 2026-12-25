@@ -1,0 +1,70 @@
+{
+  "riscv32imc-unknown-none-elf": {
+    "baseline": {
+      "flash": 622,
+      "ram": 4
+    },
+    "cbor": {
+      "flash": 169366,
+      "ram": 8
+    },
+    "msgpack": {
+      "flash": 161530,
+      "ram": 8
+    },
+    "json": {
+      "flash": 171032,
+      "ram": 8
+    },
+    "cbor,cryptosign": {
+      "flash": 268252,
+      "ram": 8
+    },
+    "cbor,wampcra": {
+      "flash": 188210,
+      "ram": 8
+    },
+    "msgpack,cryptosign": {
+      "flash": 261062,
+      "ram": 8
+    },
+    "cbor,msgpack,json,cryptosign,wampcra": {
+      "flash": 364000,
+      "ram": 8
+    }
+  },
+  "thumbv7em-none-eabihf": {
+    "baseline": {
+      "flash": 452,
+      "ram": 4
+    },
+    "cbor": {
+      "flash": 114892,
+      "ram": 64
+    },
+    "msgpack": {
+      "flash": 111388,
+      "ram": 64
+    },
+    "json": {
+      "flash": 121072,
+      "ram": 64
+    },
+    "cbor,cryptosign": {
+      "flash": 190496,
+      "ram": 64
+    },
+    "cbor,wampcra": {
+      "flash": 127300,
+      "ram": 64
+    },
+    "msgpack,cryptosign": {
+      "flash": 187148,
+      "ram": 64
+    },
+    "cbor,msgpack,json,cryptosign,wampcra": {
+      "flash": 255732,
+      "ram": 64
+    }
+  }
+}

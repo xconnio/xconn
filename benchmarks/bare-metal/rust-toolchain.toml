@@ -1,0 +1,6 @@
+# Pinned, so the measurements change only when the code does.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["thumbv7em-none-eabihf", "riscv32imc-unknown-none-elf"]

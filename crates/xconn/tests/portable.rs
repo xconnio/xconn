@@ -1,8 +1,9 @@
-//! The portable client against the router over host TCP.
+//! The portable client against the router over host TCP. These tests enable `std`, so MessagePack
+//! runs through rmp-serde here; `benchmarks/bare-metal` links the no_std codecs.
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -14,8 +15,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use wampproto::authenticators::{
     anonymous::AnonymousAuthenticator,
-    server::{AuthRequest, AuthResponse, ServerAuthenticator},
+    authenticator::ClientAuthenticator,
+    cryptosign::{CryptoSignAuthenticator, generate_cryptosign_keypair},
+    server::{AuthRequest, AuthResponse, CRAKey, ServerAuthenticator},
     ticket::TicketAuthenticator,
+    wampcra::WAMPCRAAuthenticator,
 };
 use wampproto::messages::goodbye::Goodbye;
 use wampproto::messages::types::ByteArray;
@@ -104,17 +108,40 @@ impl Write for Gated {
     }
 }
 
-struct Tickets;
-impl ServerAuthenticator for Tickets {
+/// The device's Cryptosign key pair as hex: public, then private.
+static KEYS: LazyLock<(String, String)> = LazyLock::new(|| generate_cryptosign_keypair().unwrap());
+
+fn credentials(method: &str) -> Box<dyn ClientAuthenticator> {
+    match method {
+        "anonymous" => Box::new(AnonymousAuthenticator::new("device", HashMap::new())),
+        "ticket" => Box::new(TicketAuthenticator::new("device", "secret", HashMap::new())),
+        "wampcra" => Box::new(WAMPCRAAuthenticator::new("device", "secret", HashMap::new())),
+        "cryptosign" => Box::new(CryptoSignAuthenticator::try_new("device", &KEYS.1, HashMap::new()).unwrap()),
+        _ => unreachable!(),
+    }
+}
+
+struct Policy;
+impl ServerAuthenticator for Policy {
     fn methods(&self) -> Vec<String> {
-        vec!["ticket".into()]
+        ["anonymous", "ticket", "wampcra", "cryptosign"]
+            .map(String::from)
+            .to_vec()
     }
 
     fn authenticate(&self, request: &AuthRequest) -> Result<AuthResponse, wampproto::messages::types::Error> {
-        if request.ticket.as_deref() != Some("secret") {
-            return Err(wampproto::messages::types::Error::new("bad ticket"));
+        let mut response = AuthResponse::new(&request.authid, "trusted");
+        match request.method.as_str() {
+            "ticket" if request.ticket.as_deref() != Some("secret") => {
+                return Err(wampproto::messages::types::Error::new("bad ticket"));
+            }
+            "wampcra" => response.cra = Some(CRAKey::from_secret("secret", None)?),
+            "cryptosign" if request.public_key.as_ref() != Some(&KEYS.0) => {
+                return Err(wampproto::messages::types::Error::new("unknown key"));
+            }
+            _ => {}
         }
-        Ok(AuthResponse::new(&request.authid, "trusted"))
+        Ok(response)
     }
 }
 
@@ -124,7 +151,7 @@ async fn serve() -> (Router, Server) {
         .add_realm(
             "realm",
             RealmConfig {
-                authentication: Arc::new(|| Box::new(Tickets)),
+                authentication: Arc::new(|| Box::new(Policy)),
                 ..Default::default()
             },
         )
@@ -216,6 +243,65 @@ async fn portable_session_publishes_subscribes_and_calls() {
         session.unsubscribe(subscription).await.unwrap();
         assert!(matches!(session.unsubscribe(subscription).await, Err(Error::Wamp(_))));
         session.leave().await.unwrap();
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn every_serializer_and_authentication_method_works() {
+    timeout(Duration::from_secs(30), async {
+        let (router, server) = serve().await;
+        let peer = router
+            .connect_internal("realm", "peer", "trusted", Box::new(Codec::Json))
+            .await
+            .unwrap();
+        let echo = peer
+            .register("echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
+            .await
+            .unwrap();
+        assert!(echo.error.is_none());
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let from_device = peer
+            .subscribe("from.device", move |event| {
+                let sender = sender.clone();
+                async move {
+                    sender.send(event.args).unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        assert!(from_device.error.is_none());
+
+        let payload = vec![Value::Str("ping".into()), Value::Bytes(ByteArray(vec![0, 0xde, 0xad]))];
+        for codec in [Codec::Cbor, Codec::MsgPack, Codec::Json] {
+            for method in ["anonymous", "ticket", "wampcra", "cryptosign"] {
+                let socket = Socket(TcpStream::connect(server.local_addr).await.unwrap());
+                let mut session = Session::join(socket, "realm", codec, credentials(method), Config::default())
+                    .await
+                    .unwrap();
+                assert_eq!(session.details().auth_method, method);
+
+                session.subscribe("to.device").await.unwrap();
+                let published = peer
+                    .publish("to.device")
+                    .args(payload.clone())
+                    .option("acknowledge", true);
+                assert!(published.await.unwrap().unwrap().error.is_none());
+                assert_eq!(args(&session.next_event().await.unwrap()), payload);
+
+                let result = session.call("echo", payload.clone(), HashMap::new()).await.unwrap();
+                assert_eq!(result.args, payload, "{codec:?} {method}");
+
+                session
+                    .publish("from.device", payload.clone(), HashMap::new())
+                    .await
+                    .unwrap();
+                assert_eq!(received.recv().await.unwrap(), payload);
+                session.leave().await.unwrap();
+            }
+        }
         router.close();
     })
     .await
