@@ -1,12 +1,14 @@
 pub const AUTH_METHOD: &str = "cryptosign";
 
+use crate::HashMap;
 use crate::authenticators::authenticator::ClientAuthenticator;
 use crate::messages::authenticate::Authenticate;
 use crate::messages::challenge::Challenge;
 use crate::messages::types::{Error, Value};
+use alloc::format;
+use alloc::string::{String, ToString};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hex::{FromHex, ToHex};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct CryptoSignAuthenticator {
@@ -109,6 +111,7 @@ pub fn verify_cryptosign_signature(signed: &str, public_key: &[u8]) -> bool {
     key.verify_strict(&signed[64..], &signature).is_ok()
 }
 
+#[cfg(feature = "std")]
 pub fn generate_cryptosign_keypair() -> Result<(String, String), Error> {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|e| Error::new(format!("failed to generate private key: {e}")))?;
@@ -116,6 +119,7 @@ pub fn generate_cryptosign_keypair() -> Result<(String, String), Error> {
     Ok((hex::encode(key.verifying_key().as_bytes()), hex::encode(key.as_bytes())))
 }
 
+#[cfg(feature = "std")]
 pub fn generate_cryptosign_challenge() -> Result<String, Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| Error::new(format!("failed to generate challenge: {e}")))?;

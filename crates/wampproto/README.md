@@ -28,8 +28,8 @@ For a CBOR-only client, disable the defaults and keep `std`.
 wampproto = { version = "0.10", default-features = false, features = ["std", "cbor"] }
 ```
 
-Disabling the defaults requires either `std` or `alloc`. The `json`,
-`cryptosign`, `wampcra` and `router` features enable `std`.
+Disabling the defaults requires either `std` or `alloc`. The `json` and
+`router` features enable `std`.
 
 Anonymous and Ticket authentication, RawSocket framing and request IDs
 are always available. Add `cryptosign` or `wampcra` independently. WAMP-CRA
@@ -61,6 +61,13 @@ reads the same bytes as with `std`, and refuses values nested deeper than
 1024 levels in a message. Unlike the `std` build, `Codec::decode` cannot read
 Rust enums.
 
+Add `cryptosign` or `wampcra` for their client authenticators. Each brings
+only its own crypto crates, and a Ticket-only build has neither. Without
+`std`, the helpers that generate keys, challenges and nonces are unavailable,
+since they need a random source and a clock; a router provides those. A salted
+WAMP-CRA challenge must carry `iterations` and `keylen`, and is refused
+without them rather than signed unsalted.
+
 Targets without atomic compare-and-swap, such as `riscv32imc-unknown-none-elf`
 for ESP32-C3, use [portable-atomic](https://docs.rs/portable-atomic). The
 application must say how atomics are provided. On a single-core chip, build
@@ -86,6 +93,7 @@ a Go dependency to the Rust test suite.
 cargo test --locked -p wampproto --all-features
 cargo test --locked -p wampproto --no-default-features --features alloc,cbor
 cargo test --locked -p wampproto --no-default-features --features alloc,msgpack
+cargo test --locked -p wampproto --no-default-features --features alloc,cbor,cryptosign,wampcra
 ```
 
 Check the `no_std` client on bare-metal targets:
@@ -98,5 +106,7 @@ RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" \
 ```
 
 Repeat both builds with `alloc,msgpack` for MessagePack.
+
+Add `cryptosign` or `wampcra` to check each authenticator on its own.
 
 MIT. Copyright XConnIO Ltd.

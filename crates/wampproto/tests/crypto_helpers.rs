@@ -34,7 +34,7 @@ fn cryptosign_matches_existing_signature_vector_and_rejects_tampering() {
     assert!(cryptosign::sign_cryptosign_challenge(challenge, &[0; 31]).is_err());
 }
 
-#[cfg(feature = "cryptosign")]
+#[cfg(all(feature = "std", feature = "cryptosign"))]
 #[test]
 fn generated_keys_sign_and_verify_generated_challenges() {
     let (public_key, private_key) = cryptosign::generate_cryptosign_keypair().unwrap();
@@ -71,7 +71,7 @@ fn wampcra_helpers_match_independent_hmac_and_pbkdf2_vectors() {
     assert!(wampcra::derive_wamp_cra_key("password", "salt", 1, 0).is_err());
 }
 
-#[cfg(feature = "wampcra")]
+#[cfg(all(feature = "std", feature = "wampcra"))]
 #[test]
 fn wampcra_challenges_have_fresh_nonces_and_millisecond_utc_timestamps() {
     assert_eq!(
@@ -100,7 +100,7 @@ fn wampcra_challenges_have_fresh_nonces_and_millisecond_utc_timestamps() {
 #[cfg(feature = "wampcra")]
 #[test]
 fn salted_wampcra_rejects_missing_parameters_instead_of_signing_unsalted() {
-    use std::collections::HashMap;
+    use wampproto::HashMap;
     use wampproto::authenticators::authenticator::ClientAuthenticator;
     use wampproto::messages::{challenge::Challenge, types::Value};
     let authenticator = wampcra::WAMPCRAAuthenticator::new("alice", "secret", HashMap::new());
@@ -133,4 +133,85 @@ fn salted_wampcra_rejects_missing_parameters_instead_of_signing_unsalted() {
         reply.signature,
         wampcra::sign_cra_challenge("challenge", key.as_bytes()).unwrap()
     );
+}
+
+#[cfg(feature = "cryptosign")]
+#[test]
+fn cryptosign_authenticator_signs_the_existing_vector() {
+    use wampproto::HashMap;
+    use wampproto::authenticators::authenticator::ClientAuthenticator;
+    use wampproto::messages::{challenge::Challenge, types::Value};
+    let seed = "c7e8c1f8f16ec37f53ed153f8afb7f18469b051f1d24dbea2097a2a104b2e9db";
+    let authenticator = cryptosign::CryptoSignAuthenticator::try_new("alice", seed, HashMap::new()).unwrap();
+    assert_eq!(
+        authenticator.auth_extra().get("pubkey"),
+        Some(&Value::Str(
+            "c53e4f2756a52ca1ed5cd00da108b3ed7bcffe6294e78283521e5102824f52d3".into()
+        ))
+    );
+    let challenge = "a1d483092ec08960fedbaed2bc1d411568a59077b794210e251bd3abb1563f7c";
+    let mut extra = HashMap::from([("challenge".into(), Value::Str(challenge.into()))]);
+    let reply = authenticator
+        .authenticate(&Challenge {
+            auth_method: "cryptosign".into(),
+            extra: extra.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        reply.signature,
+        cryptosign::sign_cryptosign_challenge(challenge, &hex::decode(seed).unwrap()).unwrap()
+    );
+    assert!(reply.signature.ends_with(challenge));
+    extra.clear();
+    let missing = Challenge {
+        auth_method: "cryptosign".into(),
+        extra,
+    };
+    assert!(authenticator.authenticate(&missing).is_err());
+    assert!(cryptosign::CryptoSignAuthenticator::try_new("alice", "zz", HashMap::new()).is_err());
+}
+
+/// A WAMP-CRA challenge and its signatures from Python's hmac and hashlib, unsalted and
+/// with salt "salt123", 100 iterations and a 16-byte key.
+#[cfg(feature = "wampcra")]
+const CRA_CHALLENGE: &str = concat!(
+    r#"{"authid":"alice","authmethod":"wampcra","authprovider":"static","authrole":"user","#,
+    r#""nonce":"0123456789abcdef0123456789abcdef","session":3251278072152162,"#,
+    r#""timestamp":"2026-12-24T10:00:00.000Z"}"#
+);
+
+#[cfg(feature = "wampcra")]
+#[test]
+fn wampcra_authenticator_signs_salted_and_unsalted_challenges_like_python() {
+    use wampproto::HashMap;
+    use wampproto::authenticators::authenticator::ClientAuthenticator;
+    use wampproto::messages::{challenge::Challenge, types::Value};
+    let authenticator = wampcra::WAMPCRAAuthenticator::new("alice", "secret", HashMap::new());
+    let sign = |extra: &[(&str, Value)]| {
+        let mut extra: HashMap<String, Value> = extra.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        extra.insert("challenge".into(), Value::Str(CRA_CHALLENGE.into()));
+        let challenge = Challenge {
+            auth_method: "wampcra".into(),
+            extra,
+        };
+        authenticator.authenticate(&challenge).map(|reply| reply.signature)
+    };
+
+    let unsalted = "PAqChhB9cAA08ZTDt1khhC6XcIZm0NwPdzMSKEV6akA=";
+    assert_eq!(sign(&[]).unwrap(), unsalted);
+    // A null salt is no salt.
+    assert_eq!(sign(&[("salt", Value::Null)]).unwrap(), unsalted);
+
+    let salted = [
+        ("salt", Value::Str("salt123".into())),
+        ("iterations", Value::Int(100)),
+        ("keylen", Value::Int(16)),
+    ];
+    assert_eq!(
+        wampcra::derive_wamp_cra_key("secret", "salt123", 100, 16).unwrap(),
+        "EX1Y3Q9BMM2oGLxsGqDgFQ=="
+    );
+    assert_eq!(sign(&salted).unwrap(), "Kpyt1FzYjYJm4q+nHWBKPNAdK3+wOoe+wFMNc7MTvCw=");
+    assert!(sign(&[("salt", Value::Int(1))]).is_err());
+    assert!(sign(&[("salt", Value::Str("salt123".into())), ("iterations", Value::Int(0))]).is_err());
 }
