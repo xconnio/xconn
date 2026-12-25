@@ -18,7 +18,7 @@ cryptosign = ["wampproto/cryptosign", "dep:getrandom"]
 packet-crypto = ["dep:xconn-crypto"]
 
 [dependencies]
-xconn-framing = { version = "0.10.0", path = "../../../crates/xconn-framing", features = ["yamux"] }
+xconn-framing = { version = "0.11.0", path = "../../../crates/xconn-framing", features = ["yamux"] }
 xconn-crypto = { path = "../../../crates/xconn-crypto", optional = true }
 wampproto = { path = "../../../crates/wampproto", default-features = false, features = ["std", "json"] }
 wasm-bindgen = "=0.2.130"
