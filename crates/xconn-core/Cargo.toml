@@ -1,6 +1,6 @@
 [package]
 name = "xconn-core"
-version = "0.10.0"
+version = "0.11.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,17 +21,17 @@ quic = ["dep:quinn", "dep:rcgen", "dep:socket2"]
 webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:socket2"]
 
 [dependencies]
-xconn-framing = { version = "0.10.0", path = "../xconn-framing", features = ["yamux"], optional = true }
+xconn-framing = { version = "0.11.0", path = "../xconn-framing", features = ["yamux"], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 rustls-native-certs = "0.8"
 socket2 = { version = "0.6", optional = true }
-xconn-crypto = { version = "0.10.0", path = "../xconn-crypto", optional = true }
-xconn-cluster = { version = "0.10.0", path = "../xconn-cluster", optional = true }
+xconn-crypto = { version = "0.11.0", path = "../xconn-crypto", optional = true }
+xconn-cluster = { version = "0.11.0", path = "../xconn-cluster", optional = true }
 zeroize = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 getrandom = { version = "0.4", optional = true }
 # base dependencies
-wampproto = { version = "0.10.0", path = "../wampproto", default-features = false, features = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"] }
+wampproto = { version = "0.11.0", path = "../wampproto", default-features = false, features = ["router", "json", "msgpack", "cbor", "cryptosign", "wampcra"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 url = { version = "2.5.4", optional = true }
 
