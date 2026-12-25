@@ -15,18 +15,22 @@ doc = false
 required-features = ["cli"]
 
 [features]
-default = ["quic", "yamux"]
-cluster = ["xconn-core/cluster"]
-services = ["xconn-core/services", "xconn-webrtc?/services"]
-rpc-streams = ["xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams"]
-stun = ["xconn-core/stun"]
-yamux = ["xconn-core/yamux"]
-crypto = ["xconn-core/crypto"]
-sync = ["xconn-core/sync"]
-quic = ["xconn-core/quic"]
-webtransport = ["xconn-core/webtransport"]
-iam = ["dep:xconn-iam"]
-webrtc = ["dep:xconn-webrtc"]
+default = ["std", "quic", "yamux"]
+# The clients, routers and transports. Without std, only the portable client builds.
+std = ["dep:xconn-core", "dep:wampproto"]
+# A RawSocket client for targets without the standard library.
+portable = ["dep:embedded-io-async", "dep:wampproto", "wampproto/alloc"]
+cluster = ["std", "xconn-core/cluster"]
+services = ["std", "xconn-core/services", "xconn-webrtc?/services"]
+rpc-streams = ["std", "xconn-core/rpc-streams", "xconn-webrtc?/rpc-streams"]
+stun = ["std", "xconn-core/stun"]
+yamux = ["std", "xconn-core/yamux"]
+crypto = ["std", "xconn-core/crypto"]
+sync = ["std", "xconn-core/sync"]
+quic = ["std", "xconn-core/quic"]
+webtransport = ["std", "xconn-core/webtransport"]
+iam = ["std", "dep:xconn-iam"]
+webrtc = ["std", "dep:xconn-webrtc"]
 cli = [
     "dep:sqlx",
     "cluster",
@@ -61,8 +65,9 @@ cli = [
 
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
-wampproto = { version = "0.10.0", path = "../wampproto" }
-xconn-core = { version = "0.10.0", path = "../xconn-core", default-features = false }
+embedded-io-async = { version = "0.7", optional = true }
+wampproto = { version = "0.10.0", path = "../wampproto", default-features = false, optional = true }
+xconn-core = { version = "0.10.0", path = "../xconn-core", default-features = false, optional = true }
 xconn-iam = { version = "0.10.0", path = "../xconn-iam", optional = true }
 xconn-webrtc = { version = "0.10.0", path = "../xconn-webrtc", optional = true }
 uuid = { version = "1", optional = true }
@@ -125,6 +130,10 @@ name = "probe_watches"
 
 [[example]]
 name = "realm_isolation"
+
+[[test]]
+name = "portable"
+required-features = ["std", "portable"]
 
 [[test]]
 name = "doctor"

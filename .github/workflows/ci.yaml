@@ -103,7 +103,9 @@ jobs:
           cargo test --locked -p wampproto --no-default-features --features router,msgpack,wampcra
           cargo test --locked -p wampproto --no-default-features --features router,json
       - if: runner.os == 'Linux'
-        run: cargo check --locked -p xconn --no-default-features
+        run: cargo check --locked -p xconn --no-default-features --features std
+      - if: runner.os == 'Linux'
+        run: cargo check --locked -p xconn --no-default-features --features portable,wampproto/cbor
       - if: runner.os == 'Linux'
         run: cargo check --locked -p xconn --no-default-features --features services
       - if: runner.os == 'Linux'
