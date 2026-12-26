@@ -138,7 +138,12 @@ func (s *Server) listen(network Network, address, transport string, certificate 
 	}
 
 	response := nativeFields(value)
-	listener := &Listener{handle: nativeUint64(response["handle"]), Address: stringField(response, "address")}
+	listener := &Listener{
+		handle:  nativeUint64(response["handle"]),
+		Address: stringField(response, "address"),
+		done:    make(chan struct{}),
+	}
+	go waitListener(context.Background(), listener.handle, listener.done)
 	if network == NetworkUnix {
 		listener.addr = &net.UnixAddr{Name: listener.Address, Net: "unix"}
 	}
@@ -221,8 +226,9 @@ func (s *Server) Close() error {
 	return nil
 }
 
+// NewListener wraps a custom listener. Its Done channel closes only when Close is called.
 func NewListener(closer io.Closer, addr net.Addr) *Listener {
-	return &Listener{closer: closer, addr: addr, Address: addr.String()}
+	return &Listener{closer: closer, addr: addr, Address: addr.String(), done: make(chan struct{})}
 }
 
 func (l *Listener) Addr() net.Addr {

@@ -11,6 +11,11 @@ use tokio::{
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use wampproto::serializers::codec::Codec;
 
+/// Wait for an accept loop to drop the sender it owns.
+pub(crate) async fn ended(mut accepting: watch::Receiver<()>) {
+    while accepting.changed().await.is_ok() {}
+}
+
 /// Default number of concurrent handshakes per TCP listener.
 pub const MAX_PENDING_HANDSHAKES: usize = 1024;
 
@@ -143,6 +148,7 @@ enum Transport {
 pub struct Server {
     pub local_addr: SocketAddr,
     stop: watch::Sender<bool>,
+    accepting: watch::Receiver<()>,
     task: JoinHandle<()>,
 }
 
@@ -156,6 +162,12 @@ impl Drop for Server {
 impl Server {
     pub fn close(&self) {
         self.stop.send_replace(true);
+    }
+
+    /// Resolves once the listener no longer accepts connections, because it was closed or its
+    /// socket failed. The future does not keep the listener open.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        crate::server::ended(self.accepting.clone())
     }
 
     pub async fn rawsocket(router: Router, addr: SocketAddr) -> Result<Self, Error> {
@@ -194,6 +206,7 @@ impl Server {
         let listener = bind_tcp(addr).await.map_err(|e| Error::new(e.to_string()))?;
         let local_addr = listener.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
+        let (running, accepting) = watch::channel(());
         let task = tokio::spawn(async move {
             let router = Arc::new(router);
             let mut connections = tokio::task::JoinSet::new();
@@ -219,11 +232,19 @@ impl Server {
                 }
             }
 
+            // The address is free again once `stopped` resolves.
+            drop(listener);
+            drop(running);
             connections.abort_all();
 
             while connections.join_next().await.is_some() {}
         });
-        Ok(Self { local_addr, stop, task })
+        Ok(Self {
+            local_addr,
+            stop,
+            accepting,
+            task,
+        })
     }
 }
 
@@ -288,6 +309,7 @@ async fn serve_connection<S>(
 #[cfg(unix)]
 pub struct UnixServer {
     stop: watch::Sender<bool>,
+    accepting: watch::Receiver<()>,
     task: JoinHandle<()>,
     path: std::path::PathBuf,
     identity: (u64, u64),
@@ -303,6 +325,12 @@ impl UnixServer {
 
     pub fn close(&self) {
         self.stop.send_replace(true);
+    }
+
+    /// Resolves once the listener no longer accepts connections, because it was closed or its
+    /// socket failed. The future does not keep the listener open.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        crate::server::ended(self.accepting.clone())
     }
 
     pub async fn listen(router: Router, path: &str, websocket: bool) -> Result<Self, Error> {
@@ -344,6 +372,7 @@ impl UnixServer {
         let path = std::path::PathBuf::from(path);
         let identity = Self::socket_identity(&path).map_err(|e| Error::new(e.to_string()))?;
         let (stop, mut stopped) = watch::channel(false);
+        let (running, accepting) = watch::channel(());
         let task = tokio::spawn(async move {
             let router = Arc::new(router);
             let mut connections = tokio::task::JoinSet::new();
@@ -363,12 +392,16 @@ impl UnixServer {
                 }
             }
 
+            // The address is free again once `stopped` resolves.
+            drop(listener);
+            drop(running);
             connections.abort_all();
 
             while connections.join_next().await.is_some() {}
         });
         Ok(Self {
             stop,
+            accepting,
             task,
             path,
             identity,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 
 	"github.com/xconnio/xconn/bindings/go/messages"
@@ -68,7 +69,22 @@ type Listener struct {
 	err     error
 	handle  uint64
 	Address string
+	done    chan struct{}
 	once    sync.Once
+}
+
+// Done is closed when the listener stops accepting connections, because it was closed or its
+// socket failed.
+func (l *Listener) Done() <-chan struct{} { return l.done }
+
+// waitListener closes done once the native listener stops.
+func waitListener(ctx context.Context, handle uint64, done chan struct{}) {
+	_, err := invoke(ctx, "listener_stopped", map[string]any{"handle": handle})
+	// The listener may already be closed. Any other error, such as from an older native library,
+	// says nothing about the listener.
+	if err == nil || strings.Contains(err.Error(), "closed or invalid resource") {
+		close(done)
+	}
 }
 
 func (r *Router) Listen(ctx context.Context, address, transport string) (*Listener, error) {
@@ -78,7 +94,12 @@ func (r *Router) Listen(ctx context.Context, address, transport string) (*Listen
 	}
 
 	fields := nativeFields(value)
-	listener := &Listener{handle: nativeUint64(fields["handle"]), Address: fields["address"].(string)}
+	listener := &Listener{
+		handle:  nativeUint64(fields["handle"]),
+		Address: fields["address"].(string),
+		done:    make(chan struct{}),
+	}
+	go waitListener(context.WithoutCancel(ctx), listener.handle, listener.done)
 	r.mu.Lock()
 
 	if r.closed {
@@ -96,6 +117,9 @@ func (l *Listener) Close() error {
 	l.once.Do(func() {
 		if l.closer != nil {
 			l.err = l.closer.Close()
+			if l.done != nil {
+				close(l.done)
+			}
 		} else {
 			closeHandle(l.handle)
 		}

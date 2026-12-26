@@ -161,6 +161,10 @@ async fn dispatch_fields(mut f: HashMap<String, Value>) -> Result<resources::Out
             close(handle_field(&f, "handle")?);
             plain(Value::Null)
         }
+        "listener_stopped" => {
+            resources::listener_stopped(handle_field(&f, "handle")?)?.await;
+            plain(Value::Null)
+        }
         "callbacks_new" | "callbacks_next" | "callbacks_reply" => callbacks::dispatch(&method, f).await,
         "listen" | "permission_match" | "realm_add" | "realm_alias" | "realm_authorizer" | "realm_has"
         | "realm_meta" | "realm_remove" | "role_add" | "role_has" | "role_remove" | "router_new" => {

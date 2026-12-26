@@ -427,6 +427,7 @@ pub struct Listener {
     served: Option<Arc<ServedCertificate>>,
     connections: Arc<StdMutex<Vec<backend::Connection>>>,
     endpoint: quinn::Endpoint,
+    accepting: tokio::sync::watch::Receiver<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -511,7 +512,9 @@ impl Listener {
         let peers = connections.clone();
         let serializers: Arc<[Codec]> = serializers.into();
         let incoming = endpoint.clone();
+        let (running, accepting) = tokio::sync::watch::channel(());
         let task = tokio::spawn(async move {
+            let _running = running;
             let pending = Arc::new(AtomicUsize::new(0));
             let mut handlers = tokio::task::JoinSet::new();
 
@@ -540,6 +543,7 @@ impl Listener {
             served,
             connections,
             endpoint,
+            accepting,
             task,
         })
     }
@@ -548,6 +552,12 @@ impl Listener {
     /// server configuration. `certificate` keeps the one it started with.
     pub fn served_certificate(&self) -> Option<Arc<ServedCertificate>> {
         self.served.clone()
+    }
+
+    /// Resolves once the listener no longer accepts connections, because it was closed or its
+    /// socket failed. The future does not keep the listener open.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        crate::server::ended(self.accepting.clone())
     }
 
     /// Raw streams are reserved and always disabled.

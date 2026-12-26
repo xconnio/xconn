@@ -14,8 +14,13 @@ type WebTransportListener struct {
 	callbacks   *foreignCallbacks
 	Address     string
 	Certificate []byte
+	done        chan struct{}
 	once        sync.Once
 }
+
+// Done is closed when the listener stops accepting connections, because it was closed or its
+// socket failed.
+func (l *WebTransportListener) Done() <-chan struct{} { return l.done }
 
 // ListenWebTransport serves one HTTP/3 CONNECT path using the supplied certificate.
 func (s *Server) ListenWebTransport(
@@ -65,7 +70,9 @@ func (s *Server) ListenWebTransport(
 	}
 	fields = nativeFields(value)
 	listener := &WebTransportListener{handle: nativeUint64(fields["handle"]), callbacks: callbacks,
-		Address: stringField(fields, "address"), Certificate: fields["certificate"].([]byte)}
+		Address: stringField(fields, "address"), Certificate: fields["certificate"].([]byte),
+		done: make(chan struct{})}
+	go waitListener(context.WithoutCancel(ctx), listener.handle, listener.done)
 	s.router.mu.Lock()
 	if s.router.closed {
 		s.router.mu.Unlock()
