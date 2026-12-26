@@ -558,10 +558,8 @@ fn event_history(realm: &str, history: HistoryFile) -> Result<EventHistory> {
 }
 
 fn matching(value: &str) -> Result<MatchPolicy> {
-    match value {
-        "exact" => Ok(MatchPolicy::Exact),
-        "prefix" => Ok(MatchPolicy::Prefix),
-        "wildcard" => Ok(MatchPolicy::Wildcard),
+    match MatchPolicy::parse(value) {
+        Ok(policy) if !value.is_empty() => Ok(policy),
         _ => Err(format!("unknown match policy: {value}").into()),
     }
 }
@@ -571,7 +569,7 @@ fn name(value: &str) -> bool {
 }
 
 pub fn valid_uri(value: &str) -> bool {
-    name(value) && !value.split('.').any(str::is_empty)
+    MatchPolicy::Exact.is_valid(value)
 }
 
 impl Config {
@@ -1253,7 +1251,7 @@ fn validate_realms(
     let mut realms = HashMap::new();
 
     for realm in realm_configs {
-        if !name(&realm.name) || realm.name.split('.').any(str::is_empty) || realms.contains_key(&realm.name) {
+        if !valid_uri(&realm.name) || realms.contains_key(&realm.name) {
             return Err("invalid or duplicate realm".into());
         }
 
@@ -1888,6 +1886,16 @@ realms: {{realm1: {{roles: {{admin: [{{uri: '', allow: [call]}}]}}, users: [{use
         assert!(realm("{authid: alice, role: admin}").is_err());
         assert!(realm("{authid: alice, role: admin, ticket: t, salt: s}").is_err());
         assert!(realm("{authid: alice, role: admin, ticket: t}, {authid: alice, role: admin, secret: s}").is_err());
+    }
+
+    #[test]
+    fn explicit_match_policy_must_be_nonempty_and_known() {
+        for policy in ["", "unknown"] {
+            assert_eq!(
+                matching(policy).unwrap_err().to_string(),
+                format!("unknown match policy: {policy}")
+            );
+        }
     }
 
     #[test]
