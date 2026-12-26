@@ -2,15 +2,13 @@ use super::{
     Action, AuthorizationRequest, Dispatch, GET_EVENTS, HISTORY, MatchPolicy, Outgoing, PROBE, ROUTER_SESSION, Realm,
     call_timeout,
 };
-use crate::{Error, guard::Access, probe::ProbeKind};
+use crate::{Error, guard::Access};
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock, atomic::Ordering},
 };
 use wampproto::{
-    messages::{
-        call::Call, error::Error as ProtocolError, message::Message, payload::Payload, result::Result_, types::Value,
-    },
+    messages::{call::Call, error::Error as ProtocolError, message::Message, payload::Payload, types::Value},
     routing::RoutedMessage,
 };
 
@@ -31,7 +29,7 @@ pub(super) fn dispatch_message(
         return Ok(true);
     }
     if let Some(call) = call.filter(|c| c.procedure == PROBE) {
-        answer_probe(realm, id, attachment, call)?;
+        super::watches::answer_probe(realm, id, attachment, call)?;
         return Ok(true);
     }
     let timeout = call.and_then(call_timeout);
@@ -185,87 +183,6 @@ fn read_history(
         }
     }
     Ok(true)
-}
-
-/// Answers `io.xconn.probe` with whether there is a callee or subscriber, or keeps the call open
-/// and sends a progressive result whenever that changes. Requires the probe action on the URI, not
-/// permission to call the procedure.
-fn answer_probe(realm: &Arc<RwLock<Realm>>, id: i64, attachment: &Arc<()>, call: &Call) -> Result<(), Error> {
-    let target = match call.payload.args() {
-        Ok(Some([Value::Str(uri), Value::Str(kind)])) => match kind.as_str() {
-            "callees" => Some((uri, ProbeKind::Callees)),
-            "subscribers" => Some((uri, ProbeKind::Subscribers)),
-            _ => None,
-        },
-        _ => None,
-    };
-    let watch = match call
-        .payload
-        .kwargs()
-        .map(|kwargs| kwargs.and_then(|kwargs| kwargs.get("watch")))
-    {
-        Ok(None | Some(Value::Bool(false))) => Some(false),
-        // Updates are progressive results, so the caller must accept them.
-        Ok(Some(Value::Bool(true))) if call.options.get("receive_progress") == Some(&Value::Bool(true)) => Some(true),
-        _ => None,
-    };
-    let Some(((uri, kind), watch)) = target.zip(watch) else {
-        let guard = realm.read().unwrap();
-        guard.check_attachment(id, attachment)?;
-        return guard.deliver(id, call_error(call.request_id, "wamp.error.invalid_argument"));
-    };
-
-    let (allowed, authorizer) = {
-        let guard = realm.read().unwrap();
-        guard.check_attachment(id, attachment)?;
-        let client = guard.clients.get(&id).ok_or_else(|| Error::new("unknown session"))?;
-        let allowed = guard
-            .config
-            .roles
-            .get(&client.details.auth_role)
-            .is_some_and(|rules| rules.iter().any(|p| p.allows(Action::Probe, uri)));
-        let authorizer = guard.config.authorizer.clone().filter(|_| !allowed);
-        (allowed, authorizer.map(|authorize| (authorize, client.details.clone())))
-    };
-    // The authorizer may call back into the router.
-    let allowed = allowed
-        || authorizer.is_some_and(|(authorize, details)| {
-            authorize(
-                &details,
-                &AuthorizationRequest {
-                    action: Action::Probe,
-                    uri,
-                    matching: MatchPolicy::Exact,
-                    message: call,
-                },
-            )
-        });
-
-    if allowed && watch {
-        // Exclusive access orders the first result before any change.
-        let mut guard = realm.write().unwrap();
-        guard.check_attachment(id, attachment)?;
-        guard.open_watch(id, call.request_id, kind, uri);
-        if let Some((request_id, timeout)) = call_timeout(call) {
-            guard.arm_timeout(realm, id, request_id, timeout);
-        }
-        return Ok(());
-    }
-
-    let guard = realm.read().unwrap();
-    guard.check_attachment(id, attachment)?;
-    if !allowed {
-        return guard.deliver(id, call_error(call.request_id, "wamp.error.not_authorized"));
-    }
-    let available = guard.probe(id, kind, uri);
-    guard.deliver(
-        id,
-        Result_ {
-            request_id: call.request_id,
-            details: HashMap::new(),
-            payload: Payload::new(Some(vec![Value::Bool(available)]), None),
-        },
-    )
 }
 
 // Take the queue lock in dispatch order so a later INTERRUPT cannot overtake
