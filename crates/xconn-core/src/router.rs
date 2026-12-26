@@ -3,25 +3,24 @@ use super::{
     guard::{self, Access, Guard, Guards, PendingRequest},
     joiner::join,
     peer::{MemoryPeer, Peer},
-    probe::{ProbeKind, ProbeWatch, Probes, Target, Updates},
+    probe::{ProbeKind, Probes, Target, Updates},
     session::Session,
 };
 use crate::{Error, Serializer};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{Notify, mpsc};
 use wampproto::messages::payload::Payload;
 use wampproto::serializers::codec::Codec;
 use wampproto::{
     acceptor::{Acceptor, AcceptorAction},
     authenticators::server::AnonymousAuthenticator,
-    broker::{Broker, EventDelivery},
+    broker::Broker,
     dealer::ConcurrentDealer,
     messages::{
         call::Call,
@@ -49,57 +48,18 @@ use wampproto::{
 mod cluster_rpc;
 mod config;
 mod dispatch;
+mod queue;
 
 pub use config::*;
 use dispatch::{call_error, dispatch_message, history_query};
+use queue::{Outgoing, Queue, QueueState};
 
 /// Maximum messages processed before yielding. Buffered reads can otherwise monopolize a worker.
 const READ_TURN: u32 = 32;
 
-/// Maximum messages per write batch.
-const WRITE_BATCH: usize = 32;
-/// Maximum bytes per write batch. A single larger message forms its own batch.
-const WRITE_BATCH_BYTES: usize = 64 * 1024;
-
-type EventFrame = OnceLock<Result<Vec<u8>, AuthenticationError>>;
-
-struct SharedEvent {
-    message: Box<dyn Message>,
-    size: usize,
-    json: EventFrame,
-    msgpack: EventFrame,
-    cbor: EventFrame,
-}
-
-impl SharedEvent {
-    fn encode(&self, serializer: &dyn Serializer) -> Result<Vec<u8>, AuthenticationError> {
-        let encode = || serializer.serialize(self.message.as_ref());
-        let frame = match serializer.shared_event_codec() {
-            Some(Codec::Json) => &self.json,
-            Some(Codec::MsgPack) => &self.msgpack,
-            Some(Codec::Cbor) => &self.cbor,
-            None => return encode(),
-        };
-        frame.get_or_init(encode).clone()
-    }
-}
-
-/// The writer sends queued items in order and encodes messages outside the realm lock.
-enum Outgoing {
-    Event(Arc<SharedEvent>),
-    Frame(Vec<u8>),
-    History(Box<Result_>),
-    /// The availability that a watch reports when this is written, not when it is queued.
-    Probe(Arc<ProbeWatch>),
-    Message(Arc<dyn Message>),
-    /// Replaces everything still queued. The writer stops after sending it.
-    Goodbye(Arc<dyn Message>),
-}
-
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
 const GUARD_OVERLAP: &str = "io.xconn.error.guard_overlap";
-const SLOW_CONSUMER: &str = "xconn.close.slow_consumer";
 const CALLEE_UNAVAILABLE: &str = "wamp.error.unavailable";
 const GET_EVENTS: &str = "wamp.subscription.get_events";
 /// Reads the event history of a topic, as `wamp.subscription.get_events` does for a subscription.
@@ -122,33 +82,6 @@ fn is_reserved(uri: &str) -> bool {
     uri.split('.').next() == Some("wamp")
 }
 
-/// Limit the queue by message count as well as bytes. Router-generated messages may have no encoded size.
-const MAX_QUEUED_MESSAGES: usize = 65_536;
-
-impl Outgoing {
-    /// Return true for replies to the client. EVENT, INVOCATION and INTERRUPT originate elsewhere.
-    fn is_reply(&self) -> bool {
-        match self {
-            Outgoing::Event(_) => false,
-            Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
-            Outgoing::History(_) | Outgoing::Probe(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
-        }
-    }
-
-    /// Estimate the encoded size from the received payload and a fixed overhead.
-    fn size(&self) -> usize {
-        match self {
-            Outgoing::Event(event) => event.size,
-            Outgoing::Frame(data) => data.len(),
-            Outgoing::History(result) => 64 + result.payload.size_hint(),
-            Outgoing::Probe(_) => 64,
-            Outgoing::Message(message) | Outgoing::Goodbye(message) => {
-                64 + message.payload().map_or(0, Payload::size_hint)
-            }
-        }
-    }
-}
-
 /// Default queue capacity per client, in bytes.
 pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 /// Default write deadline.
@@ -167,113 +100,6 @@ impl Default for SlowConsumerLimits {
             max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
             write_deadline: DEFAULT_WRITE_DEADLINE,
         }
-    }
-}
-
-/// Slow consumer status codes for `QueueState::slow`.
-const QUEUE_FULL: u8 = 1;
-const WRITE_DEADLINE: u8 = 2;
-
-struct QueueState {
-    /// `QUEUE_FULL` or `WRITE_DEADLINE` once the client is a slow consumer, or 0.
-    slow: AtomicU8,
-    bytes: AtomicUsize,
-    /// Bytes of queued replies to the client's own requests.
-    reply_bytes: AtomicUsize,
-    messages: AtomicUsize,
-    /// Number of queued replies to the client's own requests.
-    reply_messages: AtomicUsize,
-    max_bytes: usize,
-    /// In-process sessions have no limits because the application cannot reconnect them automatically.
-    limited: bool,
-    /// Count read pauses that may leave a PONG unread.
-    pauses: AtomicU64,
-    /// Count write batches that may delay a PING.
-    batches: AtomicU64,
-    /// Count incoming messages so keepalive probes only idle clients.
-    reads: AtomicU64,
-    closing: AtomicBool,
-    closed: Notify,
-    /// Notified whenever the writer has written a batch.
-    drained: Notify,
-}
-
-impl QueueState {
-    /// Returns true if messages other than replies to the client's own requests fill the queue.
-    fn full(&self) -> bool {
-        // The writer lowers each total before its reply part, so loading the reply part first
-        // never counts replies as other messages.
-        let replies = self.reply_bytes.load(Ordering::Acquire);
-        let bytes = self.bytes.load(Ordering::Relaxed);
-        let reply_messages = self.reply_messages.load(Ordering::Acquire);
-        let messages = self.messages.load(Ordering::Relaxed);
-        self.limited
-            && (bytes.saturating_sub(replies) >= self.max_bytes
-                || messages.saturating_sub(reply_messages) >= MAX_QUEUED_MESSAGES)
-    }
-
-    /// Pause reads while replies to the client's own requests fill the queue.
-    fn paused(&self) -> bool {
-        self.limited
-            && (self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
-                || self.reply_messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES)
-    }
-}
-
-/// Outgoing messages of one client. Queuing never waits for the client.
-struct Queue {
-    sender: mpsc::UnboundedSender<Outgoing>,
-    state: Arc<QueueState>,
-}
-
-impl Queue {
-    /// A full subscriber must disconnect rather than silently miss an event.
-    /// The router's own messages, including meta events, are always queued.
-    /// RPC dispatch handles full callees separately in `deliver_rpc`.
-    fn push(&self, item: Outgoing, own: bool) -> Result<(), Error> {
-        if self.state.closing.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if !own
-            && self.state.full()
-            && (matches!(item, Outgoing::Event(_))
-                || matches!(&item, Outgoing::Message(message) if message.message_type() == Value::Int(36)))
-        {
-            self.state.slow.store(QUEUE_FULL, Ordering::Relaxed);
-            self.close(Arc::new(Goodbye {
-                details: HashMap::from([(
-                    "message".into(),
-                    Value::Str("too many messages were waiting to be sent".into()),
-                )]),
-                reason: SLOW_CONSUMER.into(),
-            }));
-            return Ok(());
-        }
-
-        self.enqueue(item)
-    }
-
-    fn enqueue(&self, item: Outgoing) -> Result<(), Error> {
-        let size = item.size();
-        self.state.bytes.fetch_add(size, Ordering::Relaxed);
-        if item.is_reply() {
-            self.state.reply_bytes.fetch_add(size, Ordering::Relaxed);
-            self.state.reply_messages.fetch_add(1, Ordering::Relaxed);
-        }
-        self.state.messages.fetch_add(1, Ordering::Relaxed);
-        self.sender.send(item).map_err(|_| Error::new("recipient unavailable"))
-    }
-
-    /// Sends `goodbye` in place of everything still queued and ends the session.
-    fn close(&self, goodbye: Arc<dyn Message>) {
-        if self.state.closing.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let goodbye = Outgoing::Goodbye(goodbye);
-        self.state.bytes.fetch_add(goodbye.size(), Ordering::Relaxed);
-        self.state.messages.fetch_add(1, Ordering::Relaxed);
-        let _ = self.sender.send(goodbye);
-        self.state.closed.notify_one();
     }
 }
 
@@ -377,57 +203,6 @@ impl Realm {
                 .map(|p| (p.uri.clone(), p.matching))
                 .collect(),
         );
-    }
-
-    fn deliver_event(&self, delivery: EventDelivery, own: bool) {
-        let mut recipients = delivery.recipients.iter().copied();
-        let count = recipients.len();
-        if count == 1 {
-            let recipient = recipients.next().unwrap();
-            let _ = self.queue(recipient, Outgoing::Message(delivery.event.into()), own);
-            return;
-        }
-        let event = Arc::new(SharedEvent {
-            size: 64 + delivery.event.payload().map_or(0, Payload::size_hint),
-            message: delivery.event,
-            json: OnceLock::new(),
-            msgpack: OnceLock::new(),
-            cbor: OnceLock::new(),
-        });
-        let events = std::iter::repeat_n(event, count);
-        for (recipient, event) in recipients.zip(events) {
-            let _ = self.queue(recipient, Outgoing::Event(event), own);
-        }
-    }
-
-    #[cfg(feature = "cluster")]
-    pub(crate) fn remote_event(&mut self, message: Publish, publication: i64, publisher: Option<&SessionDetails>) {
-        for delivery in self.broker.receive_event(message, publication, publisher) {
-            self.deliver_event(delivery, false);
-        }
-    }
-
-    fn deliver(&self, recipient: i64, message: impl Message + 'static) -> Result<(), Error> {
-        self.deliver_shared(recipient, Arc::new(message))
-    }
-
-    /// Queue a message for encoding by the writer. Reject unsupported values here to keep the session open.
-    fn deliver_shared(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, Outgoing::Message(message), false)
-    }
-
-    /// Queues a message the router sends on its own account, which is never refused.
-    fn deliver_own(&self, recipient: i64, message: Arc<dyn Message>) -> Result<(), Error> {
-        self.queue(recipient, Outgoing::Message(message), true)
-    }
-
-    /// Queues `message` for `recipient`, as `Queue::push` does.
-    fn queue(&self, recipient: i64, message: Outgoing, own: bool) -> Result<(), Error> {
-        if let Some(client) = self.clients.get(&recipient) {
-            return client.outgoing.lock().unwrap().push(message, own);
-        }
-
-        Ok(())
     }
 
     /// Answers invocation `request_id` with `wamp.error.unavailable` on behalf of `callee`,
@@ -1745,29 +1520,11 @@ impl Router {
         );
         let session = details.clone();
         let attachment = Arc::new(());
-        let (sender, mut incoming) = mpsc::unbounded_channel::<Outgoing>();
         let limits = self.slow_consumer_limits;
         let network_peer = welcome.is_some();
         let in_process = peer.in_process();
-        let queue_state = Arc::new(QueueState {
-            slow: AtomicU8::new(0),
-            bytes: AtomicUsize::new(0),
-            reply_bytes: AtomicUsize::new(0),
-            messages: AtomicUsize::new(0),
-            reply_messages: AtomicUsize::new(0),
-            max_bytes: limits.max_queued_bytes,
-            limited: !in_process,
-            pauses: AtomicU64::new(0),
-            batches: AtomicU64::new(0),
-            reads: AtomicU64::new(0),
-            closing: AtomicBool::new(false),
-            closed: Notify::new(),
-            drained: Notify::new(),
-        });
-        let outgoing = Queue {
-            sender,
-            state: queue_state.clone(),
-        };
+        let (outgoing, incoming) = Queue::new(limits.max_queued_bytes, !in_process);
+        let queue_state = outgoing.state.clone();
         if let Some(welcome) = welcome {
             // Queue WELCOME first. It will only be sent if the session attaches.
             outgoing.push(Outgoing::Frame(welcome), true)?;
@@ -1904,88 +1661,15 @@ impl Router {
                 }))
             });
 
-        let output_peer = peer.clone();
-        let output_serializer = serializer.clone();
-        let writer_state = queue_state.clone();
         // An in-process peer is part of the application and may block without a deadline.
         let write_deadline = (!in_process).then_some(limits.write_deadline);
-        let mut writer = AbortTask(tokio::spawn(async move {
-            // Messages queued while the last batch was written go out together.
-            let mut queued = Vec::with_capacity(WRITE_BATCH);
-
-            while incoming.recv_many(&mut queued, WRITE_BATCH).await > 0 {
-                writer_state.batches.fetch_add(1, Ordering::Relaxed);
-                // Messages count against the limits until they have been written.
-                let (mut size, mut reply_size, mut reply_count) = (0, 0, 0);
-                for outgoing in &queued {
-                    let item = outgoing.size();
-                    size += item;
-                    if outgoing.is_reply() {
-                        reply_size += item;
-                        reply_count += 1;
-                    }
-                }
-                let count = queued.len();
-                let mut batch = Vec::with_capacity(queued.len());
-                let mut bytes = 0;
-
-                for outgoing in queued.drain(..) {
-                    let data = match outgoing {
-                        Outgoing::Goodbye(goodbye) => {
-                            let goodbye = output_serializer.serialize(goodbye.as_ref())?;
-                            write_within(output_peer.as_ref(), vec![goodbye], write_deadline, &writer_state).await?;
-                            return Ok(());
-                        }
-                        _ if writer_state.closing.load(Ordering::Acquire) => continue,
-                        Outgoing::Frame(data) => Ok(data),
-                        Outgoing::History(result) => {
-                            let data = output_serializer.serialize(result.as_ref())?;
-                            Ok(if data.len() > output_peer.send_limit() {
-                                output_serializer
-                                    .serialize(&call_error(result.request_id, "io.xconn.error.history_too_large"))?
-                            } else {
-                                data
-                            })
-                        }
-                        Outgoing::Probe(watch) => match watch.take() {
-                            Some(result) => output_serializer.serialize(&result),
-                            None => continue,
-                        },
-                        Outgoing::Message(message) => output_serializer.serialize(message.as_ref()),
-                        Outgoing::Event(event) => event.encode(output_serializer.as_ref()),
-                    };
-                    let data = match data {
-                        Ok(data) => data,
-                        Err(e) => {
-                            // Messages queued before this one still reach the client.
-                            write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
-                            return Err::<(), Error>(e.into());
-                        }
-                    };
-                    bytes += data.len();
-                    batch.push(data);
-
-                    // A transport holds its writer for a whole batch, so keep pings from waiting
-                    // behind many large messages.
-                    if bytes >= WRITE_BATCH_BYTES {
-                        let batch = std::mem::take(&mut batch);
-                        write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
-                        bytes = 0;
-                    }
-                }
-
-                if !batch.is_empty() {
-                    write_within(output_peer.as_ref(), batch, write_deadline, &writer_state).await?;
-                }
-                writer_state.bytes.fetch_sub(size, Ordering::Relaxed);
-                writer_state.reply_bytes.fetch_sub(reply_size, Ordering::Release);
-                writer_state.messages.fetch_sub(count, Ordering::Relaxed);
-                writer_state.reply_messages.fetch_sub(reply_count, Ordering::Release);
-                writer_state.drained.notify_one();
-            }
-
-            Ok::<(), Error>(())
-        }));
+        let mut writer = AbortTask(tokio::spawn(queue::write(
+            incoming,
+            peer.clone(),
+            serializer.clone(),
+            queue_state.clone(),
+            write_deadline,
+        )));
         let (version, mut snapshot) = {
             let realm = realm.read().unwrap();
             (realm.version.clone(), realm.snapshot(serializer.codec()))
@@ -2062,12 +1746,7 @@ impl Router {
             }
         };
         attachment_guard.detach();
-        let slow = match queue_state.slow.load(Ordering::Relaxed) {
-            QUEUE_FULL => Some("its queue is full"),
-            WRITE_DEADLINE => Some("a write to it exceeded the write deadline"),
-            _ => None,
-        };
-        if let Some(reason) = slow {
+        if let Some(reason) = queue_state.slow_reason() {
             let count = self.slow_consumers.fetch_add(1, Ordering::Relaxed) + 1;
             tracing::warn!(
                 session = id,
@@ -2471,29 +2150,6 @@ fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     (millis > 0).then(|| (call.request_id, Duration::from_millis(millis)))
 }
 
-/// Write `batch` to `peer`. On timeout, mark the client as a slow consumer and fail the write.
-async fn write_within(
-    peer: &dyn Peer,
-    batch: Vec<Vec<u8>>,
-    deadline: Option<Duration>,
-    state: &QueueState,
-) -> Result<(), Error> {
-    let mut write = std::pin::pin!(peer.write_batch(batch));
-    let Some(deadline) = deadline else {
-        return write.await;
-    };
-    // Most writes finish at once; only start a timer for one that has to wait.
-    if let std::task::Poll::Ready(result) =
-        std::future::poll_fn(|cx| std::task::Poll::Ready(write.as_mut().poll(cx))).await
-    {
-        return result;
-    }
-    tokio::time::timeout(deadline, write).await.map_err(|_| {
-        state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
-        Error::new("write deadline exceeded")
-    })?
-}
-
 struct AbortTask(tokio::task::JoinHandle<Result<(), Error>>);
 
 impl Drop for AbortTask {
@@ -2634,6 +2290,7 @@ impl Router {
 mod tests {
     use super::*;
     use crate::Codec;
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn ended_guard_calls_leave_no_invocation() {
