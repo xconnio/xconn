@@ -15,7 +15,7 @@ webtransport = ["quic", "xconn/webtransport"]
 webrtc = ["dep:xconn-webrtc", "xconn-webrtc/services"]
 
 [dependencies]
-xconn = { version = "0.11.0", package = "xconn-core", path = "../../crates/xconn-core", default-features = false, features = ["services", "crypto"] }
+xconn = { version = "0.11.1", package = "xconn-core", path = "../../crates/xconn-core", default-features = false, features = ["services", "crypto"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 futures-util = { workspace = true, default-features = true }
 async-trait.workspace = true
