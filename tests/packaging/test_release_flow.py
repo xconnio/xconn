@@ -152,7 +152,7 @@ class DartMetadataTests(unittest.TestCase):
                 sdk_metadata("v0.1.5", "\n".join(lines), self.source)
 
 
-class GoTagTests(unittest.TestCase):
+class ReleaseTagTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -181,7 +181,8 @@ class GoTagTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git("rev-parse", "refs/tags/v0.1.6"), self.commit)
+        for tag in ("v0.1.6", "bindings/go/v0.1.6"):
+            self.assertEqual(self.git("ls-remote", "origin", f"refs/tags/{tag}").split()[0], self.commit)
         result = subprocess.run(
             ["bash", script, "v0.1.6"],
             cwd=self.repo,
@@ -215,26 +216,19 @@ class GoTagTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True, stderr=subprocess.DEVNULL).strip()
 
-    def tag(self):
-        return subprocess.run(
-            ["bash", str(ROOT / "ci/tag-go-release.sh"), "v0.1.5"],
+    def test_existing_go_tag_blocks_the_release_and_is_never_moved(self):
+        self.git("push", "origin", f"{self.first}:refs/tags/bindings/go/v0.1.6")
+        result = subprocess.run(
+            ["bash", str(ROOT / "ci/create-release-tag.sh"), "v0.1.6"],
             cwd=self.repo,
             check=False,
-            text=True,
             capture_output=True,
         )
-
-    def test_go_tag_is_created_once_at_the_sdk_commit(self):
-        self.assertEqual(self.tag().returncode, 0)
-        self.assertEqual(self.tag().returncode, 0)
-        value = self.git("ls-remote", "origin", "refs/tags/bindings/go/v0.1.5").split()[0]
-        self.assertEqual(value, self.commit)
-
-    def test_existing_go_tag_is_never_moved(self):
-        self.git("push", "origin", f"{self.first}:refs/tags/bindings/go/v0.1.5")
-        self.assertNotEqual(self.tag().returncode, 0)
-        value = self.git("ls-remote", "origin", "refs/tags/bindings/go/v0.1.5").split()[0]
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"already exists", result.stderr)
+        value = self.git("ls-remote", "origin", "refs/tags/bindings/go/v0.1.6").split()[0]
         self.assertEqual(value, self.first)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/tags/v0.1.6"), "")
 
 
 class CratePublicationTests(unittest.TestCase):

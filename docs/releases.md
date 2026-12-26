@@ -3,7 +3,7 @@
 Use one version and one root Git tag for the native SDK, public Rust crates and
 language bindings. For example, `v0.6.0` releases version `0.6.0` everywhere.
 The only additional tag is `bindings/go/v0.6.0`, required by Go for the module in
-`bindings/go`; CI creates it automatically after the SDK is published.
+`bindings/go`; **Create release tag** creates both together.
 
 | Distribution | Workflow | Starts after |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
 | `@xconnio/xconn` on npm | `npm-release.yaml` | Root tag push |
 | `xconn` ABI3 wheels/source on PyPI | `python-release.yaml` | Root tag push |
 | `xconn` on pub.dev | `dart-release.yaml`, called by the SDK workflow | SDK publication |
-| Go submodule tag | SDK workflow | SDK publication |
+| Go submodule tag | `create-release.yaml` | Created with the root tag |
 
 ## Prepare and release
 
@@ -32,12 +32,16 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
    package versions and requires the latest main CI run for that commit to
    have succeeded. It creates a new tag and starts the release workflows.
 
-   Alternatively, tag the reviewed main commit locally and push it:
+   Alternatively, tag the reviewed main commit locally and push both tags:
 
    ```sh
    git tag -a v0.6.0 -m 'XConn 0.6.0'
-   git push origin v0.6.0
+   git tag -a bindings/go/v0.6.0 -m 'XConn 0.6.0'
+   git push --atomic origin v0.6.0 bindings/go/v0.6.0
    ```
+
+   Go users can select the new version as soon as it is tagged, but need its native SDK
+   to build. That is available once the SDK workflow finishes.
 
 Approve publishing environments if they require review. Builds and registry
 publications run independently; a failure does not roll back an already-published
@@ -78,10 +82,6 @@ remain valid.
 
 The App token is needed because tags pushed with the built-in `GITHUB_TOKEN`
 do not start other workflows. See [GitHub's workflow triggering documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
-
-The Go-tag job uses GitHub's workflow token with repository write permission.
-It only creates the expected submodule tag at the SDK commit; an existing tag
-pointing elsewhere is an error, never overwritten.
 
 See the official [PyPI trusted publishing guide](https://docs.pypi.org/trusted-publishers/using-a-publisher/),
 [pub.dev automation guide](https://dart.dev/tools/pub/automated-publishing), and
