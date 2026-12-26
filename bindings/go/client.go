@@ -69,12 +69,13 @@ func (c *Client) fields() map[string]any {
 func (c *Client) Connect(ctx context.Context, uri, realm string) (*Session, error) {
 	fields := map[string]any{"uri": uri, "realm": realm}
 	method := "connect"
-	if c.CertificateFingerprint != nil {
+	if c.CertificateFingerprint != nil || c.RootCertificates != nil {
 		method = "connect_tls"
+	}
+	if c.CertificateFingerprint != nil {
 		fields["certificate_fingerprint"] = c.CertificateFingerprint
 	}
 	if c.RootCertificates != nil {
-		method = "connect_tls"
 		roots := make([]any, len(c.RootCertificates))
 		for i, root := range c.RootCertificates {
 			roots[i] = root
