@@ -26,13 +26,14 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Validate package versions and successful main CI
+      - name: Validate package versions and successful main builds
         run: |
           python3 ci/release_version.py "$RELEASE_TAG"
           conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
             -f head_sha="$(git rev-parse HEAD)" -f branch=main -f event=push -f per_page=1 \
             --jq '.workflow_runs[0].conclusion')
           [[ "$conclusion" == success ]] || { echo 'Main CI must pass before tagging' >&2; exit 1; }
+          ci/find-sdk-build.sh "$(git rev-parse HEAD)"
         env:
           RELEASE_TAG: v${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}

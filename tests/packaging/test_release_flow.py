@@ -237,6 +237,43 @@ class GoTagTests(unittest.TestCase):
         self.assertEqual(value, self.first)
 
 
+class SdkBuildTests(unittest.TestCase):
+    def find(self, run, archives):
+        with tempfile.TemporaryDirectory() as directory:
+            gh = Path(directory) / "gh"
+            gh.write_text(
+                '#!/bin/sh\ncase "$*" in\n'
+                '*/artifacts*) echo "$TEST_ARCHIVES";;\n'
+                '*native-build.yaml/runs*head_sha=abc*branch=main*event=push*status=success*) echo "$TEST_RUN";;\n'
+                "*) exit 1;;\nesac\n"
+            )
+            gh.chmod(0o755)
+            env = dict(
+                os.environ,
+                PATH=directory + os.pathsep + os.environ["PATH"],
+                GITHUB_REPOSITORY="example/repo",
+                TEST_RUN=run,
+                TEST_ARCHIVES=archives,
+            )
+            return subprocess.run(
+                ["bash", str(ROOT / "ci/find-sdk-build.sh"), "abc"],
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_only_a_successful_build_with_archives_can_be_released(self):
+        result = self.find("42", "5")
+        self.assertEqual((result.returncode, result.stdout), (0, "42\n"), result.stderr)
+        for run, archives, error in (("", "5", "has not succeeded"), ("42", "0", "no native SDK archives")):
+            with self.subTest(run=run, archives=archives):
+                result = self.find(run, archives)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(error, result.stderr)
+
+
 class CratePublicationTests(unittest.TestCase):
     def test_published_dependencies_are_skipped_and_errors_stop_publication(self):
         with tempfile.TemporaryDirectory() as directory:

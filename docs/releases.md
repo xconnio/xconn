@@ -7,7 +7,7 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
 
 | Distribution | Workflow | Starts after |
 | --- | --- | --- |
-| Native SDK archives on GitHub | `native-release.yaml` | Root tag push |
+| Native SDK archives on GitHub | `native-release.yaml`, from the `native-build.yaml` archives | Root tag push |
 | `wampproto`, `xconn-framing`, `xconn-crypto`, `xconn-core`, `xconn-iam`, `xconn-webrtc`, `xconn` on crates.io | `crates-release.yaml` | Root tag push |
 | `@xconnio/xconn` on npm | `npm-release.yaml` | Root tag push |
 | `xconn` ABI3 wheels/source on PyPI | `python-release.yaml` | Root tag push |
@@ -25,12 +25,14 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
    pinned to the existing SDK until release packaging generates the new values.
    To prepare locally instead, run `python3 ci/prepare_release.py VERSION`.
    Verify with `python3 ci/release_version.py vVERSION`.
-3. Land the release preparation on main and wait for its checks. The iOS SDK is
-   checked on pull requests and built again by the release, but not on main.
+3. Land the release preparation on main. **Native SDK build** builds and tests
+   the SDKs for every platform there, because the version has no tag yet. Wait
+   for it and for CI to pass. Every later commit on main starts a new build until
+   you tag the version, so avoid landing other changes in between.
 4. Open **Actions → Create release tag → Run workflow**, select `main`, and
    enter the version without `v` (for example `0.6.0`). The workflow checks all
-   package versions and requires the latest main CI run for that commit to
-   have succeeded. It creates a new tag and starts the release workflows.
+   package versions and requires main CI and the SDK build for that commit
+   to have succeeded. It creates a new tag and starts the release workflows.
 
    Alternatively, tag the reviewed main commit locally and push it:
 
@@ -43,6 +45,15 @@ Approve publishing environments if they require review. Builds and registry
 publications run independently; a failure does not roll back an already-published
 package. Retry the failed jobs from their original run. Never move a published
 tag or replace a release asset to retry a release.
+
+The SDK workflow publishes the archives built on main and never rebuilds them. It
+needs a build of the exact tagged commit, whose archives GitHub keeps for a limited time.
+If they are missing, rerun all jobs of that commit's **Native SDK build**, then the failed
+release job. Before tagging locally, check that the build succeeded:
+
+```sh
+GITHUB_REPOSITORY=xconnio/xconn ci/find-sdk-build.sh "$(git rev-parse HEAD)"
+```
 
 The existing `v0.1.5` tag predates this automation and is left untouched. These
 workflows apply to a fresh tag created after they land.
