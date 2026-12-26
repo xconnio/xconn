@@ -24,6 +24,6 @@ wampproto = { path = "../../../crates/wampproto", default-features = false, feat
 wasm-bindgen = "=0.2.130"
 serde-wasm-bindgen = "0.6"
 js-sys = "=0.3.107"
-getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+getrandom = { workspace = true, features = ["wasm_js"], optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen-futures = "=0.4.80"

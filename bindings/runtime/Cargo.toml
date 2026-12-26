@@ -16,20 +16,20 @@ webrtc = ["dep:xconn-webrtc", "xconn-webrtc/services"]
 
 [dependencies]
 xconn = { version = "0.11.0", package = "xconn-core", path = "../../crates/xconn-core", default-features = false, features = ["services", "crypto"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
-futures-util = "0.3"
-async-trait = "0.1.88"
-hex = "0.4"
-base64 = "0.23"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+futures-util = { workspace = true, default-features = true }
+async-trait.workspace = true
+hex = { workspace = true, default-features = true }
+base64 = { workspace = true, default-features = true }
 xconn-webrtc = { path = "../../crates/xconn-webrtc", optional = true }
 
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-std"] }
-rcgen = "0.14"
-serde_json = "1"
-time = "0.3"
+tokio = { workspace = true, features = ["io-std"] }
+rcgen.workspace = true
+serde_json = { workspace = true, default-features = true }
+time = { workspace = true, default-features = true }
 
 [[example]]
 name = "transport_peer"

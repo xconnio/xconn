@@ -9,8 +9,8 @@ description = "Portable bounded data-channel message framing"
 readme = "README.md"
 
 [dependencies]
-bytes = "1"
-futures-util = { version = "0.3", default-features = false, features = ["io"], optional = true }
+bytes = { workspace = true, default-features = true }
+futures-util = { workspace = true, features = ["io"], optional = true }
 yamux = { version = "0.14", optional = true }
 
 [features]
