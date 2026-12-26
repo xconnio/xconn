@@ -294,7 +294,7 @@ pub(crate) async fn connect_uri(
         "yamux" | "yamuxs" => {
             let host = uri.host()?;
             let port = uri.port.ok_or_else(|| Error::new("missing port"))?;
-            let stream = super::tcp_connect(host, port).await?;
+            let stream = super::tcp_connect_keepalive(host, port).await?;
             if uri.scheme == "yamuxs" {
                 let tls = match tls {
                     Some(tls) => tls,

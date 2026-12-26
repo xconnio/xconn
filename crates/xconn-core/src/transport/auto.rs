@@ -138,7 +138,7 @@ async fn tcp(
     allow_plaintext: bool,
     codec: Codec,
 ) -> Result<yamux::Handshake, Error> {
-    let stream = super::tcp_connect(host, port).await?;
+    let stream = super::tcp_connect_keepalive(host, port).await?;
     let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_owned())
         .map_err(|e| Error::new(e.to_string()))?;
     let secure = tokio_rustls::TlsConnector::from(tls).connect(name, stream).await;
@@ -149,7 +149,7 @@ async fn tcp(
         }
         Err(error) if allow_plaintext => {
             tracing::debug!("xconn: TLS on TCP failed ({error}); trying plaintext on the loopback host");
-            yamux::handshake(Box::new(super::tcp_connect(host, port).await?), codec).await
+            yamux::handshake(Box::new(super::tcp_connect_keepalive(host, port).await?), codec).await
         }
         Err(error) => {
             tracing::debug!("xconn: TLS on TCP failed: {error}");
