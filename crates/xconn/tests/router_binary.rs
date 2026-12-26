@@ -1475,18 +1475,20 @@ users:
                 .uri,
             "wamp.error.no_such_realm"
         );
-        assert_eq!(
-            admin
-                .call(REMOVE_REALM)
-                .arg(REALM)
-                .send()
-                .await
-                .unwrap()
-                .error
-                .unwrap()
-                .uri,
-            "wamp.error.invalid_argument"
-        );
+        for invalid in [REALM, "", ".realm", "realm.", "a..b", "a b", "a#b"] {
+            assert_eq!(
+                admin
+                    .call(REMOVE_REALM)
+                    .arg(invalid)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error
+                    .unwrap()
+                    .uri,
+                "wamp.error.invalid_argument"
+            );
+        }
         assert_eq!(
             admin
                 .call(CREATE_REALM)

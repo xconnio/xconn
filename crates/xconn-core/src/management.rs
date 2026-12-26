@@ -6,6 +6,8 @@ use super::{
 };
 use crate::{Codec, Error, RpcResult, Value};
 use std::{collections::HashMap, sync::Arc};
+use wampproto::{routing::MatchPolicy, uris};
+
 pub const REALM: &str = "io.xconn.mgmt";
 /// Role used by the in-process management session to register its procedures.
 pub const INTERNAL_ROLE: &str = "trusted";
@@ -88,7 +90,7 @@ impl Management {
                 let router = router.clone();
                 async move {
                     let Some(Value::Str(realm)) = inv.args.first() else {
-                        return RpcResult::error("wamp.error.invalid_argument");
+                        return RpcResult::error(uris::INVALID_ARGUMENT);
                     };
                     let Ok(mut sessions) = router.sessions(realm) else {
                         return RpcResult::error("wamp.error.not_found");
@@ -103,11 +105,11 @@ impl Management {
                         }
                     };
                     let (Ok(offset), Ok(limit)) = (number("offset", 0), number("limit", 50)) else {
-                        return RpcResult::error("wamp.error.invalid_argument");
+                        return RpcResult::error(uris::INVALID_ARGUMENT);
                     };
 
                     if offset < 0 || limit < 0 {
-                        return RpcResult::error("wamp.error.invalid_argument");
+                        return RpcResult::error(uris::INVALID_ARGUMENT);
                     }
 
                     let total = sessions.len() as i64;
@@ -151,22 +153,22 @@ impl Management {
                         [Value::Str(realm), Value::Int(id)] => (realm, *id),
                         [Value::Str(realm), Value::UInt(id)] => match i64::try_from(*id) {
                             Ok(id) => (realm, id),
-                            Err(_) => return RpcResult::error("wamp.error.invalid_argument"),
+                            Err(_) => return RpcResult::error(uris::INVALID_ARGUMENT),
                         },
-                        _ => return RpcResult::error("wamp.error.invalid_argument"),
+                        _ => return RpcResult::error(uris::INVALID_ARGUMENT),
                     };
 
                     if id == own_id
                         || inv.details.get("caller") == Some(&Value::Int(id))
                         || inv.details.get("caller") == Some(&Value::UInt(id as u64))
                     {
-                        return RpcResult::error("wamp.error.invalid_argument");
+                        return RpcResult::error(uris::INVALID_ARGUMENT);
                     }
 
                     let reason = match inv.kwargs.get("reason") {
-                        None => "wamp.close.killed",
+                        None => uris::CLOSE_KILLED,
                         Some(Value::Str(reason)) => reason,
-                        _ => return RpcResult::error("wamp.error.invalid_argument"),
+                        _ => return RpcResult::error(uris::INVALID_ARGUMENT),
                     };
 
                     match router.kill_session(realm, id, reason) {
@@ -190,13 +192,13 @@ impl Management {
                     let realm_config = realm_config.clone();
                     async move {
                         let [Value::Str(name), spec] = inv.args.as_slice() else {
-                            return RpcResult::error("wamp.error.invalid_argument");
+                            return RpcResult::error(uris::INVALID_ARGUMENT);
                         };
-                        if !inv.kwargs.is_empty() || !valid_realm_name(name) || name == REALM {
-                            return RpcResult::error("wamp.error.invalid_argument");
+                        if !inv.kwargs.is_empty() || !MatchPolicy::Exact.is_valid(name) || name == REALM {
+                            return RpcResult::error(uris::INVALID_ARGUMENT);
                         }
                         let Ok(config) = realm_config(name, spec) else {
-                            return RpcResult::error("wamp.error.invalid_argument");
+                            return RpcResult::error(uris::INVALID_ARGUMENT);
                         };
                         match router.add_managed_realm(name.clone(), config) {
                             Ok(()) => RpcResult::default(),
@@ -217,14 +219,14 @@ impl Management {
                     let router = router.clone();
                     async move {
                         let [Value::Str(name)] = inv.args.as_slice() else {
-                            return RpcResult::error("wamp.error.invalid_argument");
+                            return RpcResult::error(uris::INVALID_ARGUMENT);
                         };
-                        if !inv.kwargs.is_empty() || !valid_realm_name(name) || name == REALM {
-                            return RpcResult::error("wamp.error.invalid_argument");
+                        if !inv.kwargs.is_empty() || !MatchPolicy::Exact.is_valid(name) || name == REALM {
+                            return RpcResult::error(uris::INVALID_ARGUMENT);
                         }
                         match router.remove_managed_realm(name) {
                             Ok(()) => RpcResult::default(),
-                            Err(_) => RpcResult::error("wamp.error.no_such_realm"),
+                            Err(_) => RpcResult::error(uris::NO_SUCH_REALM),
                         }
                     }
                 })
@@ -242,8 +244,4 @@ impl Management {
         let _ = self.session.leave().await;
         let _ = self.router.remove_realm(REALM);
     }
-}
-
-fn valid_realm_name(name: &str) -> bool {
-    !name.split('.').any(str::is_empty) && !name.chars().any(|c| c.is_whitespace() || c == '#')
 }
