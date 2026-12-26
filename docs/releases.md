@@ -25,7 +25,8 @@ The only additional tag is `bindings/go/v0.6.0`, required by Go for the module i
    pinned to the existing SDK until release packaging generates the new values.
    To prepare locally instead, run `python3 ci/prepare_release.py VERSION`.
    Verify with `python3 ci/release_version.py vVERSION`.
-3. Land the release preparation on main and wait for its checks.
+3. Land the release preparation on main and wait for its checks. The iOS SDK is
+   checked on pull requests and built again by the release, but not on main.
 4. Open **Actions → Create release tag → Run workflow**, select `main`, and
    enter the version without `v` (for example `0.6.0`). The workflow checks all
    package versions and requires the latest main CI run for that commit to

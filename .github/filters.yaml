@@ -38,7 +38,7 @@ rust:
   - '!**/LICENSE'
 
 ios_sdk:
-  - "{.github/workflows/ios-sdk.yaml,ci/{build-ios-sdk,test-ios-sdk}.sh,\
+  - "{.github/workflows/apple-sdk.yaml,ci/{build-ios-sdk,test-ios-sdk}.sh,\
     ci/fixtures/ios_native_*.dart,scripts/package-native.py,bindings/ffi/{include,src}/**,\
     bindings/dart/{hook/**,pubspec.yaml,pubspec.lock,lib/src/{native,native_sdk,native_transport}.dart}}"
 
