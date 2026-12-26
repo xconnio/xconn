@@ -151,6 +151,13 @@ both peers open the last slot simultaneously, the connection can still close.
 Close unused streams to free their slots. If the socket is blocked, slots may
 remain occupied until writes resume.
 
+Over TCP, a client session ends within about 30 seconds if the network drops the connection
+without closing it, for example after a NAT timeout or when a laptop wakes up elsewhere. This
+includes the Yamux fallback of `xconn://`. As with QUIC, a router that stops reading for that
+long, such as a suspended process, also ends a session that is sending data. On systems other than Linux and Android, it can take
+longer while sent data is waiting to be acknowledged. The operating system does these checks, so
+they add no WAMP messages.
+
 A write-side close lets the other end read to EOF and send a reply. Keep the
 session open until both ends finish reading. If the connection closes first,
 a read can fail even when the peer already sent all its data.
