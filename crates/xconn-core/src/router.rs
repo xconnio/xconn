@@ -1,10 +1,8 @@
 //! Async realm runtime. WAMP routing and authentication are delegated to wampproto.
 use super::{
     guard::{self, Access, Guard, Guards, PendingRequest},
-    joiner::join,
-    peer::{MemoryPeer, Peer},
+    peer::Peer,
     probe::Probes,
-    session::Session,
 };
 use crate::{Error, Serializer};
 use std::{
@@ -18,8 +16,6 @@ use std::{
 use wampproto::messages::payload::Payload;
 use wampproto::serializers::codec::Codec;
 use wampproto::{
-    acceptor::{Acceptor, AcceptorAction},
-    authenticators::server::AnonymousAuthenticator,
     broker::Broker,
     dealer::ConcurrentDealer,
     messages::{
@@ -27,7 +23,6 @@ use wampproto::{
         cancel::Cancel,
         error::Error as ProtocolError,
         goodbye::Goodbye,
-        hello::Hello,
         message::Message,
         publish::Publish,
         register::Register,
@@ -47,17 +42,16 @@ use wampproto::{
 #[cfg(feature = "cluster")]
 mod cluster_rpc;
 mod config;
+mod connection;
 mod dispatch;
+mod handshake;
 mod meta;
 mod queue;
 mod watches;
 
 pub use config::*;
-use dispatch::{call_error, dispatch_message, history_query};
+use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
-
-/// Maximum messages processed before yielding. Buffered reads can otherwise monopolize a worker.
-const READ_TURN: u32 = 32;
 
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
@@ -1206,30 +1200,6 @@ impl Router {
         Ok(result)
     }
 
-    pub async fn connect(
-        &self,
-        realm: &str,
-        serializer: Box<dyn Serializer>,
-        auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
-    ) -> Result<Session, Error> {
-        let (client, server) = MemoryPeer::routed_pair(256);
-        let router = self.clone();
-        let accepting = serializer.clone();
-        let (ready, mut waiting) = tokio::sync::watch::channel(None);
-        tokio::spawn(async move {
-            let _ = router.accept_notified(server, accepting, ready).await;
-        });
-        let (peer, details) =
-            tokio::time::timeout(Duration::from_secs(10), join(client, realm, serializer.clone(), auth))
-                .await
-                .map_err(|_| Error::new("handshake timeout"))??;
-        waiting
-            .wait_for(|value| value.is_some())
-            .await
-            .map_err(|_| Error::new("internal attachment failed"))?;
-        Ok(Session::new(details, peer, serializer))
-    }
-
     /// Return a clone for staged listeners. New connections wait until
     /// [`Admission::open`] is called. Dropping the admission first rejects them.
     pub fn staged(&self) -> (Self, Admission) {
@@ -1237,474 +1207,6 @@ impl Router {
         let mut pending = self.clone();
         pending.admission = Some(gate);
         (pending, Admission(activate))
-    }
-
-    pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
-        self.accept_with_permit(peer, serializer, None).await
-    }
-
-    /// Release the listener's permit when authentication finishes or the handshake fails.
-    pub async fn accept_with_permit(
-        &self,
-        peer: Box<dyn Peer>,
-        serializer: Box<dyn Serializer>,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Result<(), Error> {
-        self.accept_transport(peer, serializer, SessionTransport::default(), permit)
-            .await
-    }
-
-    pub async fn accept_notified(
-        &self,
-        peer: Box<dyn Peer>,
-        serializer: Box<dyn Serializer>,
-        authenticated: tokio::sync::watch::Sender<Option<SessionDetails>>,
-    ) -> Result<(), Error> {
-        self.accept_transport(
-            peer,
-            serializer,
-            SessionTransport {
-                authenticated: Some(authenticated),
-                #[cfg(feature = "rpc-streams")]
-                streams: None,
-            },
-            None,
-        )
-        .await
-    }
-
-    pub(crate) async fn accept_transport(
-        &self,
-        peer: Box<dyn Peer>,
-        serializer: Box<dyn Serializer>,
-        transport: SessionTransport,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Result<(), Error> {
-        if let Some(gate) = &self.admission
-            && !*gate.borrow()
-        {
-            let mut gate = gate.clone();
-            if gate.wait_for(|active| *active).await.is_err() {
-                let _ = peer.close().await;
-                return Err(Error::new("listener activation cancelled"));
-            }
-        }
-        let peer: Arc<dyn Peer> = peer.into();
-        // Release the handshake future before parking the long-lived connection task.
-        let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref())).await;
-        drop(permit);
-        let result = match handshake {
-            Ok((realm, details, welcome)) => {
-                self.run_established(realm, peer.clone(), serializer, details, transport, Some(welcome))
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        let _ = peer.close().await;
-        result
-    }
-
-    async fn handshake(
-        &self,
-        peer: &dyn Peer,
-        serializer: &dyn Serializer,
-    ) -> Result<(Arc<RwLock<Realm>>, Arc<SessionDetails>, Vec<u8>), Error> {
-        let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
-            .await
-            .map_err(|_| Error::new("HELLO timeout"))??;
-        let msg = match serializer.deserialize(hello).map_err(Error::from) {
-            Ok(msg) if msg.as_any().is::<Hello>() => msg,
-            other => {
-                let err = other.err().unwrap_or_else(|| Error::new("expected HELLO"));
-                peer.write(serializer.serialize(&protocol_violation(&err))?).await?;
-                return Err(err);
-            }
-        };
-        let hello = msg.as_any().downcast_ref::<Hello>().unwrap();
-        let realm = self.realms.lock().unwrap().get(&hello.realm).cloned();
-        let resolver = match &realm {
-            Some(_) => None,
-            None if self.authentication_override.is_none() => self
-                .resolver
-                .lock()
-                .unwrap()
-                .clone()
-                .filter(|resolver| resolver.handles(&hello.realm)),
-            None => None,
-        };
-        let (factory, policy, meta_api, event_history): (
-            AuthenticationFactory,
-            Option<Arc<dyn AsyncAuthenticator>>,
-            bool,
-            bool,
-        ) = match (&realm, &resolver) {
-            (Some(realm), _) => {
-                let realm = realm.read().unwrap();
-                let factory = self
-                    .authentication_override
-                    .clone()
-                    .unwrap_or_else(|| realm.config.authentication.clone());
-                let policy = if self.authentication_override.is_none() {
-                    realm.async_authenticator.clone()
-                } else {
-                    None
-                };
-                (factory, policy, realm.config.meta_api, realm.broker.has_event_history())
-            }
-            (None, Some(resolver)) => (
-                Arc::new(|| Box::new(AnonymousAuthenticator)),
-                Some(resolver.clone() as Arc<dyn AsyncAuthenticator>),
-                false,
-                false,
-            ),
-            (None, None) => return reject_unknown_realm(peer, serializer).await,
-        };
-        let mut acceptor = Acceptor::new(serializer.clone_box(), factory())
-            .with_session_meta_api(meta_api)
-            .with_event_history(event_history);
-        let policy = policy.map(|policy| {
-            let methods = policy.methods(&hello.realm, &hello.authid);
-            (policy, methods)
-        });
-        let mut message = msg;
-        let (welcome, details) = loop {
-            let response = if let Some((policy, methods)) = &policy {
-                match acceptor.begin_message_with_methods(message.as_ref(), methods)? {
-                    AcceptorAction::Send(response) => response,
-                    AcceptorAction::Authenticate(request) => {
-                        let response = tokio::time::timeout(Duration::from_secs(10), policy.authenticate(&request))
-                            .await
-                            .unwrap_or_else(|_| Err(AuthenticationError::new("authentication timed out")))
-                            .and_then(|response| match &realm {
-                                Some(realm)
-                                    if !realm.read().unwrap().config.roles.contains_key(&response.auth_role) =>
-                                {
-                                    Err(AuthenticationError::new("unknown authentication role"))
-                                }
-                                // Check the role after the resolver creates the realm.
-                                _ => Ok(response),
-                            });
-                        acceptor.complete_authentication(response)?
-                    }
-                }
-            } else {
-                acceptor.receive_message(message.as_ref())?
-            };
-            let data = serializer.serialize(response.as_ref())?;
-            if let Ok(details) = acceptor.session_details() {
-                break (data, details.clone());
-            }
-            peer.write(data).await?;
-            if response.as_any().is::<wampproto::messages::abort::Abort>() {
-                return Err(Error::new("authentication failed"));
-            }
-            let data = tokio::time::timeout(Duration::from_secs(10), peer.read())
-                .await
-                .map_err(|_| Error::new("authentication timeout"))??;
-            message = serializer.deserialize(data)?;
-        };
-
-        let realm = match realm {
-            Some(realm) => realm,
-            None => match self.resolved(resolver, &details).await {
-                Ok(realm) => realm,
-                Err(reason) => {
-                    let abort = wampproto::messages::abort::Abort {
-                        details: HashMap::new(),
-                        reason,
-                        args: None,
-                        kwargs: None,
-                    };
-                    peer.write(serializer.serialize(&abort)?).await?;
-                    return Err(Error::new("realm not resolved"));
-                }
-            },
-        };
-        Ok((realm, Arc::new(details), welcome))
-    }
-
-    async fn resolved(
-        &self,
-        resolver: Option<Arc<dyn RealmResolver>>,
-        details: &SessionDetails,
-    ) -> Result<Arc<RwLock<Realm>>, String> {
-        let failed = "wamp.error.authentication_failed".to_owned();
-        let resolver = resolver.ok_or_else(|| failed.clone())?;
-        tokio::time::timeout(Duration::from_secs(10), resolver.resolve(details))
-            .await
-            .map_err(|_| failed.clone())?
-            .map_err(|error| error.reason.unwrap_or_else(|| failed.clone()))?;
-        let realm = self.realms.lock().unwrap().get(&details.realm).cloned();
-        realm
-            .filter(|realm| realm.read().unwrap().config.roles.contains_key(&details.auth_role))
-            .ok_or_else(|| "wamp.error.no_such_realm".to_owned())
-    }
-
-    async fn run_established(
-        &self,
-        realm: Arc<RwLock<Realm>>,
-        peer: Arc<dyn Peer>,
-        serializer: Box<dyn Serializer>,
-        details: Arc<SessionDetails>,
-        transport: SessionTransport,
-        welcome: Option<Vec<u8>>,
-    ) -> Result<(), Error> {
-        let id = details.id;
-        tracing::debug!(
-            "Session {id} joined realm {} (authid {}, role {})",
-            details.realm,
-            details.authid,
-            details.auth_role
-        );
-        let session = details.clone();
-        let attachment = Arc::new(());
-        let limits = self.slow_consumer_limits;
-        let network_peer = welcome.is_some();
-        let in_process = peer.in_process();
-        let (outgoing, incoming) = Queue::new(limits.max_queued_bytes, !in_process);
-        let queue_state = outgoing.state.clone();
-        if let Some(welcome) = welcome {
-            // Queue WELCOME first. It will only be sent if the session attaches.
-            outgoing.push(Outgoing::Frame(welcome), true)?;
-        }
-        let attached = {
-            // A realm may have been removed while this peer was authenticating.
-            let realms = self.realms.lock().unwrap();
-            if realms
-                .get(&details.realm)
-                .is_some_and(|current| Arc::ptr_eq(current, &realm))
-            {
-                let mut realm = realm.write().unwrap();
-                if network_peer
-                    && self.authentication_override.is_none()
-                    && realm.async_authenticator.is_some()
-                    && !realm.config.roles.contains_key(&details.auth_role)
-                {
-                    return Err(Error::new("authentication role no longer exists"));
-                }
-                realm.broker.add_shared_session(details.clone())?;
-
-                if let Err(err) = realm.dealer.add_shared_session(details.clone()) {
-                    let _ = realm.broker.remove_session(id);
-                    return Err(err.into());
-                }
-
-                #[cfg(feature = "cluster")]
-                if let Some(cluster) = &realm.cluster
-                    && let Err(error) = cluster.join(&details)
-                {
-                    let _ = realm.dealer.remove_session(id);
-                    let _ = realm.broker.remove_session(id);
-                    return Err(error);
-                }
-                #[cfg(feature = "rpc-streams")]
-                if let Some(streams) = transport.streams.or_else(|| peer.streams()) {
-                    realm.rpc_streams.bind(id, streams);
-                }
-                let count = realm.codecs.entry(serializer.codec()).or_default();
-                *count += 1;
-                if *count == 1 {
-                    realm.changed();
-                }
-                realm.clients.insert(
-                    id,
-                    Client {
-                        attachment: attachment.clone(),
-                        details,
-                        codec: serializer.codec(),
-                        queue: outgoing.state.clone(),
-                        outgoing: Arc::new(Mutex::new(outgoing)),
-                        timeouts: Mutex::default(),
-                    },
-                );
-
-                if realm.config.meta_api {
-                    realm.meta_event(id, true);
-                }
-                true
-            } else {
-                false
-            }
-        };
-        if !attached {
-            if network_peer {
-                return Box::pin(reject_unknown_realm(peer.as_ref(), serializer.as_ref())).await;
-            }
-            return Err(Error::new("no such realm"));
-        }
-
-        let attachment_guard = Attachment {
-            attachment,
-            realm: realm.clone(),
-            id,
-            peer: peer.clone(),
-        };
-
-        if let Some(authenticated) = transport.authenticated {
-            authenticated.send_if_modified(|current| {
-                if current.is_none() {
-                    *current = Some((*session).clone());
-                    true
-                } else {
-                    false
-                }
-            });
-        }
-
-        // An in-process peer cannot answer pings, and cannot vanish without closing.
-        let _keepalive = self
-            .keepalive
-            .filter(|_| !in_process && peer.can_ping())
-            .map(|(interval, timeout)| {
-                let peer = peer.clone();
-                let queue_state = queue_state.clone();
-                let session = session.clone();
-                AbortTask(tokio::spawn(async move {
-                    let mut reads = queue_state.reads.load(Ordering::Relaxed);
-                    loop {
-                        tokio::time::sleep(interval).await;
-                        // A client that sent anything since the last check is alive.
-                        let latest = queue_state.reads.load(Ordering::Relaxed);
-                        if latest != reads {
-                            reads = latest;
-                            continue;
-                        }
-                        // A ping proves nothing if it overlaps a pause, when its PONG is not read,
-                        // or waits behind messages being written, when the write deadline decides
-                        // whether the client is alive.
-                        let pauses = queue_state.pauses.load(Ordering::Relaxed);
-                        let batches = queue_state.batches.load(Ordering::Relaxed);
-                        let busy = || queue_state.messages.load(Ordering::Relaxed) > 0;
-                        if queue_state.paused() || busy() {
-                            continue;
-                        }
-                        if let Err(error) = peer.ping(Some(timeout)).await {
-                            if queue_state.pauses.load(Ordering::Relaxed) != pauses
-                                || queue_state.batches.load(Ordering::Relaxed) != batches
-                                || busy()
-                            {
-                                continue;
-                            }
-                            tracing::info!(
-                                session = id,
-                                realm = %session.realm,
-                                authid = %session.authid,
-                                authrole = %session.auth_role,
-                                "closed a connection that stopped answering pings: {error}"
-                            );
-                            let _ = peer.close().await;
-                            return Err(error);
-                        }
-                    }
-                }))
-            });
-
-        // An in-process peer is part of the application and may block without a deadline.
-        let write_deadline = (!in_process).then_some(limits.write_deadline);
-        let mut writer = AbortTask(tokio::spawn(queue::write(
-            incoming,
-            peer.clone(),
-            serializer.clone(),
-            queue_state.clone(),
-            write_deadline,
-        )));
-        let (version, mut snapshot) = {
-            let realm = realm.read().unwrap();
-            (realm.version.clone(), realm.snapshot(serializer.codec()))
-        };
-        // Tells the client why its session ends, after the replies already queued for it.
-        let violation = |err: Error| {
-            let realm = realm.read().unwrap();
-            if realm.check_attachment(id, &attachment_guard.attachment).is_ok() {
-                let _ = realm.deliver_own(id, Arc::new(protocol_violation(&err)));
-            }
-            err
-        };
-        let mut handled: u32 = 0;
-        let result = loop {
-            // A client whose replies are piling up is not read from until they drain.
-            let paused = queue_state.paused();
-            if paused {
-                queue_state.pauses.fetch_add(1, Ordering::Relaxed);
-            }
-            let data = tokio::select! {
-                data = peer.read(), if !paused => data,
-                _ = queue_state.drained.notified(), if paused => continue,
-                _ = &mut writer.0 => {
-                    break Err(Error::new("writer stopped"));
-                }
-                _ = queue_state.closed.notified() => {
-                    break Err(Error::new("session closed by the router"));
-                }
-            };
-            queue_state.reads.fetch_add(1, Ordering::Relaxed);
-            let msg = match data.map(|data| serializer.deserialize(data)) {
-                Ok(Ok(msg)) => msg,
-                Ok(Err(err)) => break Err(violation(err.into())),
-                Err(err) => break Err(err),
-            };
-            if version.load(Ordering::Acquire) != snapshot.version {
-                snapshot = realm.read().unwrap().snapshot(serializer.codec());
-            }
-            let code = match msg.message_type() {
-                Value::Int(code) => code,
-                _ => 0,
-            };
-            let payload_codec = snapshot.payload_codec;
-            // Check a received payload before anything routes it, and outside the realm lock, so a
-            // malformed one disconnects its sender. The result is kept for delivery.
-            if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
-                break Err(violation(err.into()));
-            }
-            let dynamic_authorized = snapshot.authorizer.as_ref().is_some_and(|authorize| {
-                AuthorizationRequest::from_message(msg.as_ref()).is_some_and(|(request, _)| {
-                    request.guard_pattern().is_none()
-                        && !request.allowed_by(&snapshot.roles, &session.auth_role)
-                        && authorize(&session, &request)
-                })
-            });
-            #[cfg(feature = "cluster")]
-            if code == 64 && self.cluster.is_some() {
-                match cluster_rpc::register(&realm, id, &attachment_guard.attachment, msg, dynamic_authorized).await {
-                    Ok(()) => continue,
-                    Err(err) => break Err(violation(err)),
-                }
-            }
-            let result = dispatch_message(&realm, id, &attachment_guard.attachment, code, msg, dynamic_authorized);
-            match result {
-                Ok(true) => {}
-                Ok(false) => break Ok(()),
-                Err(err) => break Err(violation(err)),
-            }
-
-            handled += 1;
-            if handled == READ_TURN {
-                handled = 0;
-                tokio::task::yield_now().await;
-            }
-        };
-        attachment_guard.detach();
-        if let Some(reason) = queue_state.slow_reason() {
-            let count = self.slow_consumers.fetch_add(1, Ordering::Relaxed) + 1;
-            tracing::warn!(
-                session = id,
-                realm = %session.realm,
-                authid = %session.authid,
-                authrole = %session.auth_role,
-                count,
-                "disconnected a slow consumer: {reason}"
-            );
-        }
-        // Drain queued messages (notably GOODBYE) without waiting forever for blocked peers.
-        if !writer.0.is_finished()
-            && tokio::time::timeout(Duration::from_secs(1), &mut writer.0)
-                .await
-                .is_err()
-        {
-            writer.0.abort();
-        }
-
-        result
     }
 
     pub fn close(&self) {
@@ -1716,29 +1218,7 @@ impl Router {
 
         realms.clear();
     }
-}
 
-fn protocol_violation(err: &Error) -> wampproto::messages::abort::Abort {
-    wampproto::messages::abort::Abort {
-        details: HashMap::from([("message".into(), Value::Str(err.to_string()))]),
-        reason: "wamp.error.protocol_violation".into(),
-        args: None,
-        kwargs: None,
-    }
-}
-
-async fn reject_unknown_realm<T>(peer: &dyn Peer, serializer: &dyn Serializer) -> Result<T, Error> {
-    let abort = wampproto::messages::abort::Abort {
-        details: HashMap::new(),
-        reason: "wamp.error.no_such_realm".into(),
-        args: None,
-        kwargs: None,
-    };
-    peer.write(serializer.serialize(&abort)?).await?;
-    Err(Error::new("no such realm"))
-}
-
-impl Router {
     pub fn realm_names(&self) -> Vec<String> {
         let mut names: Vec<_> = self.realms.lock().unwrap().keys().cloned().collect();
         names.sort();
@@ -1832,40 +1312,6 @@ impl Router {
     }
 }
 
-struct Attachment {
-    attachment: Arc<()>,
-    realm: Arc<RwLock<Realm>>,
-    id: i64,
-    peer: Arc<dyn Peer>,
-}
-
-impl Attachment {
-    fn detach(&self) {
-        let mut realm = self.realm.write().unwrap();
-
-        if realm
-            .clients
-            .get(&self.id)
-            .is_some_and(|client| Arc::ptr_eq(&client.attachment, &self.attachment))
-        {
-            realm.detach(self.id);
-        }
-    }
-}
-
-impl Drop for Attachment {
-    fn drop(&mut self) {
-        self.detach();
-        let peer = self.peer.clone();
-
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = peer.close().await;
-            });
-        }
-    }
-}
-
 /// Return the request ID and timeout in milliseconds if the timeout is positive.
 fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     let millis = match call.options.get("timeout")? {
@@ -1876,123 +1322,7 @@ fn call_timeout(call: &Call) -> Option<(i64, Duration)> {
     (millis > 0).then(|| (call.request_id, Duration::from_millis(millis)))
 }
 
-struct AbortTask(tokio::task::JoinHandle<Result<(), Error>>);
-
-impl Drop for AbortTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 impl Router {
-    /// Trusted in-process attachment. This bypasses network authentication;
-    /// the embedding application explicitly supplies the local identity/role.
-    pub async fn connect_internal(
-        &self,
-        realm_name: &str,
-        authid: &str,
-        role: &str,
-        serializer: Box<dyn Serializer>,
-    ) -> Result<Session, Error> {
-        let (peer, details) = self
-            .connect_internal_peer(realm_name, authid, role, serializer.clone(), 256)
-            .await?;
-        Ok(Session::new(details, peer, serializer.clone()))
-    }
-
-    /// Open a trusted local peer without starting the client's receive loop.
-    pub async fn connect_internal_peer(
-        &self,
-        realm_name: &str,
-        authid: &str,
-        role: &str,
-        serializer: Box<dyn Serializer>,
-        capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
-        self.connect_peer_as(realm_name, authid, role, "internal", serializer, capacity)
-            .await
-    }
-
-    /// Open an internal session that the session meta API cannot see.
-    pub async fn connect_own(
-        &self,
-        realm_name: &str,
-        authid: &str,
-        role: &str,
-        serializer: Box<dyn Serializer>,
-    ) -> Result<Session, Error> {
-        let (peer, details) = self
-            .connect_peer_as(realm_name, authid, role, ROUTER_AUTH_METHOD, serializer.clone(), 256)
-            .await?;
-        Ok(Session::new(details, peer, serializer.clone()))
-    }
-
-    async fn connect_peer_as(
-        &self,
-        realm_name: &str,
-        authid: &str,
-        role: &str,
-        auth_method: &str,
-        serializer: Box<dyn Serializer>,
-        capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
-        let details = SessionDetails::new(
-            wampproto::idgen::generate_session_id()?,
-            realm_name.into(),
-            authid.into(),
-            role.into(),
-            false,
-        )
-        .with_authentication(
-            auth_method.into(),
-            HashMap::new(),
-            HashMap::new(),
-            wampproto::authenticators::wampcra::utcnow(),
-        );
-        self.connect_internal_peer_with_details(details, serializer, capacity)
-            .await
-    }
-
-    /// Attach an already authenticated transport while preserving its session identity.
-    pub async fn connect_internal_peer_with_details(
-        &self,
-        details: SessionDetails,
-        serializer: Box<dyn Serializer>,
-        capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
-        if !(wampproto::idgen::ID_MIN..=wampproto::idgen::ID_MAX).contains(&details.id) {
-            return Err(Error::new("invalid session ID"));
-        }
-
-        let realm = self.realm(&details.realm)?;
-        let (client, server) = MemoryPeer::routed_pair(capacity);
-        let router = self.clone();
-        let (ready, mut waiting) = tokio::sync::watch::channel(None);
-        tokio::spawn(async move {
-            let peer: Arc<dyn Peer> = Arc::from(server);
-            let _ = router
-                .run_established(
-                    realm,
-                    peer,
-                    serializer,
-                    Arc::new(details),
-                    SessionTransport {
-                        authenticated: Some(ready),
-                        #[cfg(feature = "rpc-streams")]
-                        streams: None,
-                    },
-                    None,
-                )
-                .await;
-        });
-        let authenticated = waiting
-            .wait_for(|value| value.is_some())
-            .await
-            .map_err(|_| Error::new("internal attachment failed"))?;
-        let details = crate::SessionDetails::from_protocol(authenticated.as_ref().unwrap());
-        Ok((client, details))
-    }
-
     pub fn kill_session(&self, realm_name: &str, id: i64, reason: &str) -> Result<(), Error> {
         let realm = self.realm(realm_name)?;
         let mut realm = realm.write().unwrap();
