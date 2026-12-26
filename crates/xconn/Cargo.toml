@@ -1,6 +1,6 @@
 [package]
 name = "xconn"
-version = "0.11.1"
+version = "0.11.2"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -66,10 +66,10 @@ cli = [
 [dependencies]
 sqlx = { workspace = true, features = ["sqlite"], optional = true }
 embedded-io-async = { version = "0.7", optional = true }
-wampproto = { version = "0.11.1", path = "../wampproto", default-features = false, optional = true }
-xconn-core = { version = "0.11.1", path = "../xconn-core", default-features = false, optional = true }
-xconn-iam = { version = "0.11.1", path = "../xconn-iam", optional = true }
-xconn-webrtc = { version = "0.11.1", path = "../xconn-webrtc", optional = true }
+wampproto = { version = "0.11.2", path = "../wampproto", default-features = false, optional = true }
+xconn-core = { version = "0.11.2", path = "../xconn-core", default-features = false, optional = true }
+xconn-iam = { version = "0.11.2", path = "../xconn-iam", optional = true }
+xconn-webrtc = { version = "0.11.2", path = "../xconn-webrtc", optional = true }
 uuid = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 base64 = { workspace = true, default-features = true, optional = true }
