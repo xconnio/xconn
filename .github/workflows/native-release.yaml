@@ -18,125 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: SDK (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            container: quay.io/pypa/manylinux_2_28_x86_64
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            container: quay.io/pypa/manylinux_2_28_aarch64
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      EXPECTED_TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      - name: Set up Linux SDK build tools
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          dnf --enablerepo=powertools install -y glibc-static
-          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26.8'
-          cache-dependency-path: bindings/go/go.sum
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: native-release-${{ matrix.target }}-glibc-2.28
-      - name: Check release version and host
-        run: ci/check-native-release.sh
-      - name: Package shared SDK
-        run: python3 scripts/package-native.py --profile native target/native-dist
-      - name: Package static SDK
-        run: python3 scripts/package-native.py --static --profile native target/native-dist
-      - name: Test packaged SDK linking
-        run: ci/test-native-sdk.sh target/native-dist
-        env:
-          MAX_GLIBC_VERSION: '2.28'
-          # cgo caches pkg-config's absolute paths to extracted SDKs.
-          GOCACHE: ${{ runner.temp }}/xconn-sdk-go-cache
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-sdk-${{ matrix.target }}
-          path: target/native-dist/*
-          if-no-files-found: error
-          compression-level: 0
-
-  android:
-    name: SDK (aarch64-linux-android)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      EXPECTED_TARGET: x86_64-unknown-linux-gnu
-      ANDROID_NDK_VERSION: '28.2.13676358'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: native-release-aarch64-linux-android
-      - name: Check release version and build host
-        run: ci/check-native-release.sh
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK and NDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: ndk;${{ env.ANDROID_NDK_VERSION }}
-      - name: Package Android ARM64 SDK
-        run: >-
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          ci/build-android-sdk.sh target/native-dist
-      - name: Check Android ABI and NDK linking
-        run: >-
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          ci/test-android-sdk.sh target/native-dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-sdk-aarch64-linux-android
-          path: target/native-dist/*
-          if-no-files-found: error
-          compression-level: 0
-
-  apple:
-    uses: ./.github/workflows/apple-sdk.yaml
-    with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      release_tag: ${{ inputs.tag || github.ref_name }}
-
-  windows:
-    uses: ./.github/workflows/windows-sdk.yaml
-    with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      release_tag: ${{ inputs.tag || github.ref_name }}
-
   publish:
     name: Publish SDK archives
     timeout-minutes: 10
-    needs: [build, android, apple, windows]
     runs-on: ubuntu-22.04
     permissions:
+      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -146,8 +33,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - name: Check that the tag matches the package versions
+        run: python3 ci/release_version.py "$RELEASE_TAG"
+      - name: Find the SDK build of the tagged commit
+        id: build
+        run: |
+          run=$(ci/find-sdk-build.sh "$(git rev-parse HEAD)")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
           pattern: native-sdk-*
           path: native-dist
           merge-multiple: true

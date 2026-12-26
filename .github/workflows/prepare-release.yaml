@@ -66,7 +66,7 @@ jobs:
 
           Review and fill in the new changelog sections before merging. SDK checksums remain pinned to the existing release until packaging generates the new ones.
 
-          After this PR lands and main CI passes, run **Create release tag** with the same version.
+          After this PR lands and CI and Native SDK build pass on main, run **Create release tag** with the same version.
           BODY
           gh pr create --base main --head "$branch" --title "Prepare release $VERSION" \
             --body-file "$RUNNER_TEMP/release-body.md"
