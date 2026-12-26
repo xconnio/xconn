@@ -35,6 +35,43 @@ impl Client {
         self
     }
 
+    /// Trust only the leaf certificate with this SHA-256 digest of its DER bytes.
+    /// This replaces CA, hostname and validity checks, including on loopback and TCP fallback.
+    /// Fails if a TLS configuration is already set.
+    pub fn with_certificate_fingerprint(self, fingerprint: [u8; 32]) -> Result<Self, Error> {
+        self.require_no_tls()?;
+        Ok(self.with_tls(crate::common::tls::certificate_config(Some(fingerprint))?))
+    }
+
+    /// Trust only these DER root certificates, retaining hostname and validity checks.
+    /// Fails if a TLS configuration is already set.
+    pub fn with_root_certificates(self, certificates: impl IntoIterator<Item = Vec<u8>>) -> Result<Self, Error> {
+        self.require_no_tls()?;
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in certificates {
+            roots
+                .add(certificate.into())
+                .map_err(|e| Error::new(format!("invalid root certificate: {e}")))?;
+        }
+        if roots.is_empty() {
+            return Err(Error::new("provide at least one root certificate"));
+        }
+        let tls =
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| Error::new(e.to_string()))?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        Ok(self.with_tls(tls))
+    }
+
+    fn require_no_tls(&self) -> Result<(), Error> {
+        if self.tls.is_some() {
+            return Err(Error::new("choose only one certificate trust method"));
+        }
+        Ok(())
+    }
+
     /// Trust an `https://` WebTransport server by the SHA-256 hash of its certificate, as browsers
     /// do with `serverCertificateHashes`. The certificate must be ECDSA P-256 and valid for at
     /// most two weeks. Supply at least one hash and omit `with_tls`.

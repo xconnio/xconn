@@ -18,6 +18,16 @@ type Authenticator struct {
 }
 
 type Client struct {
+	// CertificateFingerprint pins the SHA-256 digest of the server leaf certificate
+	// (32 raw bytes). It replaces CA, hostname and validity checks.
+	// Nil means default trust, so check that a loaded value is not empty.
+	CertificateFingerprint []byte
+
+	// RootCertificates replaces system roots with these DER certificates.
+	// Use either this or CertificateFingerprint. Both require TLS.
+	// Nil means default trust, so check that loaded roots are not empty.
+	RootCertificates [][]byte
+
 	// RoutedOnly disables automatic direct-path discovery for this connection.
 	RoutedOnly bool
 
@@ -57,7 +67,21 @@ func (c *Client) fields() map[string]any {
 }
 
 func (c *Client) Connect(ctx context.Context, uri, realm string) (*Session, error) {
-	return c.connect(ctx, "connect", map[string]any{"uri": uri, "realm": realm})
+	fields := map[string]any{"uri": uri, "realm": realm}
+	method := "connect"
+	if c.CertificateFingerprint != nil {
+		method = "connect_tls"
+		fields["certificate_fingerprint"] = c.CertificateFingerprint
+	}
+	if c.RootCertificates != nil {
+		method = "connect_tls"
+		roots := make([]any, len(c.RootCertificates))
+		for i, root := range c.RootCertificates {
+			roots[i] = root
+		}
+		fields["root_certificates"] = roots
+	}
+	return c.connect(ctx, method, fields)
 }
 
 func (c *Client) connect(ctx context.Context, method string, fields map[string]any) (*Session, error) {
@@ -115,7 +139,7 @@ func (c *Client) connect(ctx context.Context, method string, fields map[string]a
 		session = newSession(ctx, nativeFields(result))
 	}
 	// Explicit WebRTC sessions keep their existing transport-specific ownership.
-	if c.RoutedOnly || method != "connect" {
+	if c.RoutedOnly || (method != "connect" && method != "connect_tls") {
 		return session, nil
 	}
 	options := DirectConfig{Authenticator: c.Authenticator, Serializer: c.SerializerSpec}

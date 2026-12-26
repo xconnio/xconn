@@ -16,6 +16,16 @@ impl Client {
         Self(self.0.with_tls(tls))
     }
 
+    /// See [`crate::client::Client::with_certificate_fingerprint`].
+    pub fn with_certificate_fingerprint(self, fingerprint: [u8; 32]) -> Result<Self, Error> {
+        self.0.with_certificate_fingerprint(fingerprint).map(Self)
+    }
+
+    /// See [`crate::client::Client::with_root_certificates`].
+    pub fn with_root_certificates(self, certificates: impl IntoIterator<Item = Vec<u8>>) -> Result<Self, Error> {
+        self.0.with_root_certificates(certificates).map(Self)
+    }
+
     /// See [`crate::client::Client::with_certificate_hashes`].
     pub fn with_certificate_hashes(self, hashes: impl IntoIterator<Item = [u8; 32]>) -> Self {
         Self(self.0.with_certificate_hashes(hashes))
