@@ -159,10 +159,9 @@ jobs:
 
   ios:
     needs: changes
-    if: needs.changes.outputs.ios-sdk == 'true'
-    uses: ./.github/workflows/ios-sdk.yaml
-    with:
-      device_only: true
+    # Releases need a passing main run but build and test this SDK again, so main does not wait for it.
+    if: needs.changes.outputs.ios-sdk == 'true' && github.event_name == 'pull_request'
+    uses: ./.github/workflows/apple-sdk.yaml
 
   reference:
     name: Independent Go interoperability

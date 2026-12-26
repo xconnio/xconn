@@ -1,0 +1,91 @@
+name: Apple SDK
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+      release_tag:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # One job for every Apple target: macOS runners can take a long time to become available.
+  # Pull requests check only the iOS device SDK. Releases build all three.
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios${{ inputs.release_tag != '' && ',aarch64-apple-ios-sim' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-apple-${{ inputs.release_tag != '' && 'release' || 'ios' }}
+          cache-on-failure: true
+      - uses: actions/setup-go@v6
+        if: inputs.release_tag != ''
+        with:
+          go-version: '1.26.8'
+          cache-dependency-path: bindings/go/go.sum
+      - name: Check release version and host
+        if: inputs.release_tag != ''
+        run: ci/check-native-release.sh
+        env:
+          EXPECTED_TARGET: aarch64-apple-darwin
+      # The linking test runs every archive in the directory, so finish macOS before building iOS.
+      - name: Build and test macOS SDKs
+        if: inputs.release_tag != ''
+        run: |
+          python3 scripts/package-native.py --profile native target/native-dist
+          python3 scripts/package-native.py --static --profile native target/native-dist
+          ci/test-native-sdk.sh target/native-dist
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+          # cgo caches pkg-config's absolute paths to extracted SDKs.
+          GOCACHE: ${{ runner.temp }}/xconn-sdk-go-cache
+      - uses: subosito/flutter-action@v2
+        id: flutter
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+      - name: Build iOS device SDK
+        run: ci/build-ios-sdk.sh target/native-dist aarch64-apple-ios
+      - name: Test Flutter bundling
+        run: ci/test-ios-sdk.sh target/native-dist aarch64-apple-ios
+      # Simulator SDKs are published, but simulator tests are disabled in CI.
+      - name: Build iOS simulator SDK
+        if: inputs.release_tag != ''
+        run: ci/build-ios-sdk.sh target/native-dist aarch64-apple-ios-sim
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-sdk-apple
+          path: target/native-dist/*
+          if-no-files-found: error
+          compression-level: 0
+      # The setup action saves on success; keep completed downloads after test failures too.
+      - name: Save Flutter SDK after failure
+        if: failure() && steps.flutter.outcome == 'success' && steps.flutter.outputs.CACHE-HIT != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.flutter.outputs.CACHE-PATH }}
+          key: ${{ steps.flutter.outputs.CACHE-KEY }}
+      - name: Save Dart packages after failure
+        if: failure() && steps.flutter.outcome == 'success' && steps.flutter.outputs.PUB-CACHE-HIT != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.flutter.outputs.PUB-CACHE-KEY }}-${{ hashFiles('**/pubspec.lock') }}
