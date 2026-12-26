@@ -130,10 +130,21 @@ Handle errors and close sessions/listeners as with the other transports. Clients
 use native system trust roots; private CA deployments must configure host trust.
 Clients do not need their own TLS certificate. WAMP supplies client authentication.
 
+A listener can stop while your program runs, for example when its socket fails. Every Go listener,
+on any transport, has a `Done()` channel that closes once it no longer accepts connections:
+
+```go
+<-listener.Done()
+log.Fatal("the listener stopped")
+```
+
+`Done()` also closes after you close the listener or its router.
+
 ## Listen in Rust
 
 The async `Client::connect` accepts all three URI schemes. Listeners use
-`Server::yamux`, `Server::yamux_tls`, or Unix-only `UnixServer::yamux`.
+`Server::yamux`, `Server::yamux_tls`, or Unix-only `UnixServer::yamux`. Await `stopped()` on
+any listener to learn when it no longer accepts connections.
 
 `yamux::connect` and `serve` also accept a Tokio `BoxStream`, so callers
 can supply an already-configured TLS or other ordered byte connection.

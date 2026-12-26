@@ -15,8 +15,13 @@ type QUICListener struct {
 	handle      uint64
 	Address     string
 	Certificate []byte
+	done        chan struct{}
 	once        sync.Once
 }
+
+// Done is closed when the listener stops accepting connections, because it was closed or its
+// socket failed.
+func (l *QUICListener) Done() <-chan struct{} { return l.done }
 
 // ListenQUIC starts a QUIC listener with an ephemeral localhost certificate.
 func (r *Router) ListenQUIC(ctx context.Context, address string) (*QUICListener, error) {
@@ -60,7 +65,9 @@ func (r *Router) listenQUIC(
 		handle:      nativeUint64(fields["handle"]),
 		Address:     stringField(fields, "address"),
 		Certificate: fields["certificate"].([]byte),
+		done:        make(chan struct{}),
 	}
+	go waitListener(context.WithoutCancel(ctx), listener.handle, listener.done)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()

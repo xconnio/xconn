@@ -149,6 +149,20 @@ pub(super) fn get_session(handle: u64) -> Result<Arc<ForeignSession>> {
     }
 }
 
+/// Resolves once the listener stops accepting connections. It holds no reference to the listener.
+pub(super) fn listener_stopped(handle: u64) -> Result<futures_util::future::BoxFuture<'static, ()>> {
+    Ok(match get_resource(handle)?.as_ref() {
+        Resource::Listener(listener) => Box::pin(listener.stopped()),
+        #[cfg(unix)]
+        Resource::UnixListener(listener) => Box::pin(listener.stopped()),
+        #[cfg(feature = "quic")]
+        Resource::Quic(crate::quic::Resource::Listener(listener)) => Box::pin(listener.stopped()),
+        #[cfg(feature = "webtransport")]
+        Resource::WebTransport(crate::webtransport::Resource::Listener(listener)) => Box::pin(listener.stopped()),
+        _ => return Err("expected listener".into()),
+    })
+}
+
 pub(super) fn get_router(handle: u64) -> Result<Router> {
     match get_resource(handle)?.as_ref() {
         Resource::Router { router, .. } => Ok(router.clone()),

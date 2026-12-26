@@ -195,6 +195,7 @@ pub struct Listener {
     pub local_addr: SocketAddr,
     pub certificate: Vec<u8>,
     endpoint: quinn::Endpoint,
+    accepting: tokio::sync::watch::Receiver<()>,
     task: JoinHandle<()>,
 }
 
@@ -298,7 +299,9 @@ impl Listener {
         let local_addr = endpoint.local_addr().map_err(|e| Error::new(e.to_string()))?;
         let incoming = endpoint.clone();
         let serializers: Arc<[Codec]> = serializers.into();
+        let (running, accepting) = tokio::sync::watch::channel(());
         let task = tokio::spawn(async move {
+            let _running = running;
             let mut connections = tokio::task::JoinSet::new();
 
             loop {
@@ -342,8 +345,15 @@ impl Listener {
             local_addr,
             certificate,
             endpoint,
+            accepting,
             task,
         })
+    }
+
+    /// Resolves once the listener no longer accepts connections, because it was closed or its
+    /// socket failed. The future does not keep the listener open.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        crate::server::ended(self.accepting.clone())
     }
 
     /// Raw streams are reserved and always disabled.
@@ -374,5 +384,88 @@ impl Listener {
         ));
         config.transport_config(Arc::new(transport_config()));
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quinn::udp::{RecvMeta, Transmit};
+    use std::{
+        io::{self, IoSliceMut},
+        sync::atomic::{AtomicBool, Ordering},
+        task::Waker,
+        time::Duration,
+    };
+
+    /// A UDP socket that receives nothing, then fails.
+    #[derive(Debug, Default)]
+    struct FailingSocket {
+        failed: AtomicBool,
+        reader: std::sync::Mutex<Option<Waker>>,
+    }
+
+    #[derive(Debug)]
+    struct Writable;
+
+    impl quinn::UdpPoller for Writable {
+        fn poll_writable(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl quinn::AsyncUdpSocket for FailingSocket {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn quinn::UdpPoller>> {
+            Box::pin(Writable)
+        }
+
+        fn try_send(&self, _: &Transmit<'_>) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn poll_recv(
+            &self,
+            cx: &mut Context<'_>,
+            _: &mut [IoSliceMut<'_>],
+            _: &mut [RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            *self.reader.lock().unwrap() = Some(cx.waker().clone());
+            if self.failed.load(Ordering::SeqCst) {
+                return Poll::Ready(Err(io::Error::other("socket failed")));
+            }
+            Poll::Pending
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok("127.0.0.1:1".parse().unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listener_reports_a_failed_socket() {
+        let socket = Arc::new(FailingSocket::default());
+        let endpoint = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            None,
+            socket.clone(),
+            quinn::default_runtime().unwrap(),
+        )
+        .unwrap();
+        let listener =
+            Listener::with_source(Router::new(), endpoint, Source::Endpoint, Vec::new(), Vec::new()).unwrap();
+        let stopped = listener.stopped();
+        tokio::pin!(stopped);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut stopped)
+                .await
+                .is_err(),
+            "a working listener must not report that it stopped"
+        );
+
+        socket.failed.store(true, Ordering::SeqCst);
+        socket.reader.lock().unwrap().take().unwrap().wake();
+        tokio::time::timeout(Duration::from_secs(5), stopped)
+            .await
+            .expect("the listener did not report the failure");
     }
 }
