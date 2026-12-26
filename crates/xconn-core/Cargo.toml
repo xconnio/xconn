@@ -24,6 +24,7 @@ webtransport = ["dep:url", "dep:wtransport", "dep:quinn", "dep:rcgen", "dep:sock
 xconn-framing = { version = "0.11.0", path = "../xconn-framing", features = ["yamux"], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 rustls-native-certs.workspace = true
+sha2.workspace = true
 socket2 = { workspace = true, optional = true }
 xconn-crypto = { version = "0.11.0", path = "../xconn-crypto", optional = true }
 xconn-cluster = { version = "0.11.0", path = "../xconn-cluster", optional = true }

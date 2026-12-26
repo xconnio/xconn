@@ -1,5 +1,6 @@
 //! `Client::connect` with `quic://`, `https://` and `xconn://` URLs.
 #![cfg(all(feature = "quic", feature = "yamux", feature = "webtransport"))]
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use xconn_core::{
     Result as RpcResult,
@@ -26,6 +27,48 @@ async fn call_self(session: &Session) {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let result = session.call("com.example.echo").arg("hello").send().await.unwrap();
     assert_eq!(result.arg_str_or(0, ""), "hello");
+}
+
+#[tokio::test]
+async fn a_fingerprint_overrides_loopback_trust() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let observed = authenticated.clone();
+    let mut config = RealmConfig::default();
+    let authenticate = config.authentication;
+    config.authentication = Arc::new(move || {
+        observed.store(true, Ordering::SeqCst);
+        authenticate()
+    });
+    let router = Router::new();
+    router.add_realm("realm1", config).unwrap();
+    let server = quic::Listener::bind(router, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let url = format!("quic://{}", server.local_addr);
+    let pinned = |pin| Client::default().with_certificate_fingerprint(pin).unwrap();
+    let wrong = pinned([0; 32]).connect(&url, "realm1").await;
+    assert!(wrong.err().unwrap().message.contains("fingerprint mismatch"));
+    assert!(!authenticated.load(Ordering::SeqCst));
+    let pin = Sha256::digest(&server.certificate).into();
+    let session = pinned(pin).connect(&url, "realm1").await.unwrap();
+    assert!(authenticated.load(Ordering::SeqCst));
+    session.leave().await.unwrap();
+    assert!(
+        pinned(pin)
+            .with_root_certificates([server.certificate.to_vec()])
+            .is_err()
+    );
+    let roots = Client::default()
+        .with_root_certificates([server.certificate.to_vec()])
+        .unwrap();
+    assert!(roots.with_certificate_fingerprint(pin).is_err());
+    let plaintext = pinned(pin).connect("yamux://localhost:1", "realm1").await;
+    assert!(plaintext.err().unwrap().message.contains("secure"));
 }
 
 #[tokio::test]
@@ -180,6 +223,8 @@ async fn explicit_tls_disables_plaintext_loopback_fallback() {
 async fn xconn_url_falls_back_to_tls_yamux_on_a_loopback_router_with_a_certificate() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pin = Sha256::digest(generated.cert.der()).into();
+        let root = generated.cert.der().to_vec();
         let tls =
             rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
@@ -198,6 +243,19 @@ async fn xconn_url_falls_back_to_tls_yamux_on_a_loopback_router_with_a_certifica
         let session = Client::default().connect(&url, "realm1").await.unwrap();
         call_self(&session).await;
         session.leave().await.unwrap();
+        let pinned = |pin| Client::default().with_certificate_fingerprint(pin).unwrap();
+        let session = pinned(pin).connect(&url, "realm1").await.unwrap();
+        assert_eq!(session.transport(), Some("yamux"));
+        session.leave().await.unwrap();
+        let wrong = pinned([0; 32]).connect(&url, "realm1").await;
+        assert!(wrong.err().unwrap().message.contains("fingerprint mismatch"));
+
+        // This certificate is valid for localhost but not the loopback IP.
+        let roots = || Client::default().with_root_certificates([root.clone()]).unwrap();
+        let session = roots().connect(&url, "realm1").await.unwrap();
+        session.leave().await.unwrap();
+        let ip = format!("yamuxs://{}", server.local_addr);
+        assert!(roots().connect(&ip, "realm1").await.is_err());
         server.close();
     })
     .await

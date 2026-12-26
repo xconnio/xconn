@@ -34,6 +34,49 @@ With the [example service](../rpc.md#register-a-procedure) running, use
 such as `Joined realm1 over quic`, to standard error and the call result to standard
 output.
 
+## Connect to a private router
+
+For a self-signed router, obtain the SHA-256 fingerprint of its leaf certificate
+from the administrator over a trusted channel. Supply the 32 raw digest bytes
+of the DER certificate. Decode hex or Base64 strings first. Pinning replaces
+the usual issuer, hostname and date checks. A replacement certificate needs
+a new fingerprint.
+
+To allow certificate rotation under a private certificate authority, supply its
+DER root certificates instead. These replace the system roots and keep hostname
+and validity checks. Choose one trust method. Both require TLS even on loopback
+and apply to both QUIC and Yamux when using `xconn://`. A failed TLS check
+prevents WAMP authentication on that connection.
+
+These client fragments assume you already have the fingerprint in `pin`.
+
+=== "Go"
+
+    ```go
+    client := xconn.Client{CertificateFingerprint: pin} // []byte
+    session, err := client.Connect(ctx, "xconn://router.example.com", "realm1")
+    ```
+
+    For private roots, set `RootCertificates` to a `[][]byte` instead.
+
+=== "Dart"
+
+    ```dart
+    final client = Client(config: ClientConfig(certificateFingerprint: pin)); // Uint8List
+    final session = await client.connect("xconn://router.example.com", "realm1");
+    ```
+
+    For private roots, set `rootCertificates` to a `List<Uint8List>` instead.
+
+=== "Rust"
+
+    ```rust
+    let client = Client::default().with_certificate_fingerprint(pin)?; // [u8; 32]
+    let session = client.connect("xconn://router.example.com", "realm1").await?;
+    ```
+
+    For private roots, call `with_root_certificates` with a `Vec<Vec<u8>>` instead.
+
 ## Configure trust in Rust
 
 Use `Client::connect(url, realm)` for both async and blocking sessions. Use a

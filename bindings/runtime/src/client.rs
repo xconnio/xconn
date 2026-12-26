@@ -22,6 +22,34 @@ use xconn::{
     {client::Client, session::Session},
 };
 
+// A separate operation prevents older native libraries from silently ignoring trust settings.
+fn configure_tls(client: Client, fields: &mut HashMap<String, Value>) -> Result<Client> {
+    match (
+        fields.remove("certificate_fingerprint"),
+        fields.remove("root_certificates"),
+    ) {
+        (Some(Value::Bytes(bytes)), None) => {
+            let pin = bytes
+                .0
+                .try_into()
+                .map_err(|_| "expected a 32-byte SHA-256 certificate fingerprint")?;
+            client.with_certificate_fingerprint(pin)
+        }
+        (None, Some(Value::List(roots))) => {
+            let certificates = roots
+                .into_iter()
+                .map(|value| match value {
+                    Value::Bytes(bytes) => Ok(bytes.0),
+                    _ => Err("expected a DER root certificate"),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            client.with_root_certificates(certificates)
+        }
+        _ => return Err("provide either a certificate fingerprint or root certificates".into()),
+    }
+    .map_err(|error| error.to_string())
+}
+
 pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Result<Output> {
     let plain = |value| Ok(Output::plain(value));
 
@@ -135,12 +163,16 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             base.peer.write(bytes).await.map_err(|e| e.to_string())?;
             plain(Value::Null)
         }
-        "connect" | "connect_local" => {
+        "connect" | "connect_tls" | "connect_local" => {
             let serializer = codec(&f)?;
             let auth = authenticator(&f)?;
             let realm = string_field(&f, "realm")?;
-            let s = if method == "connect" {
-                Client::new(serializer, auth)
+            let s = if method != "connect_local" {
+                let mut client = Client::new(serializer, auth);
+                if method == "connect_tls" {
+                    client = configure_tls(client, &mut f)?;
+                }
+                client
                     .connect_with_timeout(&string_field(&f, "uri")?, &realm, connection_timeout(&f)?)
                     .await
             } else {

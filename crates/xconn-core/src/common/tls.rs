@@ -128,13 +128,13 @@ mod android_tests {
     }
 }
 
+pub(crate) use verifier::certificate_config;
 #[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
-pub(crate) use loopback::client_config;
+pub(crate) use verifier::client_config;
 #[cfg(all(feature = "quic", feature = "yamux"))]
-pub(crate) use loopback::is_loopback;
+pub(crate) use verifier::is_loopback;
 
-#[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
-mod loopback {
+mod verifier {
     use crate::Error;
     use rustls::{
         ClientConfig, DigitallySignedStruct, SignatureScheme,
@@ -144,21 +144,27 @@ mod loopback {
     };
     use std::sync::Arc;
 
+    #[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
     /// Trusts the system's certificate authorities, or any certificate for a loopback `host`.
     /// Loopback traffic stays on this machine, and routers there use self-signed certificates.
     pub(crate) fn client_config(host: &str) -> Result<ClientConfig, Error> {
         if !is_loopback(host) {
             return super::system_config();
         }
+        certificate_config(None)
+    }
+
+    pub(crate) fn certificate_config(fingerprint: Option<[u8; 32]>) -> Result<ClientConfig, Error> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         Ok(ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|error| Error::new(error.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+            .with_custom_certificate_verifier(Arc::new(CertificateVerifier { provider, fingerprint }))
             .with_no_client_auth())
     }
 
+    #[cfg(any(feature = "quic", feature = "webtransport", feature = "yamux"))]
     /// Whether `host` names this machine: `localhost` or a loopback address. A `.localhost` name
     /// doesn't count: some resolvers send it to DNS, which may answer with any address.
     pub(crate) fn is_loopback(host: &str) -> bool {
@@ -169,19 +175,28 @@ mod loopback {
                 .is_ok_and(|address| address.is_loopback())
     }
 
-    /// Accepts any certificate, while still checking that the server holds its key.
+    /// Only default loopback trust omits the pin. Both paths verify possession of the key.
     #[derive(Debug)]
-    struct AnyCertificate(Arc<CryptoProvider>);
+    struct CertificateVerifier {
+        provider: Arc<CryptoProvider>,
+        fingerprint: Option<[u8; 32]>,
+    }
 
-    impl ServerCertVerifier for AnyCertificate {
+    impl ServerCertVerifier for CertificateVerifier {
         fn verify_server_cert(
             &self,
-            _end_entity: &CertificateDer<'_>,
+            end_entity: &CertificateDer<'_>,
             _intermediates: &[CertificateDer<'_>],
             _server_name: &ServerName<'_>,
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> Result<ServerCertVerified, rustls::Error> {
+            use sha2::{Digest, Sha256};
+            if let Some(pin) = self.fingerprint
+                && Sha256::digest(end_entity.as_ref())[..] != pin
+            {
+                return Err(rustls::Error::General("server certificate fingerprint mismatch".into()));
+            }
             Ok(ServerCertVerified::assertion())
         }
 
@@ -191,7 +206,7 @@ mod loopback {
             cert: &CertificateDer<'_>,
             dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
         }
 
         fn verify_tls13_signature(
@@ -200,15 +215,15 @@ mod loopback {
             cert: &CertificateDer<'_>,
             dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            self.0.signature_verification_algorithms.supported_schemes()
+            self.provider.signature_verification_algorithms.supported_schemes()
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "quic", feature = "webtransport", feature = "yamux")))]
     mod tests {
         use super::is_loopback;
 

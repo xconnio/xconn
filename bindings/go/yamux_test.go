@@ -91,3 +91,39 @@ func TestYamuxTCPAndUnixCarryOrdinaryWAMP(t *testing.T) {
 		})
 	}
 }
+
+func TestClientTrustOnYamuxFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	router, err := api.NewRouter(nil)
+	require.NoError(t, err)
+	t.Cleanup(router.Close)
+	require.NoError(t, router.AddRealm("example", &api.RealmConfig{Roles: []api.RealmRole{{Name: "anonymous"}}}))
+	server := api.NewServer(router, nil, nil)
+	t.Cleanup(func() { _ = server.Close() })
+	identity, pin, err := api.GenerateWebTransportTLSConfig()
+	require.NoError(t, err)
+	cert := identity.Certificates[0]
+	listener, err := server.ListenAndServeYamuxTLS("127.0.0.1:0", cert)
+	require.NoError(t, err)
+	url := "xconn://" + listener.Address
+	for _, client := range []api.Client{
+		{CertificateFingerprint: pin},
+		{RootCertificates: cert.Certificate},
+	} {
+		session, err := client.Connect(ctx, url, "example")
+		require.NoError(t, err)
+		require.Equal(t, "yamux", session.Transport())
+		require.NoError(t, session.Close())
+	}
+	for _, client := range []api.Client{
+		{CertificateFingerprint: make([]byte, 32)},
+		{CertificateFingerprint: pin[:31]},
+		{RootCertificates: [][]byte{}},
+		{RootCertificates: [][]byte{pin}},
+		{CertificateFingerprint: pin, RootCertificates: cert.Certificate},
+	} {
+		_, err := client.Connect(ctx, url, "example")
+		require.Error(t, err)
+	}
+}

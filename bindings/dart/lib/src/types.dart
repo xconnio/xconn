@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:typed_data";
 
 import "package:xconn/auth.dart";
 import "package:xconn/messages.dart";
@@ -202,13 +203,27 @@ class Event with PayloadAccess {
 }
 
 class ClientConfig {
-  ClientConfig({IClientAuthenticator? authenticator, Serializer? serializer, this.keepAliveInterval, this.direct})
-    : authenticator = authenticator ?? AnonymousAuthenticator(""),
-      serializer = serializer ?? MsgPackSerializer();
+  ClientConfig({
+    IClientAuthenticator? authenticator,
+    Serializer? serializer,
+    this.keepAliveInterval,
+    this.direct,
+    this.certificateFingerprint,
+    this.rootCertificates,
+  }) : authenticator = authenticator ?? AnonymousAuthenticator(""),
+       serializer = serializer ?? MsgPackSerializer();
 
   final IClientAuthenticator authenticator;
   final Serializer serializer;
   final Duration? keepAliveInterval;
+
+  /// Raw 32-byte SHA-256 digest of the server leaf certificate.
+  /// Replaces CA, hostname and validity checks. Requires TLS.
+  final Uint8List? certificateFingerprint;
+
+  /// DER certificates to trust instead of system roots. Requires TLS.
+  /// Cannot be combined with [certificateFingerprint].
+  final List<Uint8List>? rootCertificates;
 
   /// Negotiates a direct WebRTC path to the realm's edge in the background.
   /// New calls use the hub until that path is up, and again whenever it drops.

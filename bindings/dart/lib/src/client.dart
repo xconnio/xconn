@@ -41,7 +41,15 @@ class Client {
   final ClientConfig _config;
 
   /// Timing out this returned Future also releases the underlying connection attempt.
-  Future<Session> connect(String url, String realm) => connectNative(this, "connect", {"uri": url, "realm": realm});
+  Future<Session> connect(String url, String realm) {
+    final explicitTrust = _config.certificateFingerprint != null || _config.rootCertificates != null;
+    return connectNative(this, explicitTrust ? "connect_tls" : "connect", {
+      "uri": url,
+      "realm": realm,
+      "certificate_fingerprint": ?_config.certificateFingerprint,
+      "root_certificates": ?_config.rootCertificates,
+    });
+  }
 
   static HostCallbacks _callbacks(IClientAuthenticator authenticator, Serializer serializer) => HostCallbacks((
     method,
@@ -134,7 +142,7 @@ class Client {
           Session.fromNative(response, callbacks: retained ? callbacks : null);
       attempt.session = session;
       if (_config.direct != null) {
-        if (method == "connect") {
+        if (method == "connect" || method == "connect_tls") {
           unawaited(_startDirect(session));
         } else {
           directFailed(session, "direct paths are not supported for this transport");
