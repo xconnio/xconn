@@ -16,18 +16,18 @@ postgres = ["dep:sqlx", "dep:time", "sqlx/postgres", "sqlx/time", "sqlx/uuid", "
 
 [dependencies]
 xconn = { version = "0.11.0", package = "xconn-core", path = "../xconn-core", default-features = false }
-async-trait = "0.1.88"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
-uuid = { version = "1", features = ["v4"] }
-getrandom = "0.4"
-sha2 = "0.11"
-hex = "0.4.3"
-base64 = "0.23"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "migrate", "macros"], optional = true }
-time = { version = "0.3", default-features = false, features = ["std"], optional = true }
+async-trait.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }
+getrandom.workspace = true
+sha2.workspace = true
+hex = { workspace = true, default-features = true }
+base64 = { workspace = true, default-features = true }
+sqlx = { workspace = true, features = ["migrate", "macros"], optional = true }
+time = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 # The tests share a harness built on MemoryStore.
 [[test]]

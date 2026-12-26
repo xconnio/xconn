@@ -18,16 +18,16 @@ services = ["wamp", "xconn/services"]
 xconn-framing = { version = "0.11.0", path = "../xconn-framing" }
 xconn = { version = "0.11.0", package = "xconn-core", path = "../xconn-core", default-features = false, optional = true }
 webrtc = "0.21.5"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
-bytes = "1"
-socket2 = "0.6"
-async-trait = "0.1"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", optional = true }
-uuid = { version = "1", features = ["v4"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+bytes = { workspace = true, default-features = true }
+socket2.workspace = true
+async-trait.workspace = true
+serde = { workspace = true, default-features = true }
+serde_json = { workspace = true, default-features = true, optional = true }
+uuid = { workspace = true, features = ["v4"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
 
 [[example]]
 name = "wamp"

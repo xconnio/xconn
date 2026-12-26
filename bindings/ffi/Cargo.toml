@@ -22,4 +22,4 @@ xconn-binding-runtime = { path = "../runtime" }
 # Only glibc is slow to free memory on another thread. A dlopen-loaded library needs dynamic
 # TLS, and mimalloc v3 crashes in the Dart VM.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-mimalloc = { version = "0.1", features = ["no_thp", "local_dynamic_tls", "v2"] }
+mimalloc = { workspace = true, features = ["local_dynamic_tls", "v2"] }
