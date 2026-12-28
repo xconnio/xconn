@@ -3,6 +3,14 @@ import { check, rejects } from "./helpers.mjs";
 /** `xconn://` URLs in Node, which has no WebTransport, and with stand-ins for it. */
 export async function exerciseXConnURL(api, uri) {
     const address = new URL(uri).host;
+    const transportPool = new api.TransportPool();
+    const plain = await Promise.all([1, 2].map(() => api.connect(uri, "realm", { transportPool })));
+    check(
+        plain.every((s) => s.transport === "websocket") && plain[0].details.sessionID !== plain[1].details.sessionID,
+        "plain WebSocket reused",
+    );
+    await transportPool.close();
+    await Promise.all(plain.map((s) => s.close()));
     const roundTrip = async (session, procedure) => {
         check(session.transport === "websocket", "expected WebSocket fallback");
         await session.register(procedure, (inv) => new api.Result(inv.args)).send();

@@ -14,6 +14,7 @@ import { exerciseDiscovery } from "./discovery.mjs";
 import { exerciseCrypto } from "./crypto.mjs";
 import { exerciseXConnURL } from "./xconn-url.mjs";
 import { exerciseYamux } from "./yamux.mjs";
+import { exercisePoolFailure, exercisePoolWaiters } from "./pool.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const artifacts = path.resolve(process.argv[2] ?? path.join(root, "bindings/js/dist"));
@@ -98,6 +99,7 @@ async function browser(uri, discoveryUri, rustURI, transportPeer) {
                 "/streaming-interop.mjs",
                 "/webtransport.mjs",
                 "/yamux.mjs",
+                "/pool.mjs",
                 "/webrtc.mjs",
                 "/managed.mjs",
                 "/rpc-streams.mjs",
@@ -244,6 +246,9 @@ try {
     const module = await import(pathToFileURL(path.join(artifacts, "index.js")));
     await module.initializeWasm(await readFile(path.join(artifacts, "wasm/xconn_browser_bg.wasm")));
     const result = await exercise(module, variant, uri);
+    for (const mode of ["slow", "plain"]) await exercisePoolWaiters(module, mode);
+    for (const failure of ["disconnect", "reset", "timeout", "hello", "open", "limit"])
+        await exercisePoolFailure(module, failure);
     result.edges = await exerciseEdges(module, uri);
     if (uri) result.xconnURL = await exerciseXConnURL(module, uri);
     if (transportPeer) result.yamux = await exerciseYamux(module, transportPeer, variant);

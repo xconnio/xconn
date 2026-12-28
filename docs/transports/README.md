@@ -43,13 +43,39 @@ leaves siblings running. A physical disconnect affects all sessions on that conn
 
 Share one pool across clients for the lifetime of a network configuration. Without
 a pool each connect dials independently. Use the same URL each time, including the
-scheme, hostname and port. A bare address expands to `xconn://`. The pool keeps the
-selected QUIC or TLS Yamux connection for that URL, including a secure TCP fallback.
+scheme, hostname and port. A bare address expands to `xconn://`.
+
+In Rust, Go, Python and Dart, the pool keeps the selected QUIC or TLS Yamux connection
+for that URL, including a secure TCP fallback.
 Explicit `quic://` and `yamuxs://` URLs have separate entries. Plaintext, WebTransport,
-WebSocket and direct WebRTC paths are never pooled.
+WebSocket and direct WebRTC paths are never pooled by these clients.
+
+In JavaScript, the pool shares WebTransport and Yamux over WebSocket
+(`io.xconn.1`). For `xconn://`, it reuses the winner of the browser's transport
+race. Explicit `https://`, `ws://` and `wss://` URLs have separate entries.
+A plain WAMP WebSocket has no streams, so each session needs its own connection.
+Once the router selects plain WAMP, waiting clients dial in parallel.
 
 These fragments assume a router with account and desktop realms. Use matching
 versions of the native library and language package.
+
+=== "JavaScript"
+
+    ```javascript
+    import { Client, TransportPool, connect } from "@xconnio/xconn";
+
+    const transportPool = new TransportPool();
+    const account = await new Client({ transportPool }).connect(url, "account");
+    const desktop = await connect(url, "desktop", { transportPool });
+    await transportPool.close();
+    // Both sessions remain usable. Close each when finished.
+    await account.close();
+    await desktop.close();
+    ```
+
+    Set `authenticator` and `serializer` on each client. For a private WebTransport
+    certificate, use `new TransportPool({ serverCertificateHashes })` and omit
+    `serverCertificateHashes` from client options. A closed pool rejects new joins.
 
 === "Dart"
 
@@ -105,7 +131,9 @@ stream IDs belong to the physical connection.
 
 Concurrent joins can authenticate independently as soon as the transport is ready. A
 connect waits for another one dialing the same URL. After five seconds, or half its own
-timeout if that is shorter, it dials again and later connects share the new connection.
+timeout if that is shorter, one waiter starts a replacement dial. Each waiter that
+reaches this deadline waits for the replacement subject only to its own connect
+timeout or cancellation.
 
 If the peer resets a stream during the join, the next connect dials again. An
 authentication rejection or a reached stream limit leaves the connection reusable. A
@@ -119,7 +147,9 @@ stream limit can close the connection and disconnect every session on it.
 
 An xconn router allows 100 concurrent streams per QUIC connection. At the limit, a connect
 waits one second for a free stream and then fails with `QUIC connection stream limit reached`.
-Use another pool if you need more.
+On a pooled WebTransport connection, JavaScript also waits up to one second for a
+stream and reports `WebTransport connection stream limit reached` if none opens.
+Both limits leave the connection reusable. Use another pool if you need more streams.
 
 A pool retains idle connections until they disconnect or you retire the pool.
 Close sessions separately and create a fresh pool on network, protocol or identity
@@ -130,7 +160,7 @@ Closing a pooled session waits up to three seconds for the router to read the me
 already sent, then frees its stream.
 
 Once a disconnect is detected the next connect dials again. A join racing a disconnect can
-fail and is not replayed, except on an `xconn://` connection where no router has answered yet.
+fail and is not replayed, except on a native `xconn://` connection where no router has answered yet.
 
 ## Connect to a private router
 

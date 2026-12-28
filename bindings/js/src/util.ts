@@ -21,3 +21,18 @@ export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<
         promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
     });
 }
+
+/** Stop waiting at the deadline without cancelling the underlying operation. */
+export async function waitAtMost<T>(operation: Promise<T>, milliseconds: number): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            operation,
+            new Promise<undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), milliseconds);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}

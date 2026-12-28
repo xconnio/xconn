@@ -1,3 +1,4 @@
+import { exercisePool } from "./pool.mjs";
 import { check } from "./helpers.mjs";
 import { exerciseRPCStreams } from "./rpc-streams.mjs";
 
@@ -16,6 +17,24 @@ export async function exerciseWebTransport(api, ByteStream, peer, variant) {
     const cert = Uint8Array.from(peer.webtransport_certificate.match(/../g), (v) => parseInt(v, 16));
     const hash = await globalThis.crypto.subtle.digest("SHA-256", cert);
     const options = { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }], connectTimeout: 5000 };
+    const original = globalThis.WebTransport;
+    const transports = [];
+    globalThis.WebTransport = class extends original {
+        constructor(url, config) {
+            // The test listener serves only /wamp. Route the xconn:// attempt there.
+            check(url.endsWith("/xconn"), "unexpected WebTransport path");
+            super(peer.webtransport, config);
+            transports.push(this);
+        }
+    };
+    try {
+        await exercisePool(api, "xconn://" + new URL(peer.webtransport).host, variant, options);
+        // One shared connection and one independent subscriber.
+        check(transports.length === 2, "WebTransport redialed");
+        await Promise.all(transports.map((t) => t.closed));
+    } finally {
+        globalThis.WebTransport = original;
+    }
     try {
         await api.connect(peer.webtransport, "realm", { ...options, connectTimeout: -1 });
         throw new Error("invalid WebTransport timeout was accepted");
