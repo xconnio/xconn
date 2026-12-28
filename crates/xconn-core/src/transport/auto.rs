@@ -79,9 +79,13 @@ pub(crate) async fn connect_uri(
                 Ok(quic) => match tokio::time::timeout(QUIC_GRACE, quic).await {
                     Ok(Ok(connection)) => {
                         // A sibling may already be redialing or have replaced the failed TCP connection.
-                        let slot = entry
-                            .and_then(|entry| entry.try_lock_owned().ok())
-                            .filter(|slot| slot.as_ref().is_none_or(|c| c.closed()));
+                        let slot = entry.map(|entry| {
+                            entry
+                                .try_lock_owned()
+                                .ok()
+                                .filter(|slot| slot.as_ref().is_none_or(|c| c.closed()))
+                                .unwrap_or_else(super::reuse::unshared)
+                        });
                         connection.join(slot, realm, serializer, retry).await
                     }
                     Ok(Err(error)) => Err(failed(host, port, &error, &failure)),

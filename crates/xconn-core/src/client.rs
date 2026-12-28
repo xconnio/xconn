@@ -1,6 +1,7 @@
 use crate::common::types::{Codec, Error, Serializer};
 use crate::joiner::{WebSocketJoiner, join};
 use crate::session::Session;
+use std::time::Duration;
 
 use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use wampproto::authenticators::authenticator::ClientAuthenticator;
@@ -9,6 +10,10 @@ use wampproto::authenticators::ticket::TicketAuthenticator;
 use wampproto::authenticators::wampcra::WAMPCRAAuthenticator;
 
 const DEFAULT_SERIALIZER: Codec = Codec::MsgPack;
+
+/// How long a connect waits for another one dialing the same URL, so a stalled dial does not
+/// use up every waiter's timeout.
+const DIAL_WAIT: Duration = Duration::from_secs(5);
 
 /// Shared secure connections for one network and TLS configuration.
 /// Drop all clones to retire the pool. Active sessions retain their own streams.
@@ -120,14 +125,23 @@ impl Client {
         timeout: Option<std::time::Duration>,
     ) -> Result<Session, Error> {
         match timeout {
-            Some(timeout) => tokio::time::timeout(timeout, self.connect_inner(uri, realm))
-                .await
-                .map_err(|_| Error::new("connection handshake timeout"))?,
-            None => self.connect_inner(uri, realm).await,
+            Some(timeout) => {
+                // Leave a waiter time for its own dial.
+                let dial_wait = DIAL_WAIT.min(timeout / 2);
+                tokio::time::timeout(timeout, self.connect_inner(uri, realm, dial_wait))
+                    .await
+                    .map_err(|_| Error::new("connection handshake timeout"))?
+            }
+            None => self.connect_inner(uri, realm, DIAL_WAIT).await,
         }
     }
 
-    async fn connect_inner(self, uri: &str, realm: &str) -> Result<Session, Error> {
+    async fn connect_inner(
+        self,
+        uri: &str,
+        realm: &str,
+        #[cfg_attr(not(any(feature = "quic", feature = "yamux")), allow(unused_variables))] dial_wait: Duration,
+    ) -> Result<Session, Error> {
         // An address without a scheme, such as localhost:8080, is an xconn:// URL.
         let with_scheme;
         let uri = if uri.contains("://") {
@@ -179,7 +193,7 @@ impl Client {
             .filter(|_| uri.starts_with("xconn://") || uri.starts_with("quic://") || uri.starts_with("yamuxs://"))
         {
             loop {
-                let mut slot = pool.connections.lock(uri).await;
+                let mut slot = pool.connections.lock(uri, dial_wait).await;
                 let Some(connection) = slot.clone().filter(|c| !c.closed()) else {
                     *slot = None;
                     break Some(slot);

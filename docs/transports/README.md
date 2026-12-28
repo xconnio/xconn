@@ -103,7 +103,10 @@ Combining pool and client trust settings fails. Use separate pools for different
 identities and trust policies. Share only within a trusted application because RPC
 stream IDs belong to the physical connection.
 
-Concurrent joins can authenticate independently as soon as the transport is ready.
+Concurrent joins can authenticate independently as soon as the transport is ready. A
+connect waits for another one dialing the same URL. After five seconds, or half its own
+timeout if that is shorter, it dials again and later connects share the new connection.
+
 If the peer resets a stream during the join, the next connect dials again. An
 authentication rejection or a reached stream limit leaves the connection reusable. A
 connect that times out or is cancelled, or a failed session ping, makes the next connect
