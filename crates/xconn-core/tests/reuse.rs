@@ -520,6 +520,42 @@ async fn closing_the_last_quic_session_delivers_sent_messages() {
 }
 
 #[tokio::test]
+async fn closing_a_yamux_session_delivers_sent_messages() {
+    const EVENTS: usize = 50;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("yamux://{}", listener.local_addr().unwrap());
+    let router = router();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(yamux::serve(router.clone(), Box::new(socket)));
+        }
+    });
+    let subscriber = Client::default().connect(&url, "account").await.unwrap();
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    subscriber
+        .subscribe("topic", move |_| {
+            let _ = sender.send(());
+            async {}
+        })
+        .send()
+        .await
+        .unwrap();
+    for _ in 0..20 {
+        let session = Client::default().connect(&url, "account").await.unwrap();
+        for _ in 0..EVENTS {
+            session.publish("topic").arg("x".repeat(2048)).send().await.unwrap();
+        }
+        session.close().await.unwrap();
+        for received in 0..EVENTS {
+            tokio::time::timeout(Duration::from_secs(3), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("received {received} of {EVENTS} events"))
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_quic_stream_limit_is_reported_and_keeps_the_connection() {
     let server = quic::Listener::bind(router(), "127.0.0.1:0".parse().unwrap())
         .await
