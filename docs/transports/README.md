@@ -121,10 +121,13 @@ Use another pool if you need more.
 A pool retains idle connections until they disconnect or you retire the pool.
 Close sessions separately and create a fresh pool on network, protocol or identity
 changes. Retiring the pool leaves existing sessions running. Close the last session to release
-the retired connection, even if you keep its session handle. Closing a pooled QUIC session
-waits up to three seconds for the router to read the messages already sent. Once a disconnect is
-detected the next connect dials again. A join racing a disconnect can fail and is
-never automatically replayed.
+the retired connection, even if you keep its session handle.
+
+Closing a pooled session waits up to three seconds for the router to read the messages
+already sent.
+
+Once a disconnect is detected the next connect dials again. A join racing a disconnect can
+fail and is never automatically replayed.
 
 ## Connect to a private router
 

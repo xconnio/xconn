@@ -21,7 +21,6 @@ use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers:
 const STREAM_WAIT: Duration = Duration::from_secs(1);
 
 /// How long closing a session waits for the router to read what was sent.
-#[cfg(feature = "quic")]
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) enum Transport {
@@ -244,12 +243,9 @@ impl Peer for SessionPeer {
     async fn close(&self) -> Result<(), Error> {
         let connection = self.connection.lock().unwrap().take();
         let result = self.peer.close().await;
-        // Closing a QUIC connection discards data the router has not read. This may be its
-        // last owner, so wait for the router to finish the stream before releasing it.
-        #[cfg(feature = "quic")]
-        if let Some(Transport::Quic(_)) = connection.as_ref().map(|c| &c.transport) {
-            let _ = tokio::time::timeout(DRAIN_TIMEOUT, self.peer.drain()).await;
-        }
+        // Closing the connection discards data the router has not read, so wait for the router to
+        // finish the stream.
+        let _ = tokio::time::timeout(DRAIN_TIMEOUT, self.peer.drain()).await;
         drop(connection);
         result
     }

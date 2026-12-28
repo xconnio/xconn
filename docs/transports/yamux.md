@@ -151,7 +151,8 @@ can supply an already-configured TLS or other ordered byte connection.
 
 ## Lifecycle and limits
 
-Closing a client session closes its yamux connection. Closing a listener cancels
+Closing a client session waits up to three seconds for the router to read the messages
+already sent, then closes its yamux connection. Closing a listener cancels
 its accepted connections and their tasks. The connection driver polls independently
 of logical stream I/O. Yamux supplies flow control, half-close and stream resets;
 the configuration allows 64 logical streams and a maximum aggregate receive window
