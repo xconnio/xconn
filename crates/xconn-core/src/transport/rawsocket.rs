@@ -307,14 +307,26 @@ impl Peer for RawSocketPeer {
             .map_err(|e| Error::new(e.to_string()))
     }
 
-    async fn drain(&self) {
-        let mut reader = self.reader.lock().await;
-        loop {
-            reader.start = reader.ahead.len();
-            if reader.fill().await.is_err() {
-                return;
+    async fn drain(&self, limit: Duration) {
+        let _ = tokio::time::timeout(limit, async {
+            let mut reader = self.reader.lock().await;
+            loop {
+                reader.start = reader.ahead.len();
+                if reader.fill().await.is_err() {
+                    return;
+                }
             }
-        }
+        })
+        .await;
+        // The stream is dropped with both of its halves. Leave a disconnected one in its place.
+        let disconnected: BoxStream = Box::new(tokio::io::duplex(1).0);
+        let (reader, writer) = tokio::io::split(disconnected);
+        *self.reader.lock().await = Reader {
+            stream: reader,
+            ahead: Vec::new(),
+            start: 0,
+        };
+        *self.writer.lock().await = writer;
     }
 }
 

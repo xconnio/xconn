@@ -73,8 +73,9 @@ pub trait Peer: Debug + Send + Sync {
         Ok(())
     }
 
-    /// After `close`, discards incoming data until the remote peer closes its side too.
-    async fn drain(&self) {}
+    /// After `close`, discards incoming data until the remote peer closes its side too or
+    /// `limit` passes, then releases the stream even if this peer is kept.
+    async fn drain(&self, _limit: std::time::Duration) {}
 }
 
 #[derive(Debug)]
