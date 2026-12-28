@@ -153,6 +153,25 @@ impl<'de> Decoder<'de> {
         }
     }
 
+    /// A 128-bit integer from any integer, or from the 16 bytes the encoder writes, as rmp_serde
+    /// reads it.
+    fn int128(&mut self) -> Result<i128, SerdeError> {
+        Ok(match self.marker()? {
+            Marker::FixPos(v) => v.into(),
+            Marker::FixNeg(v) => v.into(),
+            Marker::U8 => self.array::<1>()?[0].into(),
+            Marker::U16 => u16::from_be_bytes(self.array()?).into(),
+            Marker::U32 => u32::from_be_bytes(self.array()?).into(),
+            Marker::U64 => u64::from_be_bytes(self.array()?).into(),
+            Marker::I8 => i8::from_be_bytes(self.array()?).into(),
+            Marker::I16 => i16::from_be_bytes(self.array()?).into(),
+            Marker::I32 => i32::from_be_bytes(self.array()?).into(),
+            Marker::I64 => i64::from_be_bytes(self.array()?).into(),
+            Marker::Bin8 if self.len(1)? == 16 => i128::from_be_bytes(self.array()?),
+            _ => return Err(fail("expected a 128-bit integer")),
+        })
+    }
+
     /// Invalid UTF-8 is offered as bytes, as rmp_serde does.
     fn str<V: Visitor<'de>>(&mut self, len: usize, visitor: V) -> Result<V::Value, SerdeError> {
         let bytes = self.take(len)?;
@@ -255,8 +274,17 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
         self.any(visitor, false)
     }
 
+    fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        visitor.visit_i128(self.int128()?)
+    }
+
+    // rmp_serde reads it as an i128, so negative integers wrap.
+    fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        visitor.visit_u128(self.int128()? as u128)
+    }
+
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string
         bytes byte_buf unit map enum identifier ignored_any
     }
 }
