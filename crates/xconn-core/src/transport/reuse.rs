@@ -271,7 +271,9 @@ pub(crate) type Dial = OwnedMutexGuard<Option<Arc<Connection>>>;
 pub(crate) struct Connections(Mutex<HashMap<String, Entry>>);
 
 impl Connections {
-    pub(crate) async fn lock(&self, url: &str) -> Dial {
+    /// Waits for another connect dialing `url`. After `wait`, one waiter takes over from the
+    /// stalled dial and the others wait for it instead.
+    pub(crate) async fn lock(&self, url: &str, wait: Duration) -> Dial {
         let entry = {
             let mut map = self.0.lock().unwrap();
             map.retain(|_, entry| {
@@ -282,6 +284,24 @@ impl Connections {
             });
             map.entry(url.to_owned()).or_default().clone()
         };
-        entry.lock_owned().await
+        if let Ok(slot) = tokio::time::timeout(wait, entry.clone().lock_owned()).await {
+            return slot;
+        }
+        let current = {
+            let mut map = self.0.lock().unwrap();
+            let current = map.entry(url.to_owned()).or_default();
+            if Arc::ptr_eq(current, &entry) {
+                let slot = unshared();
+                *current = Dial::mutex(&slot).clone();
+                return slot;
+            }
+            current.clone()
+        };
+        current.lock_owned().await
     }
+}
+
+/// A slot that no other connect can see.
+pub(super) fn unshared() -> Dial {
+    Entry::default().try_lock_owned().expect("a new slot is unlocked")
 }

@@ -641,3 +641,41 @@ async fn a_shared_connection_to_a_non_wamp_server_falls_back_to_quic() {
     assert_eq!(first.unwrap().transport(), Some("quic"));
     assert_eq!(second.unwrap().transport(), Some("quic"));
 }
+
+#[tokio::test]
+async fn a_waiter_replaces_a_stalled_dial_and_shares_its_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("yamuxs://{}", listener.local_addr().unwrap());
+    let (stalled, dialing) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        // The first connection never completes TLS.
+        let _silent = listener.accept().await.unwrap();
+        stalled.send(()).unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = acceptor().accept(socket).await.unwrap();
+        let _ = yamux::serve(router(), Box::new(stream)).await;
+    });
+    let pool = TransportPool::default();
+    let client = || Client::default().with_transport_pool(&pool);
+    let first = client().connect(&url, "account");
+    tokio::pin!(first);
+    tokio::select! {
+        result = &mut first => panic!("unexpected join: {result:?}"),
+        result = dialing => result.unwrap(),
+    }
+    tokio::select! {
+        result = &mut first => panic!("unexpected join: {result:?}"),
+        _ = async {
+            let second = client()
+                .connect_with_timeout(&url, "desktop", Some(Duration::from_secs(3)))
+                .await
+                .unwrap();
+            let third = client()
+                .connect_with_timeout(&url, "account", Some(Duration::from_secs(1)))
+                .await
+                .unwrap();
+            second.close().await.unwrap();
+            third.close().await.unwrap();
+        } => {}
+    }
+}
