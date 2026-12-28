@@ -421,11 +421,13 @@ impl Inner {
             callers.closed = true;
             std::mem::take(&mut callers.sessions)
         };
-        for slot in sessions.into_values() {
+        // Closing waits for the router, so one unresponsive session must not hold up the others.
+        futures_util::future::join_all(sessions.into_values().map(|slot| async move {
             if let Some(session) = slot.lock().await.take() {
                 let _ = session.close().await;
             }
-        }
+        }))
+        .await;
         let registrations = std::mem::take(&mut *self.registrations.lock().await);
         let subscription = self.subscription.lock().await.take();
         // The router already removed these resources when the source left.
