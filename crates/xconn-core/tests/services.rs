@@ -551,3 +551,77 @@ async fn cancelled_close_releases_all_discovery_procedures() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn closing_a_bridge_closes_caller_sessions_concurrently() {
+    use xconn_core::{Error, peer::Peer, services::bridge::SessionFactory, session::Session};
+
+    #[derive(Debug)]
+    struct SlowClose(Box<dyn Peer>);
+    #[async_trait::async_trait]
+    impl Peer for SlowClose {
+        async fn read(&self) -> Result<Vec<u8>, Error> {
+            self.0.read().await
+        }
+
+        async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
+            self.0.write(data).await
+        }
+
+        async fn close(&self) -> Result<(), Error> {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            self.0.close().await
+        }
+    }
+
+    const CALLERS: usize = 6;
+    let router = Router::new();
+    for realm in ["source", "target"] {
+        router
+            .add_realm(
+                realm,
+                RealmConfig {
+                    disclose_caller: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let connect = |realm: &'static str| router.connect_internal(realm, "user", "trusted", Box::new(Codec::Json));
+    let target = connect("target").await.unwrap();
+    target
+        .register("echo", |_| async { RpcResult::arg(1) })
+        .send()
+        .await
+        .unwrap();
+    let backend = router.clone();
+    let factory: SessionFactory = Arc::new(move |_| {
+        let backend = backend.clone();
+        Box::pin(async move {
+            let (peer, details) = backend
+                .connect_internal_peer("target", "caller", "trusted", Box::new(Codec::Json), 16)
+                .await?;
+            Ok(Session::new(details, Box::new(SlowClose(peer)), Box::new(Codec::Json)))
+        })
+    });
+    let bridge = Bridge::new(
+        connect("source").await.unwrap(),
+        target.clone(),
+        vec![BridgeRoute::exact("echo")],
+        Some(factory),
+    )
+    .await
+    .unwrap();
+    let mut callers = Vec::new();
+    for _ in 0..CALLERS {
+        let caller = connect("source").await.unwrap();
+        let result = caller.call("echo").send().await.unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        callers.push(caller);
+    }
+    tokio::time::timeout(Duration::from_millis(1500), bridge.close())
+        .await
+        .expect("caller sessions closed one after another")
+        .unwrap();
+    router.close();
+}
