@@ -1,3 +1,8 @@
+## 0.12.0
+
+- Add `TransportPool`, which shares a QUIC or TLS Yamux connection between sessions.
+- Deliver messages already sent before closing a Yamux session.
+
 ## 0.11.2
 
 ## 0.11.1
