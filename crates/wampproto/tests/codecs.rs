@@ -330,11 +330,10 @@ fn msgpack_samples() -> Vec<Value> {
 
 /// rmp_serde's reading of `bytes` as a whole message, refusing trailing data.
 #[cfg(feature = "msgpack")]
-fn rmp_decode(bytes: &[u8]) -> Option<Vec<Value>> {
-    use serde::Deserialize;
+fn rmp_decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     let mut decoder = rmp_serde::Deserializer::new(bytes);
-    let values = Vec::<Value>::deserialize(&mut decoder).ok()?;
-    decoder.get_ref().is_empty().then_some(values)
+    let value = T::deserialize(&mut decoder).ok()?;
+    decoder.get_ref().is_empty().then_some(value)
 }
 
 #[cfg(feature = "msgpack")]
@@ -454,6 +453,44 @@ fn msgpack_accepts_and_rejects_the_same_input_as_rmp_serde() {
 
 #[cfg(feature = "msgpack")]
 #[test]
+fn msgpack_round_trips_128_bit_integers() {
+    for value in [0, u64::MAX.into(), u128::from(u64::MAX) + 1, u128::MAX] {
+        let encoded = Codec::MsgPack.encode(&value).unwrap();
+        assert_eq!(Codec::MsgPack.decode::<u128>(&encoded).unwrap(), value);
+    }
+    for value in [
+        i128::MIN,
+        i128::from(i64::MIN) - 1,
+        -1,
+        0,
+        i128::from(i64::MAX) + 1,
+        i128::MAX,
+    ] {
+        let encoded = Codec::MsgPack.encode(&value).unwrap();
+        assert_eq!(Codec::MsgPack.decode::<i128>(&encoded).unwrap(), value);
+    }
+
+    // Each marker, followed by too little data, 16 bytes, or a length and 16 bytes.
+    let tails: [&[u8]; 4] = [&[], &[0x80; 8], &[0x80; 16], &[[16].as_slice(), &[0x80; 16]].concat()];
+    for marker in 0..=u8::MAX {
+        for tail in tails {
+            let bytes = [&[marker][..], tail].concat();
+            assert_eq!(
+                Codec::MsgPack.decode::<i128>(&bytes).ok(),
+                rmp_decode(&bytes),
+                "{bytes:x?}"
+            );
+            assert_eq!(
+                Codec::MsgPack.decode::<u128>(&bytes).ok(),
+                rmp_decode(&bytes),
+                "{bytes:x?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "msgpack")]
+#[test]
 fn msgpack_nesting_limit_matches_rmp_serde() {
     use wampproto::serializers::serializer::Serializer;
 
@@ -469,7 +506,7 @@ fn msgpack_nesting_limit_matches_rmp_serde() {
             let mut accepted = Vec::new();
             for depth in 1020..1026 {
                 let args = [vec![0x91; depth], vec![1]].concat();
-                let whole = rmp_decode(&args).is_some();
+                let whole = rmp_decode::<Vec<Value>>(&args).is_some();
                 assert_eq!(
                     Codec::MsgPack.decode::<Vec<Value>>(&args).is_ok(),
                     whole,
@@ -477,7 +514,7 @@ fn msgpack_nesting_limit_matches_rmp_serde() {
                 );
 
                 let frame = [header.as_slice(), &args].concat();
-                let whole = rmp_decode(&frame).is_some();
+                let whole = rmp_decode::<Vec<Value>>(&frame).is_some();
                 accepted.push(whole);
                 let Ok(message) = Codec::MsgPack.deserialize(frame) else {
                     assert!(!whole, "message at depth {depth}");
