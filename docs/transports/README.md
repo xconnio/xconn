@@ -127,7 +127,7 @@ Closing a pooled session waits up to three seconds for the router to read the me
 already sent, then frees its stream.
 
 Once a disconnect is detected the next connect dials again. A join racing a disconnect can
-fail and is never automatically replayed.
+fail and is not replayed, except on an `xconn://` connection where no router has answered yet.
 
 ## Connect to a private router
 

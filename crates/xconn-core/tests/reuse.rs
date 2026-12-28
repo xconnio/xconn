@@ -605,3 +605,39 @@ async fn closed_session_handles_free_their_yamux_streams() {
     }
     assert!(closed.iter().all(|session| !session.connected()));
 }
+
+#[tokio::test]
+async fn a_shared_connection_to_a_non_wamp_server_falls_back_to_quic() {
+    use tokio::io::AsyncReadExt;
+    let server = quic::Listener::bind(router(), "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let relay = Relay::start(server.local_addr).await;
+    // QUIC gets no answer until TCP has connected.
+    relay.cut.store(usize::MAX, Ordering::SeqCst);
+    let listener = tokio::net::TcpListener::bind(relay.addr).await.unwrap();
+    let tls = acceptor();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let tls = tls.clone();
+            tokio::spawn(async move {
+                let mut stream = tls.accept(socket).await.unwrap();
+                let _ = stream.read_u8().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            });
+        }
+    });
+    let pool = TransportPool::default();
+    let url = format!("xconn://{}", relay.addr);
+    let connect = |realm| {
+        Client::default()
+            .with_transport_pool(&pool)
+            .connect_with_timeout(&url, realm, Some(Duration::from_secs(10)))
+    };
+    let (first, second, ()) = tokio::join!(connect("account"), connect("desktop"), async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        relay.cut.store(0, Ordering::SeqCst);
+    });
+    assert_eq!(first.unwrap().transport(), Some("quic"));
+    assert_eq!(second.unwrap().transport(), Some("quic"));
+}

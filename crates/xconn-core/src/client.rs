@@ -178,17 +178,27 @@ impl Client {
             .as_ref()
             .filter(|_| uri.starts_with("xconn://") || uri.starts_with("quic://") || uri.starts_with("yamuxs://"))
         {
-            let mut slot = pool.connections.lock(uri).await;
-            if let Some(connection) = slot.clone().filter(|c| !c.closed()) {
+            loop {
+                let mut slot = pool.connections.lock(uri).await;
+                let Some(connection) = slot.clone().filter(|c| !c.closed()) else {
+                    *slot = None;
+                    break Some(slot);
+                };
                 drop(slot);
-                return connection
-                    .handshake(serializer.codec())
-                    .await?
-                    .join(realm, serializer, authenticator)
-                    .await;
+                let result = match connection.clone().handshake(serializer.codec()).await {
+                    Ok(handshake) => {
+                        handshake
+                            .join(realm, serializer.clone(), authenticator.clone_box())
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                // Something that isn't a WAMP router took the TCP connection. Only a new dial can use QUIC.
+                if result.is_err() && uri.starts_with("xconn://") && connection.failed_unanswered() {
+                    continue;
+                }
+                return result;
             }
-            *slot = None;
-            Some(slot)
         } else {
             None
         };

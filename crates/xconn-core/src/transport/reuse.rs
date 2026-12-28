@@ -35,6 +35,7 @@ impl Transport {
         Arc::new(Connection {
             transport: self,
             stale: AtomicBool::new(false),
+            answered: AtomicBool::new(false),
         })
     }
 }
@@ -42,6 +43,8 @@ impl Transport {
 pub(crate) struct Connection {
     transport: Transport,
     stale: AtomicBool,
+    /// Whether a router has answered a join, which shows that the peer speaks WAMP.
+    answered: AtomicBool,
 }
 
 // Closed sessions can still retain QUIC stream handles. Explicitly stop
@@ -103,6 +106,11 @@ impl Connection {
                 #[cfg(feature = "yamux")]
                 Transport::Yamux(c) => c.closed(),
             }
+    }
+
+    /// The connection failed before showing that its peer is a WAMP router.
+    pub(crate) fn failed_unanswered(&self) -> bool {
+        self.closed() && !self.answered.load(Ordering::Relaxed)
     }
 
     // Invalidate only this generation. Existing streams keep their owner.
@@ -169,6 +177,9 @@ impl Handshake {
         let result = join_answered(peer, realm, serializer.clone(), auth).await;
         if !matches!(&result, Err(failure) if failure.transport_error) {
             pending.disarm();
+        }
+        if result.as_ref().map_or_else(|failure| failure.answered, |_| true) {
+            connection.answered.store(true, Ordering::Relaxed);
         }
         let (peer, details) = result?;
         let peer = Box::new(SessionPeer {
