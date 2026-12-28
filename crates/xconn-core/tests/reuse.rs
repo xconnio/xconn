@@ -581,3 +581,27 @@ async fn the_quic_stream_limit_is_reported_and_keeps_the_connection() {
     connect().await.unwrap();
     assert_eq!(relay.clients.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn closed_session_handles_free_their_yamux_streams() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("yamuxs://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        // Only one connection is accepted.
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = acceptor().accept(socket).await.unwrap();
+        let _ = yamux::serve(router(), Box::new(stream)).await;
+    });
+    let pool = TransportPool::default();
+    let mut closed = Vec::new();
+    for _ in 0..xconn_framing::yamux::MAX_STREAMS + 5 {
+        let session = Client::default()
+            .with_transport_pool(&pool)
+            .connect_with_timeout(&url, "account", Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        session.close().await.unwrap();
+        closed.push(session);
+    }
+    assert!(closed.iter().all(|session| !session.connected()));
+}

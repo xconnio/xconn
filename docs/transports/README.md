@@ -124,7 +124,7 @@ changes. Retiring the pool leaves existing sessions running. Close the last sess
 the retired connection, even if you keep its session handle.
 
 Closing a pooled session waits up to three seconds for the router to read the messages
-already sent.
+already sent, then frees its stream.
 
 Once a disconnect is detected the next connect dials again. A join racing a disconnect can
 fail and is never automatically replayed.

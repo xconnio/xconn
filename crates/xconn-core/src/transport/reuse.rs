@@ -244,8 +244,8 @@ impl Peer for SessionPeer {
         let connection = self.connection.lock().unwrap().take();
         let result = self.peer.close().await;
         // Closing the connection discards data the router has not read, so wait for the router to
-        // finish the stream.
-        let _ = tokio::time::timeout(DRAIN_TIMEOUT, self.peer.drain()).await;
+        // finish the stream. This also frees the stream for others if the session handle is kept.
+        self.peer.drain(DRAIN_TIMEOUT).await;
         drop(connection);
         result
     }
