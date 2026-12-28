@@ -1,12 +1,9 @@
 //! WAMP over yamux on Unix sockets, TCP, or TLS.
-use super::{multiplex::client_handshake, rawsocket::BoxStream};
-use crate::{
-    Error, Serializer,
-    joiner::{JoinFailure, join_answered},
-    peer::Peer,
-    router::Router,
-    session::Session,
+use super::{
+    rawsocket::BoxStream,
+    reuse::{Handshake, Transport},
 };
+use crate::{Error, Serializer, router::Router, session::Session};
 use futures_util::future::poll_fn;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -95,19 +92,18 @@ impl Connection {
                         .await
                         .ok_or_else(|| Error::new("yamux connection closed"))
                 } else {
-                    connection.open().await
+                    connection.open().await.map_err(|e| Error::new(e.to_string()))
                 }
             })
         })
     }
 
-    async fn open(&self) -> Result<BoxStream, Error> {
+    async fn open(&self) -> Result<BoxStream, yamux::ConnectionError> {
         let stream = poll_fn(|cx| match self.socket.lock().unwrap().as_mut() {
             Some(connection) => connection.poll_new_outbound(cx),
             None => std::task::Poll::Ready(Err(yamux::ConnectionError::Closed)),
         })
-        .await
-        .map_err(|e| Error::new(e.to_string()))?;
+        .await?;
         // Opening a stream mutates yamux outside the driver poll. Wake it so
         // the newly added command receiver is polled even on an idle socket.
         self.progress.notify_one();
@@ -124,123 +120,39 @@ impl Connection {
     }
 }
 
-struct SessionPeer {
-    peer: Box<dyn Peer>,
-    connection: Connection,
-}
-
-impl std::fmt::Debug for SessionPeer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("YamuxSessionPeer")
-    }
-}
-
-#[async_trait::async_trait]
-impl Peer for SessionPeer {
-    fn send_limit(&self) -> usize {
-        self.peer.send_limit()
-    }
-
-    async fn read(&self) -> Result<Vec<u8>, Error> {
-        self.peer.read().await
-    }
-
-    async fn write(&self, data: Vec<u8>) -> Result<(), Error> {
-        self.peer.write(data).await
-    }
-
-    async fn write_batch(&self, messages: Vec<Vec<u8>>) -> Result<(), Error> {
-        self.peer.write_batch(messages).await
-    }
-
-    fn try_read(&self) -> Option<Result<Vec<u8>, Error>> {
-        self.peer.try_read()
-    }
-
-    fn hold_writes(&self) {
-        self.peer.hold_writes()
-    }
-
-    async fn flush(&self) -> Result<(), Error> {
-        self.peer.flush().await
-    }
-
-    fn can_ping(&self) -> bool {
-        self.peer.can_ping()
-    }
-
-    fn in_process(&self) -> bool {
-        self.peer.in_process()
-    }
-
-    async fn ping(&self, timeout: Option<std::time::Duration>) -> Result<std::time::Duration, Error> {
-        self.peer.ping(timeout).await
-    }
-
-    async fn close(&self) -> Result<(), Error> {
-        let result = self.peer.close().await;
-        self.connection.close();
-        result
-    }
-}
-
-/// Join WAMP over an ordered byte transport, including a TLS or Unix stream.
-pub(crate) async fn connect(
-    stream: BoxStream,
-    realm: &str,
-    serializer: Box<dyn Serializer>,
-    auth: Box<dyn ClientAuthenticator + Send + Sync>,
-) -> Result<Session, Error> {
-    handshake(stream, serializer.codec())
-        .await?
-        .join(realm, serializer, auth)
-        .await
-}
-
-/// A yamux connection whose first stream has negotiated WAMP, before it joins a realm.
-pub(crate) struct Handshake {
-    connection: Connection,
-    peer: Box<dyn Peer>,
-}
-
 pub(crate) async fn handshake(stream: BoxStream, codec: Codec) -> Result<Handshake, Error> {
     let connection = Connection::new(stream, yamux::Mode::Client);
-    let peer = client_handshake(connection.open().await?, codec).await?;
-    Ok(Handshake { connection, peer })
+    Transport::Yamux(ClientConnection {
+        #[cfg(feature = "rpc-streams")]
+        streams: crate::stream_ids::Streams::client(connection.opener(false), connection.opener(true)),
+        connection,
+    })
+    .shared()
+    .handshake(codec)
+    .await
 }
 
-impl Handshake {
-    pub(crate) async fn join(
-        self,
-        realm: &str,
-        serializer: Box<dyn Serializer>,
-        auth: Box<dyn ClientAuthenticator + Send + Sync>,
-    ) -> Result<Session, Error> {
-        self.join_answered(realm, serializer, auth)
-            .await
-            .map_err(|failure| failure.error)
+pub(crate) struct ClientConnection {
+    connection: Connection,
+    #[cfg(feature = "rpc-streams")]
+    pub(super) streams: Arc<crate::stream_ids::Streams>,
+}
+
+// RPC openers retain driver handles even on a closed Session. Only the pool
+// and live WAMP streams own the physical connection.
+impl Drop for ClientConnection {
+    fn drop(&mut self) {
+        self.connection.close();
+    }
+}
+
+impl ClientConnection {
+    pub(crate) fn closed(&self) -> bool {
+        self.connection.socket.lock().unwrap().is_none()
     }
 
-    /// Join `realm`. A failure says whether the router answered, which shows it speaks WAMP.
-    pub(crate) async fn join_answered(
-        self,
-        realm: &str,
-        serializer: Box<dyn Serializer>,
-        auth: Box<dyn ClientAuthenticator + Send + Sync>,
-    ) -> Result<Session, Box<JoinFailure>> {
-        let Self { connection, peer } = self;
-        let (peer, details) = join_answered(peer, realm, serializer.clone(), auth).await?;
-        let peer = Box::new(SessionPeer {
-            peer,
-            connection: connection.clone(),
-        });
-        let session = Session::new(details, peer, serializer).with_transport("yamux");
-        #[cfg(feature = "rpc-streams")]
-        let session = session.with_streams(crate::stream_ids::Streams::client(
-            connection.opener(false),
-            connection.opener(true),
-        ));
-        Ok(session)
+    pub(super) async fn open(&self) -> Result<BoxStream, yamux::ConnectionError> {
+        self.connection.open().await
     }
 }
 
@@ -286,6 +198,7 @@ pub(crate) async fn connect_uri(
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     tls: Option<rustls::ClientConfig>,
+    slot: Option<super::reuse::Dial>,
 ) -> Result<Session, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let stream: BoxStream = match uri.scheme {
@@ -314,7 +227,9 @@ pub(crate) async fn connect_uri(
         }
         _ => return Err(Error::new("unsupported yamux URI")),
     };
-    connect(stream, realm, serializer, auth).await
+    let handshake = handshake(stream, serializer.codec()).await?;
+    handshake.connection.publish(slot);
+    handshake.join(realm, serializer, auth).await
 }
 
 #[cfg(test)]

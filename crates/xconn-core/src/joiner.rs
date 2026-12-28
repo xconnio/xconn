@@ -133,6 +133,8 @@ pub(crate) struct JoinFailure {
     pub(crate) error: Error,
     #[cfg_attr(not(all(feature = "quic", feature = "yamux")), allow(dead_code))]
     pub(crate) answered: bool,
+    #[cfg_attr(not(any(feature = "quic", feature = "yamux")), allow(dead_code))]
+    pub(crate) transport_error: bool,
 }
 
 pub(crate) async fn join_answered(
@@ -143,13 +145,19 @@ pub(crate) async fn join_answered(
 ) -> Result<(Box<dyn Peer>, SessionDetails), Box<JoinFailure>> {
     let mut proto = joiner::Joiner::new(realm, serializer, authenticator);
     let mut answered = false;
-    let fail = |error: Error, answered: bool| Box::new(JoinFailure { error, answered });
+    let fail = |error: Error, answered: bool, transport_error: bool| {
+        Box::new(JoinFailure {
+            error,
+            answered,
+            transport_error,
+        })
+    };
 
     let hello_raw = proto
         .send_hello()
-        .map_err(|e| fail(Error::new(format!("failed to send hello: {e}")), false))?;
+        .map_err(|e| fail(Error::new(format!("failed to send hello: {e}")), false, false))?;
 
-    peer.write(hello_raw).await.map_err(|e| fail(e, false))?;
+    peer.write(hello_raw).await.map_err(|e| fail(e, false, true))?;
 
     loop {
         let reply = peer.read().await.map_err(|e| {
@@ -159,12 +167,13 @@ pub(crate) async fn join_answered(
                     ..e
                 },
                 answered,
+                true,
             )
         })?;
         answered = true;
 
         match proto.receive(reply) {
-            Ok(Some(to_send)) => peer.write(to_send).await.map_err(|e| fail(e, true))?,
+            Ok(Some(to_send)) => peer.write(to_send).await.map_err(|e| fail(e, true, true))?,
             Ok(None) => {
                 if let Ok(Some(details)) = proto.session_details() {
                     let details = SessionDetails::from_protocol(details);
@@ -172,7 +181,7 @@ pub(crate) async fn join_answered(
                     return Ok((peer, details));
                 }
             }
-            Err(e) => return Err(fail(Error::new(format!("failed to join: {e}")), true)),
+            Err(e) => return Err(fail(Error::new(format!("failed to join: {e}")), true, false)),
         }
     }
 }

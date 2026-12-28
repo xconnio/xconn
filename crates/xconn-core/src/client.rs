@@ -10,7 +10,17 @@ use wampproto::authenticators::wampcra::WAMPCRAAuthenticator;
 
 const DEFAULT_SERIALIZER: Codec = Codec::MsgPack;
 
+/// Shared secure connections for one network and TLS configuration.
+/// Drop all clones to retire the pool. Active sessions retain their own streams.
+#[derive(Clone, Default)]
+pub struct TransportPool {
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+    #[cfg(any(feature = "quic", feature = "yamux"))]
+    connections: std::sync::Arc<crate::transport::reuse::Connections>,
+}
+
 pub struct Client {
+    pool: Option<TransportPool>,
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
     tls: Option<rustls::ClientConfig>,
@@ -23,8 +33,26 @@ impl Client {
             serializer,
             authenticator,
             tls: None,
+            pool: None,
             certificate_hashes: None,
         }
+    }
+
+    /// Create a pool using only this client's TLS settings. WAMP credentials stay per session.
+    pub fn into_transport_pool(self) -> Result<TransportPool, Error> {
+        if self.pool.is_some() || self.certificate_hashes.is_some() {
+            return Err(Error::new("expected TLS settings for a new transport pool"));
+        }
+        Ok(TransportPool {
+            tls: self.tls.map(std::sync::Arc::new),
+            ..Default::default()
+        })
+    }
+
+    /// Reuse secure multiplexed connections. Configure trust on the pool.
+    pub fn with_transport_pool(mut self, pool: &TransportPool) -> Self {
+        self.pool = Some(pool.clone());
+        self
     }
 
     /// Use this configuration for TLS and reject plaintext URLs. Without it,
@@ -116,9 +144,16 @@ impl Client {
         let Self {
             serializer,
             authenticator,
-            tls,
+            mut tls,
+            pool,
             certificate_hashes,
         } = self;
+        if let Some(pool) = &pool {
+            if tls.is_some() || certificate_hashes.is_some() {
+                return Err(Error::new("configure TLS on the transport pool"));
+            }
+            tls = pool.tls.as_deref().cloned();
+        }
         if let Some(hashes) = &certificate_hashes {
             if hashes.is_empty() {
                 return Err(Error::new("provide at least one WebTransport certificate hash"));
@@ -138,15 +173,34 @@ impl Client {
         {
             return Err(Error::new("a TLS configuration requires a secure router URL"));
         }
+        #[cfg(any(feature = "quic", feature = "yamux"))]
+        let slot = if let Some(pool) = pool
+            .as_ref()
+            .filter(|_| uri.starts_with("xconn://") || uri.starts_with("quic://") || uri.starts_with("yamuxs://"))
+        {
+            let mut slot = pool.connections.lock(uri).await;
+            if let Some(connection) = slot.clone().filter(|c| !c.closed()) {
+                drop(slot);
+                return connection
+                    .handshake(serializer.codec())
+                    .await?
+                    .join(realm, serializer, authenticator)
+                    .await;
+            }
+            *slot = None;
+            Some(slot)
+        } else {
+            None
+        };
         if uri.starts_with("xconn://") {
             #[cfg(all(feature = "quic", feature = "yamux"))]
-            return crate::transport::auto::connect_uri(uri, realm, serializer, authenticator, tls).await;
+            return crate::transport::auto::connect_uri(uri, realm, serializer, authenticator, tls, slot).await;
             #[cfg(not(all(feature = "quic", feature = "yamux")))]
             return Err(Error::new("xconn:// URLs need the quic and yamux features"));
         }
         #[cfg(feature = "quic")]
         if uri.starts_with("quic://") {
-            return super::quic::connect_uri(uri, realm, serializer, authenticator, tls).await;
+            return super::quic::connect_uri(uri, realm, serializer, authenticator, tls, slot).await;
         }
         #[cfg(feature = "webtransport")]
         if uri.starts_with("https://") {
@@ -155,7 +209,7 @@ impl Client {
         }
         #[cfg(feature = "yamux")]
         if uri.starts_with("unix+yamux://") || uri.starts_with("yamux://") || uri.starts_with("yamuxs://") {
-            return super::yamux::connect_uri(uri, realm, serializer, authenticator, tls).await;
+            return super::yamux::connect_uri(uri, realm, serializer, authenticator, tls, slot).await;
         }
         let (peer, details, transport) =
             if uri.starts_with("ws://") || uri.starts_with("wss://") || uri.starts_with("unix+ws://") {
@@ -190,6 +244,7 @@ impl Default for Client {
             serializer: Box::new(DEFAULT_SERIALIZER),
             authenticator: Box::new(AnonymousAuthenticator::new("", Default::default())),
             tls: None,
+            pool: None,
             certificate_hashes: None,
         }
     }

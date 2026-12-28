@@ -72,6 +72,9 @@ pub trait Peer: Debug + Send + Sync {
     async fn close(&self) -> Result<(), Error> {
         Ok(())
     }
+
+    /// After `close`, discards incoming data until the remote peer closes its side too.
+    async fn drain(&self) {}
 }
 
 #[derive(Debug)]

@@ -102,3 +102,6 @@ mod tests {
         assert_eq!(socket.tcp_user_timeout().unwrap(), Some(seconds(30)));
     }
 }
+
+#[cfg(any(feature = "quic", feature = "yamux"))]
+pub(crate) mod reuse;

@@ -28,7 +28,7 @@ type PendingQuic<'a> =
 enum Transport<'a> {
     Quic(quic::Connection),
     /// Yamux won the race. QUIC may still be connecting, or it failed with the error.
-    Tcp(yamux::Handshake, Result<PendingQuic<'a>, Error>),
+    Tcp((super::reuse::Handshake, bool), Result<PendingQuic<'a>, Error>),
 }
 
 /// Connect to an `xconn://host[:port]` URL and join `realm`. `tls` decides which server
@@ -39,6 +39,7 @@ pub(crate) async fn connect_uri(
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     tls: Option<rustls::ClientConfig>,
+    slot: Option<super::reuse::Dial>,
 ) -> Result<Session, Error> {
     let parsed = Uri::parse(uri)?;
     if !matches!(parsed.path, "" | "/") {
@@ -52,24 +53,37 @@ pub(crate) async fn connect_uri(
     };
     let port = parsed.port.unwrap_or(DEFAULT_PORT);
     match connect(host, port, tls, allow_plaintext, serializer.codec()).await? {
-        Transport::Quic(connection) => connection.open_session(realm, serializer, auth).await,
-        Transport::Tcp(handshake, quic) => {
+        Transport::Quic(connection) => connection.join(slot, realm, serializer, auth).await,
+        Transport::Tcp((handshake, secure), quic) => {
+            // Let other callers authenticate immediately. Keep the original
+            // QUIC attempt available if this peer never answers WAMP.
+            let entry = slot.as_ref().map(|guard| super::reuse::Dial::mutex(guard).clone());
+            if secure {
+                handshake.connection.publish(slot);
+            } else {
+                drop(slot);
+            }
             let retry = auth.clone_box();
             let failure = match handshake.join_answered(realm, serializer.clone(), auth).await {
-                Ok(session) => return Ok(session),
-                Err(failure) if failure.answered => return Err(failure.error),
-                Err(failure) => {
+                Err(failure) if failure.transport_error && !failure.answered => {
                     tracing::debug!(
                         "xconn: TCP peer is not a WAMP router ({}); waiting for QUIC",
                         failure.error
                     );
                     failure.error
                 }
+                result => return result.map_err(|failure| failure.error),
             };
             // Something that isn't a WAMP router took the TCP connection. QUIC may still connect.
             match quic {
                 Ok(quic) => match tokio::time::timeout(QUIC_GRACE, quic).await {
-                    Ok(Ok(connection)) => connection.open_session(realm, serializer, retry).await,
+                    Ok(Ok(connection)) => {
+                        // A sibling may already be redialing or have replaced the failed TCP connection.
+                        let slot = entry
+                            .and_then(|entry| entry.try_lock_owned().ok())
+                            .filter(|slot| slot.as_ref().is_none_or(|c| c.closed()));
+                        connection.join(slot, realm, serializer, retry).await
+                    }
                     Ok(Err(error)) => Err(failed(host, port, &error, &failure)),
                     Err(_) => Err(failed(host, port, &Error::new("no answer"), &failure)),
                 },
@@ -137,7 +151,7 @@ async fn tcp(
     tls: Arc<rustls::ClientConfig>,
     allow_plaintext: bool,
     codec: Codec,
-) -> Result<yamux::Handshake, Error> {
+) -> Result<(super::reuse::Handshake, bool), Error> {
     let stream = super::tcp_connect_keepalive(host, port).await?;
     let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_owned())
         .map_err(|e| Error::new(e.to_string()))?;
@@ -145,11 +159,13 @@ async fn tcp(
     match secure {
         Ok(stream) => {
             tracing::debug!("xconn: yamux on TCP connected with TLS");
-            yamux::handshake(Box::new(stream), codec).await
+            yamux::handshake(Box::new(stream), codec).await.map(|h| (h, true))
         }
         Err(error) if allow_plaintext => {
             tracing::debug!("xconn: TLS on TCP failed ({error}); trying plaintext on the loopback host");
-            yamux::handshake(Box::new(super::tcp_connect_keepalive(host, port).await?), codec).await
+            yamux::handshake(Box::new(super::tcp_connect_keepalive(host, port).await?), codec)
+                .await
+                .map(|h| (h, false))
         }
         Err(error) => {
             tracing::debug!("xconn: TLS on TCP failed: {error}");

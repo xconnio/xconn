@@ -52,6 +52,9 @@ pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u6
         Some(method) if is_server_method(method) => server_runtime(),
         _ => runtime(),
     };
+    // A cancelled pool dial must release the URL lock for other clients.
+    let pooled =
+        method == Some("connect") && matches!(&request, Value::Dict(fields) if fields.contains_key("transport_pool"));
     let abortable = !matches!(
         method,
         Some(
@@ -74,7 +77,7 @@ pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u6
         state: Mutex::new(State::Pending),
         notify: Notify::new(),
         abort: Mutex::new(None),
-        abortable,
+        abortable: abortable || pooled,
         completion,
     });
     jobs().lock().unwrap().insert(handle, job.clone());

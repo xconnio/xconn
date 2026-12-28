@@ -35,7 +35,7 @@ mod rpc_streams;
 #[cfg(feature = "rpc-streams")]
 mod stream_ids;
 
-pub use client::Client;
+pub use client::{Client, TransportPool};
 pub use router::{Admission, Router};
 pub use session::Session;
 

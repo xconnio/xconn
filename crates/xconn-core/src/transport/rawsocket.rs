@@ -306,6 +306,16 @@ impl Peer for RawSocketPeer {
             .await
             .map_err(|e| Error::new(e.to_string()))
     }
+
+    async fn drain(&self) {
+        let mut reader = self.reader.lock().await;
+        loop {
+            reader.start = reader.ahead.len();
+            if reader.fill().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 pub async fn client_handshake(mut stream: BoxStream, serializer: Codec) -> Result<Box<dyn Peer>, Error> {

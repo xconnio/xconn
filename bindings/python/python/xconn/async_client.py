@@ -261,7 +261,8 @@ class AsyncSession:
 
 
 class AsyncClient:
-    def __init__(self, authenticator=None, serializer=None, config=None):
+    def __init__(self, authenticator=None, serializer=None, config=None, transport_pool=None):
+        self.transport_pool = transport_pool
         self.authenticator = authenticator
         self.serializer = serializers.MsgPackSerializer() if serializer is None else serializer
         self.config = TransportConfig() if config is None else config
@@ -274,6 +275,8 @@ class AsyncClient:
     async def _connect_native(
         self, method, fields, connect_callback=None, disconnect_callback=None, session_factory=AsyncSession
     ):
+        if method == "connect" and self.transport_pool is not None:
+            fields["transport_pool"] = self.transport_pool._handle
         if self.config.tcp_nodelay:
             raise NotImplementedError("tcp_nodelay configuration is not exposed by the native binding yet")
 

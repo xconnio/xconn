@@ -8,6 +8,21 @@ import "rpc_streams.dart";
 import "transport_peer.dart";
 
 void main() {
+  test("clients share a pinned pool and keep independent sessions", () async {
+    final peer = await TransportPeer.start();
+    addTearDown(peer.close);
+    final url = "xconn://${peer.addresses["quic"]}";
+    final pin = Uint8List.fromList(sha256.convert(peer.certificate("quic")).bytes);
+    final pool = TransportPool(certificateFingerprint: pin);
+    final first = await Client(transportPool: pool).connect(url, "edge");
+    final second = await Client(transportPool: pool).connect(url, "realm");
+    addTearDown(second.close);
+    await first.close();
+    await pool.close();
+    expect((await second.call("echo").arg(42).send()).args, [42]);
+    await expectLater(Client(transportPool: pool).connect(url, "realm"), throwsException);
+  }, skip: TransportPeer.binary == null ? "Set XCONN_TRANSPORT_PEER" : false);
+
   test("explicit trust applies to QUIC and WebTransport", () async {
     final peer = await TransportPeer.start();
     addTearDown(peer.close);
