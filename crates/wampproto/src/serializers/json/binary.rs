@@ -1,6 +1,6 @@
 //! WAMP's binary values in JSON: a string of NUL followed by the bytes in base64. Values pass
 //! through these wrappers, since serde_json's formatter is private without std.
-use crate::messages::types::EXPECTING;
+use crate::messages::types::VALUE_TOKEN;
 use alloc::{string::String, vec::Vec};
 use base64::{
     Engine as _,
@@ -39,36 +39,14 @@ impl<'de, S: de::DeserializeSeed<'de>> de::DeserializeSeed<'de> for Binary<S> {
     }
 }
 
-/// Whether `visitor` is `Value`'s, compared by what it expects without allocating.
-fn is_value<'de, V: de::Visitor<'de>>(visitor: &V) -> bool {
-    struct Expecting<'a, V>(&'a V);
-    impl<'de, V: de::Visitor<'de>> fmt::Display for Expecting<'_, V> {
-        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            self.0.expecting(f)
-        }
-    }
-
-    /// The part of `EXPECTING` not yet written, or `None` after a mismatch.
-    struct Rest<'a>(Option<&'a str>);
-    impl fmt::Write for Rest<'_> {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0 = self.0.and_then(|rest| rest.strip_prefix(text));
-            Ok(())
-        }
-    }
-
-    let mut rest = Rest(Some(EXPECTING));
-    fmt::write(&mut rest, format_args!("{}", Expecting(visitor))).is_ok() && rest.0 == Some("")
-}
-
-/// Wraps the visitor of each read. Only `Value` turns a NUL string into bytes; other types keep
-/// the string.
-struct Visit<V>(V);
+/// Wraps the visitor of each read, and whether it reads a `Value`. Only `Value` turns a NUL string
+/// into bytes; other types keep the string.
+struct Visit<V>(V, bool);
 
 macro_rules! forward_deserialize {
     ($($method:ident($($arg:ident: $ty:ty),*)),* $(,)?) => {$(
         fn $method<V: de::Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
-            self.0.$method($($arg,)* Visit(visitor))
+            self.0.$method($($arg,)* Visit(visitor, false))
         }
     )*};
 }
@@ -84,11 +62,22 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Binary<D> {
         deserialize_unit(), deserialize_seq(), deserialize_map(), deserialize_identifier(),
         deserialize_ignored_any(),
         deserialize_unit_struct(name: &'static str),
-        deserialize_newtype_struct(name: &'static str),
         deserialize_tuple(len: usize),
         deserialize_tuple_struct(name: &'static str, len: usize),
         deserialize_struct(name: &'static str, fields: &'static [&'static str]),
         deserialize_enum(name: &'static str, variants: &'static [&'static str]),
+    }
+
+    fn deserialize_newtype_struct<V: de::Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, D::Error> {
+        if name == VALUE_TOKEN {
+            // JSON has no newtypes: `Value` reads what is there.
+            return self.0.deserialize_any(Visit(visitor, true));
+        }
+        self.0.deserialize_newtype_struct(name, Visit(visitor, false))
     }
 
     fn is_human_readable(&self) -> bool {
@@ -119,21 +108,21 @@ impl<'de, V: de::Visitor<'de>> de::Visitor<'de> for Visit<V> {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<V::Value, E> {
-        match bytes(value).filter(|_| is_value(&self.0)) {
+        match bytes(value).filter(|_| self.1) {
             Some(bytes) => self.0.visit_byte_buf(bytes),
             None => self.0.visit_str(value),
         }
     }
 
     fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<V::Value, E> {
-        match bytes(value).filter(|_| is_value(&self.0)) {
+        match bytes(value).filter(|_| self.1) {
             Some(bytes) => self.0.visit_byte_buf(bytes),
             None => self.0.visit_borrowed_str(value),
         }
     }
 
     fn visit_string<E: de::Error>(self, value: String) -> Result<V::Value, E> {
-        match bytes(&value).filter(|_| is_value(&self.0)) {
+        match bytes(&value).filter(|_| self.1) {
             Some(bytes) => self.0.visit_byte_buf(bytes),
             None => self.0.visit_string(value),
         }
@@ -219,7 +208,7 @@ impl<'de, A: de::VariantAccess<'de>> de::VariantAccess<'de> for Binary<A> {
     }
 
     fn tuple_variant<V: de::Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, A::Error> {
-        self.0.tuple_variant(len, Visit(visitor))
+        self.0.tuple_variant(len, Visit(visitor, false))
     }
 
     fn struct_variant<V: de::Visitor<'de>>(
@@ -227,7 +216,7 @@ impl<'de, A: de::VariantAccess<'de>> de::VariantAccess<'de> for Binary<A> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, A::Error> {
-        self.0.struct_variant(fields, Visit(visitor))
+        self.0.struct_variant(fields, Visit(visitor, false))
     }
 }
 
