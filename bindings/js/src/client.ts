@@ -8,8 +8,9 @@ import { Session } from "./session.js";
 import { connectPeer } from "./peer.js";
 import type { MessagePeer } from "./peer.js";
 import type { MultiplexedStreams } from "./rpc-streams.js";
-import { abortable } from "./util.js";
+import { abortable, waitAtMost } from "./util.js";
 import { connectYamux, yamuxProtocol } from "./yamux.js";
+import { Connection, RawSocketPeer } from "./multiplex.js";
 import { WebTransportConnection } from "./webtransport.js";
 
 /** How long WebTransport has to connect before WebSocket starts too. */
@@ -18,6 +19,7 @@ const FALLBACK_DELAY = 300;
 const WEBTRANSPORT_GRACE = 3000;
 
 export interface ClientOptions {
+    transportPool?: TransportPool;
     authenticator?: ClientAuthenticator;
     serializer?: Serializer;
     connectTimeout?: number;
@@ -54,23 +56,124 @@ export async function connect(uri: string, realm: string, options: ClientOptions
     let connected: Connected;
     return connectPeer(
         async (serializer, signal) => {
-            if (uri.startsWith("xconn://")) {
-                connected = await connectXConn(uri, serializer, signal, options);
-            } else if (uri.startsWith("https://")) {
-                connected = await connectWebTransport(uri, serializer, signal, options);
-            } else {
-                connected = await webSocketPeer(uri, serializer, signal, options);
-            }
+            connected = options.transportPool
+                ? await options.transportPool[acquire](uri, serializer, signal, options)
+                : await dial(uri, serializer, signal, options);
             return connected.peer;
         },
         realm,
         options,
-        (base, config) =>
-            new Session(base, { ...config, transport: connected.transport, streamOpener: connected.streams }),
+        (base, config) => {
+            if (options.transportPool && connected.peer instanceof RawSocketPeer) connected.peer.drainOnClose = true;
+            return new Session(base, { ...config, transport: connected.transport, streamOpener: connected.streams });
+        },
     );
 }
 
+function dial(uri: string, serializer: Serializer, signal: AbortSignal, options: ClientOptions): Promise<Connected> {
+    if (uri.startsWith("xconn://")) return connectXConn(uri, serializer, signal, options);
+    if (uri.startsWith("https://")) return connectWebTransport(uri, serializer, signal, options);
+    return webSocketPeer(uri, serializer, signal, options);
+}
+
+const acquire = Symbol();
+
+/** Share multiplexed browser connections across clients using the same URL and trust settings. */
+export class TransportPool {
+    private readonly entries = new Map<string, Connection | Promise<boolean>>();
+    private closed = false;
+
+    constructor(private readonly options: { serverCertificateHashes?: WebTransportHash[] } = {}) {}
+
+    /** Retire the pool. Existing sessions keep their connection until the last one closes. */
+    async close(): Promise<void> {
+        this.closed = true;
+        const closing = [];
+        for (const entry of this.entries.values()) {
+            if (entry instanceof Connection) closing.push(entry.retire());
+        }
+        this.entries.clear();
+        await Promise.all(closing);
+    }
+
+    async [acquire](
+        uri: string,
+        serializer: Serializer,
+        signal: AbortSignal,
+        options: ClientOptions,
+    ): Promise<Connected> {
+        if (options.serverCertificateHashes !== undefined) {
+            throw new ProtocolError("Configure serverCertificateHashes on the transport pool");
+        }
+        const wait = options.connectTimeout ? Math.min(5000, options.connectTimeout / 2) : 5000;
+        let canReplace = true;
+        let plain = false;
+        let result: Connected;
+        while (true) {
+            signal.throwIfAborted();
+            if (this.closed) throw new ProtocolError("Transport pool closed");
+            const entry = this.entries.get(uri);
+            if (entry instanceof Connection) {
+                if (!entry.transport.connected()) {
+                    entry.retire();
+                    continue;
+                }
+                result = await entry.join(serializer, signal);
+                break;
+            }
+            if (!entry) {
+                // Share the transport as soon as the first stream is ready, before WAMP authentication.
+                const opening = dial(uri, serializer, signal, {
+                    ...options,
+                    serverCertificateHashes: this.options.serverCertificateHashes,
+                });
+                // Waiters can dial independently once the router selects plain WAMP.
+                const pending = plain
+                    ? undefined
+                    : opening.then(
+                          (connected) => connected.transport === "websocket",
+                          () => false,
+                      );
+                if (pending) this.entries.set(uri, pending);
+                try {
+                    result = await opening;
+                    const connection = result.connection;
+                    if (connection && !this.closed && this.entries.get(uri) === pending) {
+                        this.entries.set(uri, connection);
+                        connection.retain(() => {
+                            if (this.entries.get(uri) === connection) this.entries.delete(uri);
+                        });
+                    }
+                } finally {
+                    if (pending && this.entries.get(uri) === pending) this.entries.delete(uri);
+                }
+                break;
+            }
+
+            // Each waiter gets one deadline. After that, follow the replacement
+            // dial until it finishes or this caller cancels.
+            const waiting = abortable(entry, signal);
+            const outcome = canReplace ? await waitAtMost(waiting, wait) : await waiting;
+            if (outcome === undefined) {
+                canReplace = false;
+                if (this.entries.get(uri) === entry) this.entries.delete(uri);
+            } else {
+                plain = outcome;
+            }
+        }
+        const connection = result.connection;
+        if (connection) {
+            // connectPeer aborts this signal on timeout, cancellation or disconnect during the join.
+            const invalidate = () => connection.retire();
+            if (signal.aborted) invalidate();
+            else signal.addEventListener("abort", invalidate, { once: true });
+        }
+        return result;
+    }
+}
+
 interface Connected {
+    connection?: Connection;
     peer: MessagePeer;
     transport: "webtransport" | "websocket" | "yamux";
     streams?: MultiplexedStreams;
@@ -89,7 +192,7 @@ async function webSocketPeer(
     try {
         await abortable(inbox.opened, signal);
         if (socket.protocol === yamuxProtocol) {
-            return { transport: "yamux", ...(await connectYamux(socket, inbox, serializer, signal)) };
+            return await new Connection("yamux", connectYamux(socket, inbox)).join(serializer, signal);
         }
         if (socket.protocol !== subprotocol) {
             throw new ProtocolError("Router did not negotiate the requested WAMP subprotocol");
@@ -126,13 +229,8 @@ async function connectWebTransport(
     signal: AbortSignal,
     options: ClientOptions,
 ): Promise<Connected> {
-    const connection = await WebTransportConnection.connectPeer(
-        uri,
-        { serverCertificateHashes: options.serverCertificateHashes, connectTimeout: 0 },
-        serializer,
-        signal,
-    );
-    return { transport: "webtransport", ...connection };
+    const transport = await WebTransportConnection.connect(uri, signal, options.serverCertificateHashes);
+    return new Connection("webtransport", transport).join(serializer, signal);
 }
 
 /**

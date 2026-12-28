@@ -179,7 +179,9 @@ export async function connectPeer<T extends Session = Session>(
         ownedAuthenticator?.free?.();
         if (!transferred) {
             ownedSerializer?.free?.();
-            await peer?.close().catch(() => undefined);
+            // Aborting a writable stream can wait for an in-flight write.
+            const closing = peer?.close().catch(() => undefined);
+            if (!controller.signal.aborted) await closing;
         }
     }
 }

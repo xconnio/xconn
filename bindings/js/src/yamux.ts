@@ -1,8 +1,7 @@
 import { ProtocolError } from "./exception.js";
-import { ByteStream, RawSocketPeer } from "./multiplex.js";
+import { ByteStream } from "./multiplex.js";
 import { getNative } from "./native.js";
 import { MultiplexedStreams } from "./rpc-streams.js";
-import type { Serializer } from "./serializers.js";
 import { SocketInbox, sendPayload } from "./transport.js";
 import type { YamuxStream } from "./wasm/xconn_browser.js";
 
@@ -29,7 +28,7 @@ function byteStream(stream: YamuxStream): ByteStream {
     );
 }
 
-export async function connectYamux(socket: WebSocket, inbox: SocketInbox, serializer: Serializer, signal: AbortSignal) {
+export function connectYamux(socket: WebSocket, inbox: SocketInbox) {
     const mux = new (getNative().Yamux)();
     const open = async () => byteStream(await mux.open());
     const streams = new MultiplexedStreams(open);
@@ -73,15 +72,6 @@ export async function connectYamux(socket: WebSocket, inbox: SocketInbox, serial
 
     // A blocked writer may still have queued bytes when the socket disappears.
     inbox.onDisconnect(close);
-    void Promise.race([receive(), send(), accept()]).then(close, close);
-    let peer: RawSocketPeer | undefined;
-    try {
-        peer = new RawSocketPeer(await open(), serializer, close);
-        await peer.negotiate(signal);
-        return { peer, streams };
-    } catch (error) {
-        await peer?.close();
-        close();
-        throw error;
-    }
+    const disconnected = Promise.race([receive(), send(), accept()]).then(close, close);
+    return { streams, open, close, disconnected, connected: () => !closed && inbox.connected() };
 }

@@ -1,4 +1,12 @@
-export { Client, connect, connectAnonymous, connectTicket, connectCRA, connectCryptosign } from "./client.js";
+export {
+    TransportPool,
+    Client,
+    connect,
+    connectAnonymous,
+    connectTicket,
+    connectCRA,
+    connectCryptosign,
+} from "./client.js";
 export type { ClientOptions } from "./client.js";
 export { Session } from "./session.js";
 export type { SessionOptions } from "./session.js";
