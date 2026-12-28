@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- Add `TransportPool`, which shares a WebTransport or Yamux over WebSocket connection between sessions.
+
 ## 0.12.0
 
 ## 0.11.2

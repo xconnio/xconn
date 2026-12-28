@@ -1,3 +1,5 @@
+## 0.12.1
+
 ## 0.12.0
 
 - Add `TransportPool`, which shares a QUIC or TLS Yamux connection between sessions.
