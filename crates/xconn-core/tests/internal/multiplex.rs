@@ -211,3 +211,32 @@ async fn every_webtransport_session_carries_rpc_streams() {
     .await
     .unwrap();
 }
+
+#[cfg(feature = "quic")]
+#[tokio::test]
+async fn closed_sessions_do_not_retain_retired_quic_connections() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let server = quic::Listener::bind(router, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let pool = TransportPool::default();
+    let url = format!("quic://{}", server.local_addr);
+    let session = Client::default()
+        .with_transport_pool(&pool)
+        .connect(&url, "realm")
+        .await
+        .unwrap();
+    session.close().await.unwrap();
+    session.wait_disconnect().await;
+    assert_eq!(server.open_connections(), 1);
+    drop(pool);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.open_connections() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!session.connected());
+}

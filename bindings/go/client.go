@@ -17,7 +17,29 @@ type Authenticator struct {
 	Secret string
 }
 
+// TransportPool shares secure multiplexed connections on one network.
+type TransportPool struct{ handle uint64 }
+
+// NewTransportPool takes trust settings from config. Pass nil for default trust.
+func NewTransportPool(config *Client) (*TransportPool, error) {
+	if config == nil {
+		config = &Client{}
+	}
+	fields := map[string]any{}
+	config.trustFields(fields)
+	value, err := invoke(context.Background(), "transport_pool_new", fields)
+	if err != nil {
+		return nil, err
+	}
+	return &TransportPool{handle: nativeUint64(nativeFields(value)["handle"])}, nil
+}
+
+// Close retires the pool without closing active sessions.
+func (p *TransportPool) Close() { closeHandle(p.handle) }
+
 type Client struct {
+	TransportPool *TransportPool
+
 	// CertificateFingerprint pins the SHA-256 digest of the server leaf certificate
 	// (32 raw bytes). It replaces CA, hostname and validity checks.
 	// Nil means default trust, so check that a loaded value is not empty.
@@ -72,6 +94,14 @@ func (c *Client) Connect(ctx context.Context, uri, realm string) (*Session, erro
 	if c.CertificateFingerprint != nil || c.RootCertificates != nil {
 		method = "connect_tls"
 	}
+	if c.TransportPool != nil {
+		fields["transport_pool"] = c.TransportPool.handle
+	}
+	c.trustFields(fields)
+	return c.connect(ctx, method, fields)
+}
+
+func (c *Client) trustFields(fields map[string]any) {
 	if c.CertificateFingerprint != nil {
 		fields["certificate_fingerprint"] = c.CertificateFingerprint
 	}
@@ -82,7 +112,6 @@ func (c *Client) Connect(ctx context.Context, uri, realm string) (*Session, erro
 		}
 		fields["root_certificates"] = roots
 	}
-	return c.connect(ctx, method, fields)
 }
 
 func (c *Client) connect(ctx context.Context, method string, fields map[string]any) (*Session, error) {

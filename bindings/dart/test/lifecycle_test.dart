@@ -6,6 +6,21 @@ import "package:test/test.dart";
 import "package:xconn/xconn.dart";
 
 void main() {
+  test("cancelling a pooled TLS dial releases the socket", () async {
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(listener.close);
+    final pool = TransportPool();
+    addTearDown(pool.close);
+    final attempt = Client(
+      transportPool: pool,
+    ).connect("yamuxs://127.0.0.1:${listener.port}", "realm").timeout(const Duration(milliseconds: 300));
+    final timeout = expectLater(attempt, throwsA(isA<TimeoutException>()));
+    final socket = await listener.first;
+    addTearDown(socket.destroy);
+    await timeout;
+    await socket.drain<void>().timeout(const Duration(seconds: 3));
+  });
+
   test("a direct connect timeout releases a late successful connection", () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

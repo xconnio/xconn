@@ -28,6 +28,24 @@ void main() {
     expect(await session.path(), ConnectionPath.closed);
   }, skip: skip);
 
+  test("a pooled direct path belongs only to the negotiating session", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final pool = TransportPool();
+    addTearDown(pool.close);
+    final url = "xconn://${server.addresses["quic"]}";
+    final routed = await Client(transportPool: pool).connect(url, "edge");
+    addTearDown(routed.close);
+    final direct = await Client(
+      transportPool: pool,
+      config: ClientConfig(direct: const DirectConfig(iceServers: [])),
+    ).connect(url, "edge");
+    addTearDown(direct.close);
+    await _waitFor(direct, ConnectionPath.direct);
+    expect((await direct.call("app.path").send()).args, ["direct"]);
+    expect((await routed.call("app.path").send()).args, ["routed"]);
+  }, skip: skip);
+
   test("calls move to the direct path once it is negotiated", () async {
     final server = await TransportPeer.start();
     addTearDown(server.close);

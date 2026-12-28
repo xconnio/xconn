@@ -6,7 +6,7 @@ from xconn.serializers import CBORSerializer, JSONSerializer, MsgPackSerializer
 from .app import App, Component, register, subscribe
 from .async_client import AsyncClient, AsyncSession
 from .call import AsyncCall, Call
-from .client import Client, Session, connect_anonymous
+from .client import Client, Session, TransportPool, connect_anonymous
 from .discovery import AsyncDiscovery, Discovery, Endpoint
 from .exception import ApplicationError
 from .payload import PayloadError
@@ -22,6 +22,7 @@ __all__ = [
     "register",
     "subscribe",
     "Client",
+    "TransportPool",
     "AsyncClient",
     "AsyncSession",
     "run",

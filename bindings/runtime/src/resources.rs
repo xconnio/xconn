@@ -41,6 +41,7 @@ pub(super) fn get_base(handle: u64) -> Result<Arc<ForeignBase>> {
 }
 
 pub(super) enum Resource {
+    TransportPool(xconn::TransportPool),
     Discovery(Arc<xconn::services::discovery::DiscoveryService>),
     Bridge(Arc<xconn::services::bridge::Bridge>),
     #[cfg(feature = "quic")]
@@ -69,6 +70,7 @@ pub(super) enum Resource {
 impl Resource {
     fn close(&self) {
         match self {
+            Self::TransportPool(_) => {}
             Self::Discovery(service) => {
                 let service = service.clone();
                 runtime().spawn(async move {

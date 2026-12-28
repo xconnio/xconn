@@ -73,7 +73,7 @@ impl AsyncWrite for Stream {
 #[derive(Clone)]
 pub(crate) struct Connection {
     #[cfg(feature = "rpc-streams")]
-    streams: Arc<crate::stream_ids::Streams>,
+    pub(super) streams: Arc<crate::stream_ids::Streams>,
     connection: quinn::Connection,
     _endpoint: quinn::Endpoint,
 }
@@ -142,10 +142,33 @@ impl Connection {
         Err(last_error.unwrap_or_else(|| Error::new(format!("{host} resolved to no addresses"))))
     }
 
+    pub(crate) fn closed(&self) -> bool {
+        self.connection.close_reason().is_some()
+    }
+
     /// Open a transport stream. Write a valid multiplexed prefix before sending data.
     pub(crate) async fn open_raw(&self) -> Result<Stream, Error> {
         let (send, recv) = self.connection.open_bi().await.map_err(|e| Error::new(e.to_string()))?;
         Ok(Stream { send, recv })
+    }
+
+    pub(super) async fn join(
+        self,
+        slot: Option<super::reuse::Dial>,
+        realm: &str,
+        serializer: Box<dyn Serializer>,
+        auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
+    ) -> Result<Session, Error> {
+        if slot.is_none() {
+            return self.open_session(realm, serializer, auth).await;
+        }
+        let connection = super::reuse::Transport::Quic(self).shared();
+        connection.publish(slot);
+        connection
+            .handshake(serializer.codec())
+            .await?
+            .join(realm, serializer, auth)
+            .await
     }
 
     pub(crate) async fn open_session(
@@ -166,7 +189,6 @@ impl Connection {
         .await
     }
 
-    #[cfg(test)]
     pub(crate) fn close(&self) {
         self.connection.close(0u32.into(), b"");
     }
@@ -180,6 +202,7 @@ pub(crate) async fn connect_uri(
     serializer: Box<dyn Serializer>,
     auth: Box<dyn wampproto::authenticators::authenticator::ClientAuthenticator + Send + Sync>,
     tls: Option<rustls::ClientConfig>,
+    slot: Option<super::reuse::Dial>,
 ) -> Result<Session, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let host = uri.host()?;
@@ -188,7 +211,7 @@ pub(crate) async fn connect_uri(
         None => crate::common::tls::client_config(host)?,
     };
     let connection = Connection::connect_host(host, uri.port.unwrap_or(443), tls).await?;
-    connection.open_session(realm, serializer, auth).await
+    connection.join(slot, realm, serializer, auth).await
 }
 
 pub struct Listener {
@@ -207,6 +230,11 @@ impl Drop for Listener {
 }
 
 impl Listener {
+    #[cfg(test)]
+    pub(crate) fn open_connections(&self) -> usize {
+        self.endpoint.open_connections()
+    }
+
     pub async fn bind(router: Router, addr: SocketAddr) -> Result<Self, Error> {
         let generated =
             rcgen::generate_simple_self_signed(vec!["localhost".into()]).map_err(|e| Error::new(e.to_string()))?;

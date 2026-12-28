@@ -31,6 +31,13 @@ impl Client {
         Self(self.0.with_certificate_hashes(hashes))
     }
 
+    pub fn into_transport_pool(self) -> Result<crate::TransportPool, Error> {
+        self.0.into_transport_pool()
+    }
+    pub fn with_transport_pool(self, pool: &crate::TransportPool) -> Self {
+        Self(self.0.with_transport_pool(pool))
+    }
+
     pub fn connect(self, uri: &str, realm: &str) -> Result<Session, Error> {
         super::session::block_on(self.0.connect(uri, realm)).map(Session::from_async)
     }

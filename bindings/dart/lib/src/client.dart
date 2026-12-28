@@ -35,16 +35,31 @@ Object? serializerCallback(Serializer serializer, String method, Object? value) 
   }
 }
 
+/// Shares secure multiplexed connections across clients on one network.
+class TransportPool extends NativeTransportResource {
+  factory TransportPool({Uint8List? certificateFingerprint, List<Uint8List>? rootCertificates}) {
+    final response = native.execute("transport_pool_new", {
+      "certificate_fingerprint": ?certificateFingerprint,
+      "root_certificates": ?rootCertificates,
+    });
+    return TransportPool._(fields(response)["handle"] as int);
+  }
+
+  TransportPool._(super.handle);
+}
+
 class Client {
-  Client({ClientConfig? config}) : _config = config ?? ClientConfig();
+  Client({ClientConfig? config, this.transportPool}) : _config = config ?? ClientConfig();
 
   final ClientConfig _config;
+  final TransportPool? transportPool;
 
   /// Timing out this returned Future also releases the underlying connection attempt.
   Future<Session> connect(String url, String realm) {
     final explicitTrust = _config.certificateFingerprint != null || _config.rootCertificates != null;
     return connectNative(this, explicitTrust ? "connect_tls" : "connect", {
       "uri": url,
+      "transport_pool": ?transportPool?.handle,
       "realm": realm,
       "certificate_fingerprint": ?_config.certificateFingerprint,
       "root_certificates": ?_config.rootCertificates,

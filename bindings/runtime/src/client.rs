@@ -54,6 +54,14 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
     let plain = |value| Ok(Output::plain(value));
 
     match method {
+        "transport_pool_new" => {
+            let mut client = Client::default();
+            if f.contains_key("certificate_fingerprint") || f.contains_key("root_certificates") {
+                client = configure_tls(client, &mut f)?;
+            }
+            let pool = client.into_transport_pool().map_err(|e| e.to_string())?;
+            Ok(Output::resource(Resource::TransportPool(pool), HashMap::new()))
+        }
         "connect_base" => {
             let router = get_router(handle_field(&f, "handle")?)?;
             let serializer = codec(&f)?;
@@ -169,6 +177,13 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             let realm = string_field(&f, "realm")?;
             let s = if method != "connect_local" {
                 let mut client = Client::new(serializer, auth);
+                if f.contains_key("transport_pool") {
+                    let resource = get_resource(handle_field(&f, "transport_pool")?)?;
+                    let Resource::TransportPool(pool) = resource.as_ref() else {
+                        return Err("expected transport pool".into());
+                    };
+                    client = client.with_transport_pool(pool);
+                }
                 if method == "connect_tls" {
                     client = configure_tls(client, &mut f)?;
                 }

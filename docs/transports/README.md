@@ -34,6 +34,98 @@ With the [example service](../rpc.md#register-a-procedure) running, use
 such as `Joined realm1 over quic`, to standard error and the call result to standard
 output.
 
+## Share a connection across realms
+
+Use a transport pool when one application joins several realms on the same router.
+Each connect opens a separate WAMP stream with its own authentication, serializer,
+session ID and direct-path negotiation. Closing one session or rejecting its login
+leaves siblings running. A physical disconnect affects all sessions on that connection.
+
+Share one pool across clients for the lifetime of a network configuration. Without
+a pool each connect dials independently. Use the same URL each time, including the
+scheme, hostname and port. A bare address expands to `xconn://`. The pool keeps the
+selected QUIC or TLS Yamux connection for that URL, including a secure TCP fallback.
+Explicit `quic://` and `yamuxs://` URLs have separate entries. Plaintext, WebTransport,
+WebSocket and direct WebRTC paths are never pooled.
+
+These fragments assume a router with account and desktop realms. Use matching
+versions of the native library and language package.
+
+=== "Dart"
+
+    ```dart
+    final pool = TransportPool();
+    final account = await Client(config: accountConfig, transportPool: pool).connect(url, "account");
+    final desktop = await Client(config: desktopConfig, transportPool: pool).connect(url, "desktop");
+    ```
+
+    Have your connection manager pass the pool into each session helper. Keep
+    CryptoSign credentials, MsgPack and direct settings in each `ClientConfig`.
+    Call `await pool.close()` when retiring the network or changing protocol.
+
+=== "Rust"
+
+    ```rust
+    let pool = xconn::TransportPool::default();
+    let account = account_client.with_transport_pool(&pool).connect(url, "account").await?;
+    let desktop = desktop_client.with_transport_pool(&pool).connect(url, "desktop").await?;
+    ```
+
+    Drop the pool and its clones when done. For custom TLS, configure a client
+    and call `client.into_transport_pool()?` to use its TLS settings.
+
+=== "Go"
+
+    ```go
+    pool, err := xconn.NewTransportPool(nil)
+    if err != nil { return err }
+    defer pool.Close()
+    accountClient.TransportPool = pool
+    desktopClient.TransportPool = pool
+    ```
+
+    Call `Connect` on each client. Pass a client with trust settings instead of
+    `nil` to configure the pool.
+
+=== "Python"
+
+    ```python
+    pool = xconn.TransportPool()
+    account = xconn.Client(transport_pool=pool).connect(url, "account")
+    desktop = xconn.Client(transport_pool=pool).connect(url, "desktop")
+    ```
+
+    The same argument works with `AsyncClient`. Call `pool.close()` when done.
+
+Configure certificate trust once on the pool. For example, Dart accepts
+`TransportPool(certificateFingerprint: pin)` or `TransportPool(rootCertificates: roots)`.
+Combining pool and client trust settings fails. Use separate pools for different TLS
+identities and trust policies. Share only within a trusted application because RPC
+stream IDs belong to the physical connection.
+
+Concurrent joins can authenticate independently as soon as the transport is ready.
+If the peer resets a stream during the join, the next connect dials again. An
+authentication rejection or a reached stream limit leaves the connection reusable. A
+connect that times out or is cancelled, or a failed session ping, makes the next connect
+dial again. Sessions already on the old connection keep running.
+
+Yamux allows 64 concurrent streams per connection, including WAMP sessions and RPC
+streams. Send offered streams with their RPC promptly. The router can hold unclaimed
+streams for up to 30 seconds even after the sender drops them. Exceeding the remote
+stream limit can close the connection and disconnect every session on it.
+
+An xconn router allows 100 concurrent streams per QUIC connection. At the limit, a connect
+waits one second for a free stream and then fails with `QUIC connection stream limit reached`.
+Use another pool if you need more.
+
+A pool retains idle connections until they disconnect or you retire the pool.
+Close sessions separately and create a fresh pool on network, protocol or identity
+changes. Retiring the pool leaves existing sessions running. Close the last session to release
+the retired connection, even if you keep its session handle. Closing a pooled QUIC session
+waits up to three seconds for the router to read the messages already sent. Once a disconnect is
+detected the next connect dials again. A join racing a disconnect can fail and is
+never automatically replayed.
+
 ## Connect to a private router
 
 For a self-signed router, obtain the SHA-256 fingerprint of its leaf certificate
