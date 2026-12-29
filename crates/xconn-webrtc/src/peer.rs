@@ -32,7 +32,11 @@ fn namespace(name: &str) -> Result<String, Error> {
     Ok(format!("io.xconn.peer.{name}"))
 }
 
-/// An embedded router and its trusted application session.
+/// An embedded router and its trusted application session. Session methods, such as
+/// `register` and `publish`, act on the embedded router.
+///
+/// Share a peer between tasks with `Arc<Peer>`. `Peer` is not `Clone`, so `peer.clone()` returns
+/// only the application session, which does not keep the peer open.
 pub struct Peer {
     router: Router,
     session: Session,
@@ -56,10 +60,6 @@ impl Peer {
             session,
             shutdown: watch::channel(false).0,
         })
-    }
-
-    pub fn session(&self) -> &Session {
-        &self.session
     }
 
     pub fn router(&self) -> &Router {
@@ -101,6 +101,20 @@ impl Peer {
         self.shutdown.send_replace(true);
         self.router.close();
         self.shutdown.closed().await;
+    }
+
+    /// Same as `close`. Leaving only the application session would keep advertising a peer
+    /// without its procedures.
+    pub async fn leave(&self) {
+        self.close().await;
+    }
+}
+
+impl std::ops::Deref for Peer {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
     }
 }
 

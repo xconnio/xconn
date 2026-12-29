@@ -18,7 +18,6 @@ async fn local_session_requires_a_role_or_an_authorizer() {
     config.authorizer = Some(std::sync::Arc::new(|_, _| true));
     let peer = Peer::new("device", config).await.unwrap();
     let registered = peer
-        .session()
         .register("app.echo", |_| async { xconn::Result::arg(true) })
         .send()
         .await
@@ -47,7 +46,6 @@ async fn named_peers_survive_withdrawal_and_signaling_loss() {
         let bob = Peer::new("local", RealmConfig::default()).await.unwrap();
         for (peer, name) in [(&alice, "alice"), (&bob, "bob")] {
             let registered = peer
-                .session()
                 .register("app.name", move |_| async move { RpcResult::arg(name) })
                 .send()
                 .await
@@ -73,7 +71,6 @@ async fn named_peers_survive_withdrawal_and_signaling_loss() {
         assert_eq!(a.details().realm(), "local");
         let (started, mut ready) = tokio::sync::mpsc::channel(1);
         alice
-            .session()
             .register_context("app.upload", Default::default(), move |inv| {
                 let started = started.clone();
                 async move {
@@ -121,7 +118,7 @@ async fn named_peers_survive_withdrawal_and_signaling_loss() {
         .send()
         .await
         .unwrap();
-        alice.session().publish("app.event").arg("direct").send().await.unwrap();
+        alice.publish("app.event").arg("direct").send().await.unwrap();
         assert_eq!(rx.recv().await.unwrap(), vec!["direct".into()]);
 
         stream.write_all(b"direct").await.unwrap();
@@ -241,6 +238,32 @@ async fn unresponsive_signaling_does_not_hold_peer_shutdown() {
         .await
         .unwrap();
     assert!(signaling.connected());
+    hub.close();
+}
+
+#[tokio::test]
+async fn leaving_a_peer_shuts_it_down() {
+    let hub = Router::new();
+    hub.add_realm("cloud", RealmConfig::default()).unwrap();
+    let provider = join(&hub, "device").await;
+    let caller = join(&hub, "caller").await;
+    let peer = Peer::new("device", RealmConfig::default()).await.unwrap();
+    let endpoint = peer
+        .expose_with_config(&provider, "alice", local_config())
+        .await
+        .unwrap();
+    let direct = Client::default()
+        .connect_peer_with_config(&caller, "alice", local_config())
+        .await
+        .unwrap();
+    peer.leave().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        endpoint.closed().await;
+        direct.wait_disconnect().await;
+    })
+    .await
+    .unwrap();
+    assert!(provider.connected());
     hub.close();
 }
 

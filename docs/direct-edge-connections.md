@@ -273,7 +273,7 @@ realm. The provider fragment assumes an open signaling session called `upstream`
 use xconn::{Peer, Result as RpcResult, router::RealmConfig};
 
 let peer = Peer::new("device", RealmConfig::default()).await?;
-let registration = peer.session()
+let registration = peer
     .register("app.echo", |inv| async move {
         RpcResult::new(inv.args, inv.kwargs)
     })
@@ -285,8 +285,9 @@ if let Some(error) = registration.error {
 let endpoint = peer.expose(&upstream, "alice").await?;
 ```
 
-`peer.session()` is an in-memory session with the identity `peer` and role
-`trusted` on the embedded router. If you customize permissions, keep this
+Session methods on `peer`, such as `register`, `subscribe`, `call` and `publish`,
+act on its embedded router, not on the signaling router. They use an in-memory
+session with the identity `peer` and role `trusted`. If you customize permissions, keep this
 role or supply a custom authorizer. Grant the local session permission to
 register the procedures and publish the events your application provides. Use `peer.router()` to access the router.
 The name passed to `expose` must be unique in the signaling realm and consist
@@ -322,7 +323,8 @@ If the hub is unresponsive, the name may stay reserved until the signaling
 session disconnects. Losing the signaling session also ends the exposure. Wait with
 `endpoint.closed().await` and expose again after reconnecting. Established
 sessions survive withdrawal, but ICE restarts require signaling.
-Calling `peer.close().await` shuts down the embedded router and its connections.
+Calling `peer.close().await` or `peer.leave().await` withdraws all names and shuts
+down the embedded router and its connections.
 The application owns the signaling session throughout.
 
 ### Managed fallback in Rust

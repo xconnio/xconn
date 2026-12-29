@@ -20,7 +20,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let peer = Peer::new("device", RealmConfig::default()).await?;
     let registration = peer
-        .session()
         .register("app.echo", |inv| async move { RpcResult::new(inv.args, inv.kwargs) })
         .send()
         .await?;
