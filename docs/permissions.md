@@ -85,6 +85,11 @@ the names your application uses.
 The trailing dot matters. A prefix of `home` also matches `homework`.
 An empty prefix (`uri: ''`) covers every name.
 
+Clients can also subscribe or register with a `prefix` or `wildcard` match. The
+permission must cover every name that pattern can match. For example, `exact`
+permission for `home.temperature` does not allow a prefix subscription to it. A
+`wildcard` permission allows a wildcard request only for the same pattern.
+
 ## Choose operations
 
 | To let a client… | Add to `allow` |

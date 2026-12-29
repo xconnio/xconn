@@ -700,6 +700,54 @@ fn permissions_grant_only_the_selected_actions_and_uris() {
 }
 
 #[tokio::test]
+async fn permissions_cover_the_entire_requested_pattern() {
+    bounded(async {
+        for (rule, uri, policy, allowed) in [
+            (Permission::exact("com.a"), "com.a", "exact", true),
+            (Permission::exact("com.a"), "com.a", "prefix", false),
+            (Permission::exact("com."), "com.", "prefix", false),
+            (Permission::exact("com..a"), "com..a", "wildcard", false),
+            (Permission::wildcard("com..a"), "com.b.a", "exact", true),
+            (Permission::wildcard("com..a"), "com..a", "wildcard", true),
+            (Permission::wildcard("com..a"), "com.b.a", "prefix", false),
+            (Permission::prefix("com."), "com.a", "prefix", true),
+            (Permission::prefix("com."), "com..a", "wildcard", true),
+            (Permission::prefix("com."), "com", "prefix", false),
+            (Permission::prefix("com."), "..a", "wildcard", false),
+        ] {
+            let case = format!("{rule:?} {policy} {uri}");
+            let router = Router::new();
+            let config = RealmConfig {
+                roles: HashMap::from([(
+                    "anonymous".into(),
+                    vec![rule.allow([Action::Subscribe, Action::Register])],
+                )]),
+                ..Default::default()
+            };
+            router.add_realm("realm", config).unwrap();
+            let client = router.connect("realm", Box::new(Codec::Json), auth()).await.unwrap();
+            let sub = client
+                .subscribe(uri, |_| async {})
+                .option("match", policy)
+                .await
+                .unwrap();
+            let reg = client
+                .register(uri, |_| async { RpcResult::default() })
+                .option("match", policy)
+                .await
+                .unwrap();
+            for error in [sub.error, reg.error] {
+                let expected = (!allowed).then_some("wamp.error.not_authorized");
+                assert_eq!(error.as_ref().map(|error| error.uri.as_str()), expected, "{case}");
+            }
+            client.leave().await.unwrap();
+            router.close();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn authorizer_receives_the_action_uri_and_requested_match_policy() {
     bounded(async {
         let router = Router::new();
