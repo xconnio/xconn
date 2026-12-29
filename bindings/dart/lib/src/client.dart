@@ -95,8 +95,7 @@ class Client {
         : serializerName(serializer),
   };
 
-  Future<void> _startDirect(Session session) async {
-    final direct = _config.direct!;
+  Future<void> _startDirect(Session session, DirectConfig direct) async {
     final authenticator = direct.authenticator ?? _config.authenticator;
     final serializer = direct.serializer ?? _config.serializer;
     final callbacks = _callbacks(authenticator, serializer);
@@ -112,14 +111,13 @@ class Client {
       });
       final handle = response == null ? null : fields(response)["handle"];
       if (handle is! int) {
-        await callbacks.close();
-        directFailed(session, "direct paths are not supported by this runtime");
-        return;
+        throw UnsupportedError("direct paths are not supported by this runtime");
       }
       await attachDirect(session, handle, callbacks);
     } on Object catch (error) {
       await callbacks.close();
       directFailed(session, error);
+      rethrow;
     }
   }
 
@@ -156,12 +154,13 @@ class Client {
           sessionFactory?.call(response, retained ? callbacks : null) ??
           Session.fromNative(response, callbacks: retained ? callbacks : null);
       attempt.session = session;
-      if (_config.direct != null) {
-        if (method == "connect" || method == "connect_tls") {
-          unawaited(_startDirect(session));
-        } else {
-          directFailed(session, "direct paths are not supported for this transport");
+      if (method == "connect" || method == "connect_tls") {
+        configureDirect(session, _startDirect);
+        if (_config.direct != null) {
+          session.enableDirect(_config.direct!).ignore();
         }
+      } else if (_config.direct != null) {
+        directFailed(session, "direct paths are not supported for this transport");
       }
       return session;
     } on Object {

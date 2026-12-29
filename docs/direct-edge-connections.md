@@ -119,6 +119,13 @@ print(await session.path());
 ```
 
 `session.path()` and `session.directError()` match Go's `Path` and `DirectError`.
+For an existing routed session, call `await session.enableDirect()` to start
+negotiation with the original client credentials. You can pass a `DirectConfig`
+to override the defaults. Concurrent calls share the first manager. The future
+completes after startup, while negotiation continues in the background.
+Listen to `session.pathChanges` for the current path and changes through
+`ConnectionPath.closed`. Cancel the subscription when you stop tracking the session.
+
 If the direct manager cannot start, the session stays routed and `directError()`
 reports why.
 
