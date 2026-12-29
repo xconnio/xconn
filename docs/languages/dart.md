@@ -44,4 +44,5 @@ Windows and Intel Macs aren't supported yet.
 - [Streaming calls](../streaming-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
+- [Create an embedded router in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#embedded-router)
 - [QUIC, WebTransport and WebRTC in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#quic)
