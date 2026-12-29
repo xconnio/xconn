@@ -108,9 +108,9 @@ impl<'de> serde::de::DeserializeSeed<'de> for ValueSeed {
     }
 }
 
-/// What `Value`'s visitor expects. The JSON codec recognizes `Value` by it, as the one type that
-/// reads WAMP's binary strings as bytes.
-pub(crate) const EXPECTING: &str = "a WAMP value";
+/// The newtype name `Value` reads itself through. The JSON codec recognizes `Value` by it, as the
+/// one type that reads WAMP's binary strings as bytes; other formats pass the newtype through.
+pub(crate) const VALUE_TOKEN: &str = "$wampproto::private::Value";
 
 fn deserialize_value<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -118,13 +118,25 @@ fn deserialize_value<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Value, D::Error> {
     struct ValueVisitor {
         preserve_unsigned: bool,
+        /// Whether the value may still arrive inside the `VALUE_TOKEN` newtype.
+        token: bool,
     }
 
     impl<'de> serde::de::Visitor<'de> for ValueVisitor {
         type Value = Value;
 
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str(EXPECTING)
+            f.write_str("a WAMP value")
+        }
+
+        // Only the token's own newtype: a newtype in the data, such as a MessagePack extension
+        // type, is refused.
+        fn visit_newtype_struct<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+            if !self.token {
+                let unexpected = serde::de::Unexpected::NewtypeStruct;
+                return Err(serde::de::Error::invalid_type(unexpected, &self));
+            }
+            deserializer.deserialize_any(ValueVisitor { token: false, ..self })
         }
 
         fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
@@ -219,7 +231,11 @@ fn deserialize_value<'de, D: serde::Deserializer<'de>>(
         }
     }
 
-    deserializer.deserialize_any(ValueVisitor { preserve_unsigned })
+    let visitor = ValueVisitor {
+        preserve_unsigned,
+        token: true,
+    };
+    deserializer.deserialize_newtype_struct(VALUE_TOKEN, visitor)
 }
 
 impl Value {

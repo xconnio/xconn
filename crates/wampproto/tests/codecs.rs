@@ -196,6 +196,62 @@ fn json_leaves_strings_of_other_types_alone() {
     assert_eq!(Codec::Json.decode::<Field>(b"7").unwrap(), Field::Number(7));
 }
 
+#[cfg(feature = "json")]
+#[test]
+fn json_visitor_diagnostics_do_not_change_string_decoding() {
+    use serde::de::{Deserialize, Deserializer, Error, Visitor};
+
+    struct Text(String);
+    impl<'de> Deserialize<'de> for Text {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Text;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a WAMP value")
+                }
+                fn visit_str<E: Error>(self, s: &str) -> Result<Text, E> {
+                    Ok(Text(s.into()))
+                }
+            }
+            d.deserialize_str(V)
+        }
+    }
+    assert_eq!(Codec::Json.decode::<Text>(br#""\u0000AQ==""#).unwrap().0, "\0AQ==");
+}
+
+/// A visitor at the same path as `Value`'s, as in another crate named `wampproto`.
+#[cfg(feature = "json")]
+mod messages {
+    pub mod types {
+        pub struct ValueVisitor;
+
+        impl serde::de::Visitor<'_> for ValueVisitor {
+            type Value = String;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a WAMP value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<String, E> {
+                Ok(s.into())
+            }
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_visitor_names_do_not_change_string_decoding() {
+    struct Text(String);
+    impl<'de> serde::Deserialize<'de> for Text {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_str(messages::types::ValueVisitor).map(Text)
+        }
+    }
+    assert_eq!(Codec::Json.decode::<Text>(br#""\u0000AQ==""#).unwrap().0, "\0AQ==");
+}
+
 #[test]
 fn binary_codecs_preserve_nul_prefixed_strings() {
     let text = Value::Str("\0AA==".into());
