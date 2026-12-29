@@ -644,12 +644,26 @@ impl Session {
         id: i64,
         action: PendingAction,
     ) -> Result<Box<dyn Message>, Error> {
+        self.request_notifying(msg, kind, id, action, None).await
+    }
+
+    async fn request_notifying(
+        &self,
+        msg: Box<dyn Message>,
+        kind: i64,
+        id: i64,
+        action: PendingAction,
+        sent: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<Box<dyn Message>, Error> {
         if !self.connected() {
             return Err(Error::new("session not established"));
         }
 
         let (_guard, mut receiver) = self.pending(kind, id, action, false)?;
         self.send(msg.as_ref()).await?;
+        if let Some(sent) = sent {
+            let _ = sent.send(());
+        }
         tokio::select! {
             result = receiver.recv() => result.ok_or_else(|| self.dropped("request closed")),
             _ = tokio::time::sleep(Duration::from_secs(10)) => Err(Error::new("request timed out")),
@@ -907,12 +921,12 @@ impl Session {
     }
 
     pub(crate) async fn execute_subscribe(&self, request: SubscribeRequest) -> Result<SubscribeResponse, Error> {
-        self.subscribe_inner(request, self.idgen.next_id()).await
+        self.subscribe_inner(request, self.idgen.next_id(), None).await
     }
 
     pub(super) async fn subscribe_handle(&self, request: SubscribeRequest) -> Result<Subscription, Error> {
         let token = self.idgen.next_id();
-        let response = self.subscribe_inner(request, token).await?;
+        let response = self.subscribe_inner(request, token, None).await?;
 
         if let Some(error) = response.error {
             return Err(Error::new(error.uri));
@@ -925,12 +939,26 @@ impl Session {
         })
     }
 
-    async fn subscribe_inner(&self, request: SubscribeRequest, id: i64) -> Result<SubscribeResponse, Error> {
+    pub(super) async fn subscribe_notifying(
+        &self,
+        request: SubscribeRequest,
+        sent: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<SubscribeResponse, Error> {
+        self.subscribe_inner(request, self.idgen.next_id(), Some(sent)).await
+    }
+
+    async fn subscribe_inner(
+        &self,
+        request: SubscribeRequest,
+        id: i64,
+        sent: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<SubscribeResponse, Error> {
         self.subscribe_handler(
             request.topic,
             request.options,
             SubscriptionHandler::Basic(request.callback),
             id,
+            sent,
         )
         .await
     }
@@ -947,7 +975,7 @@ impl Session {
     {
         let token = self.idgen.next_id();
         let handler = SubscriptionHandler::Context(Arc::new(move |event| Box::pin(handler(event))));
-        let response = self.subscribe_handler(topic, options, handler, token).await?;
+        let response = self.subscribe_handler(topic, options, handler, token, None).await?;
 
         if let Some(error) = response.error {
             return Err(Error::new(error.uri));
@@ -966,6 +994,7 @@ impl Session {
         options: HashMap<String, Value>,
         handler: SubscriptionHandler,
         id: i64,
+        sent: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<SubscribeResponse, Error> {
         let session = self.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -975,7 +1004,7 @@ impl Session {
                 return;
             }
 
-            let response = session.subscribe_handler_inner(topic, options, handler, id).await;
+            let response = session.subscribe_handler_inner(topic, options, handler, id, sent).await;
             if response.is_err() {
                 // A failed/timed-out exchange leaves remote subscription state
                 // unknown. Closing the transport makes that state unambiguous.
@@ -1000,9 +1029,10 @@ impl Session {
         options: HashMap<String, Value>,
         handler: SubscriptionHandler,
         id: i64,
+        sent: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<SubscribeResponse, Error> {
         let reply = self
-            .request(
+            .request_notifying(
                 Box::new(Subscribe {
                     request_id: id,
                     options,
@@ -1011,6 +1041,7 @@ impl Session {
                 32,
                 id,
                 PendingAction::Subscribe(id, handler),
+                sent,
             )
             .await?;
         if let Some(error) = reply.as_any().downcast_ref::<ProtocolError>() {
