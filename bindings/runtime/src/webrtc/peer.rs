@@ -22,17 +22,19 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             let _ = codec(&f)?;
             let _ = authenticator(&f)?;
             let policy = options.retry;
+            let dialer = Arc::new(
+                xconn_webrtc::peer::Dialer::new(hub.session.clone(), "edge", options)
+                    .map_err(|error| error.to_string())?,
+            );
             let connect: xconn::services::peer::Connector<ManagedDirect> = Arc::new(move || {
-                let (hub, options, fields) = (hub.clone(), options.clone(), f.clone());
+                let (dialer, fields) = (dialer.clone(), f.clone());
                 Box::pin(async move {
-                    let session = xconn_webrtc::peer::dial(
-                        &hub.session,
-                        "edge",
-                        &options,
-                        codec(&fields).map_err(xconn::Error::new)?,
-                        authenticator(&fields).map_err(xconn::Error::new)?,
-                    )
-                    .await?;
+                    let session = dialer
+                        .dial(
+                            codec(&fields).map_err(xconn::Error::new)?,
+                            authenticator(&fields).map_err(xconn::Error::new)?,
+                        )
+                        .await?;
                     let view = OwnedResource::new(BridgeResource::SessionView(Arc::new(ForeignSession::new(
                         session.session.clone(),
                     ))));
@@ -43,7 +45,6 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     })
                 })
             });
-            let hub = get_session(hub_handle)?;
             let manager = xconn::services::peer::ManagedConnection::start(hub.session.clone(), connect, policy)
                 .map_err(|error| error.to_string())?;
             *hub.direct.lock().unwrap() = Some(manager.closed());
@@ -52,7 +53,11 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 HashMap::new(),
             ))
         }
-        "webrtc_peer_select" | "webrtc_peer_status" | "webrtc_peer_error" | "webrtc_peer_wait" => {
+        "webrtc_peer_select"
+        | "webrtc_peer_path_change"
+        | "webrtc_peer_status"
+        | "webrtc_peer_error"
+        | "webrtc_peer_wait" => {
             let resource = get_resource(handle_field(&f, "handle")?)?;
             let BridgeResource::WebRTC(Resource::Peer(peer)) = resource.as_ref() else {
                 return Err("expected peer manager".into());
@@ -77,8 +82,17 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                     };
                     plain(Value::Dict(fields))
                 }
-                "webrtc_peer_status" => {
+                "webrtc_peer_status" | "webrtc_peer_path_change" => {
                     use xconn::services::peer::ConnectionPath;
+                    if method == "webrtc_peer_path_change" {
+                        let previous = crate::values::string_field(&f, "after")?;
+                        let previous = match previous.as_str() {
+                            "routed" => ConnectionPath::Routed,
+                            "direct" => ConnectionPath::Direct,
+                            _ => return Err("invalid previous connection path".into()),
+                        };
+                        peer.manager.wait_path_change(previous).await;
+                    }
                     let status = peer.manager.status();
                     let path = match status.path {
                         ConnectionPath::Routed => "routed",
@@ -159,6 +173,10 @@ impl xconn::services::peer::DirectConnection for ManagedDirect {
 
     fn usable(&self) -> bool {
         xconn::services::peer::DirectConnection::usable(&self.session)
+    }
+
+    fn usability(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        xconn::services::peer::DirectConnection::usability(&self.session)
     }
 
     async fn close(&self) {

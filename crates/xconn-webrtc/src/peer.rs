@@ -1,9 +1,12 @@
 //! Named discovery and direct connection establishment.
 use crate::{
-    wamp::{Provider, SignalingConfig, Timeouts, WebRTCSession, connect_with_timeouts},
+    wamp::{Destination, Provider, SignalingConfig, Timeouts, WebRTCSession, connect_to},
     webrtc::peer_connection::RTCIceServer,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::watch;
 use xconn::wampproto::messages::schema::WireValue;
 use xconn::{
@@ -185,30 +188,63 @@ pub async fn dial(
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
 ) -> Result<WebRTCSession, Error> {
-    let prefix = namespace(name)?;
-    let capability = hub.call(&format!("{prefix}.resolve")).send().await?;
-    if let Some(error) = capability.error {
-        return Err(Error::application(error));
+    Dialer::new(hub.clone(), name, config.clone())?
+        .dial(serializer, auth)
+        .await
+}
+
+/// Reuse one dialer across retries. After a failure, it checks discovery before setting up ICE
+/// again, so an absent, forbidden or own endpoint only costs a call.
+pub struct Dialer {
+    hub: Session,
+    prefix: String,
+    config: Config,
+    failed: AtomicBool,
+}
+
+impl Dialer {
+    pub fn new(hub: Session, name: &str, config: Config) -> Result<Self, Error> {
+        Ok(Self {
+            hub,
+            prefix: namespace(name)?,
+            config,
+            failed: AtomicBool::new(false),
+        })
     }
-    let args = capability.args.unwrap_or_default();
+
+    pub async fn dial(
+        &self,
+        serializer: Box<dyn Serializer>,
+        auth: Box<dyn ClientAuthenticator + Send + Sync>,
+    ) -> Result<WebRTCSession, Error> {
+        if self.failed.load(Ordering::Relaxed) {
+            crate::wamp::resolve_peer(&self.hub, &self.prefix).await?;
+        }
+        let result = connect_to(
+            &self.hub,
+            self.config.signaling(&self.prefix, false),
+            Destination::Peer(&self.prefix),
+            serializer,
+            auth,
+            self.config.timeouts(),
+        )
+        .await;
+        self.failed.store(result.is_err(), Ordering::Relaxed);
+        result
+    }
+}
+
+pub(crate) fn peer_realm(hub: &Session, args: &[Value]) -> Result<String, Error> {
     if args.get(1).and_then(Value::integer) == Some(hub.details().id()) {
         return Err(Error::new("realm endpoint belongs to this session"));
     }
     if args.first() != Some(&Value::Str("webrtc".into())) {
         return Err(Error::new("realm does not advertise a supported direct transport"));
     }
-    connect_with_timeouts(
-        hub,
-        config.signaling(&prefix, false),
-        match args.get(2) {
-            Some(Value::Str(realm)) => realm,
-            _ => return Err(Error::new("missing peer realm")),
-        },
-        serializer,
-        auth,
-        config.timeouts(),
-    )
-    .await
+    match args.get(2) {
+        Some(Value::Str(realm)) => Ok(realm.clone()),
+        _ => Err(Error::new("missing peer realm")),
+    }
 }
 
 /// Construct a managed caller. Factories supply fresh authentication/serialization
@@ -224,21 +260,13 @@ where
     S: Fn() -> Result<Box<dyn Serializer>, Error> + Send + Sync + 'static,
     A: Fn() -> Result<Box<dyn ClientAuthenticator + Send + Sync>, Error> + Send + Sync + 'static,
 {
-    namespace(name)?;
-    let name = name.to_owned();
-    let signaling = hub.clone();
     let policy = config.retry;
+    let dialer = Arc::new(Dialer::new(hub.clone(), name, config)?);
     let serializer = Arc::new(serializer);
     let authenticator = Arc::new(authenticator);
     let connector: Connector<WebRTCSession> = Arc::new(move || {
-        let name = name.clone();
-        let (hub, config, serializer, authenticator) = (
-            signaling.clone(),
-            config.clone(),
-            serializer.clone(),
-            authenticator.clone(),
-        );
-        Box::pin(async move { dial(&hub, &name, &config, serializer()?, authenticator()?).await })
+        let (dialer, serializer, authenticator) = (dialer.clone(), serializer.clone(), authenticator.clone());
+        Box::pin(async move { dialer.dial(serializer()?, authenticator()?).await })
     });
     ManagedConnection::start(hub, connector, policy)
 }
@@ -268,18 +296,23 @@ impl Endpoint {
         shutdown: Option<&watch::Sender<bool>>,
     ) -> Result<Self, Error> {
         let prefix = namespace(name)?;
-        let provider = Provider::start_with_timeouts(
+        let capability = vec![
+            Value::Str("webrtc".into()),
+            Value::Int(signaling.details().id()),
+            Value::Str(realm),
+        ];
+        let provider = Provider::start_advertising(
             signaling.clone(),
             router,
             config.signaling(&prefix, true),
             config.timeouts(),
+            Some(capability.clone()),
         )
         .await?;
-        let id = signaling.details().id();
         let registered = signaling
             .register(&format!("{prefix}.resolve"), move |_| {
-                let realm = realm.clone();
-                async move { RpcResult::args(vec![Value::Str("webrtc".into()), Value::Int(id), Value::Str(realm)]) }
+                let capability = capability.clone();
+                async move { RpcResult::args(capability) }
             })
             .send()
             .await?;

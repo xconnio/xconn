@@ -443,7 +443,7 @@ pub struct Connection {
     candidates: Arc<Mutex<mpsc::UnboundedReceiver<RTCIceCandidateInit>>>,
     closed: watch::Sender<bool>,
     remote: Arc<Mutex<RemoteCandidates>>,
-    connected: watch::Sender<bool>,
+    pub(crate) connected: watch::Sender<bool>,
     gathered: watch::Sender<bool>,
 }
 
@@ -493,6 +493,7 @@ impl PeerConnectionEventHandler for ConnectionEvents {
 
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         if let Ok(candidate) = event.candidate.to_json() {
+            tracing::debug!("WebRTC local candidate ready");
             let _ = self.candidates.send(candidate);
         }
     }
@@ -507,6 +508,7 @@ impl PeerConnectionEventHandler for ConnectionEvents {
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         match state {
             RTCPeerConnectionState::Connected => {
+                tracing::debug!("WebRTC connected");
                 self.connected.send_replace(true);
             }
             // ICE lost its path. It may recover, or fail after its failed timeout.
@@ -553,6 +555,11 @@ impl Connection {
                 // An ICE restart rebinds the sockets, so it gathers on the interfaces present now.
                 .with_setting_engine(
                     SettingEngineBuilder::new()
+                        // Check every 50 ms during setup, retaining the default 1.4 s retry window.
+                        .with_ice_connection_attempts(Some(Duration::from_millis(50)), Some(28))
+                        // Give host pairs two checks before nominating a working STUN path.
+                        .with_srflx_acceptance_min_wait(Some(Duration::from_millis(100)))
+                        .with_prflx_acceptance_min_wait(Some(Duration::from_millis(200)))
                         .with_discard_local_candidates_during_ice_restart(true)
                         .build(),
                 )
@@ -670,6 +677,21 @@ impl Connection {
         }
 
         Ok(())
+    }
+
+    // A host candidate often arrives just after set_local_description. Allow a short
+    // window to include it in the same message, then trickle everything else.
+    #[cfg(feature = "wamp")]
+    pub(crate) async fn bundle_candidates(&self, description: &mut Description) {
+        let mut queue = self.candidates.lock().await;
+        if description.candidates.is_empty()
+            && let Ok(Some(first)) = tokio::time::timeout(Duration::from_millis(2), queue.recv()).await
+        {
+            description.candidates.push(first);
+        }
+        while let Ok(candidate) = queue.try_recv() {
+            description.candidates.push(candidate);
+        }
     }
 
     /// Return initial SDP immediately; drain `next_candidate` and signal each candidate.
@@ -816,6 +838,28 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "wamp")]
+    #[tokio::test]
+    async fn bundled_candidates_are_not_sent_again_by_trickle() {
+        let connection = Connection::new(vec![]).await.unwrap();
+        let _channel = connection.open_channel("data").await.unwrap();
+        let mut offer = connection.offer_trickle().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                connection.bundle_candidates(&mut offer).await;
+                if offer.candidates.last().is_some_and(|c| c.candidate.is_empty()) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!offer.candidates[0].candidate.is_empty());
+        assert!(connection.candidates.lock().await.is_empty());
+        connection.close().await.unwrap();
+    }
 
     #[test]
     fn chunk_boundaries_and_limits() {

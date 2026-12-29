@@ -3870,6 +3870,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "tokio",
+ "tracing",
  "uuid",
  "webrtc",
  "xconn-core",

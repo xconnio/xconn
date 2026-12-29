@@ -196,6 +196,28 @@ io.xconn.peer.alice.offer             -> existing offer/answer protocol
 io.xconn.peer.alice.offer.restart     -> ICE restart of an existing connection
 ```
 
+A named caller sends its signaling session ID as the second argument of
+`offer`. The endpoint appends the three discovery values to its answer, so the
+caller can check the endpoint identity and join the target realm in one exchange.
+Callers that receive only the answer use `resolve` for discovery. Grant the same
+callers access to both procedures because either can return the discovery values.
+
+The caller sends the candidate subscription before the offer and waits for
+both replies. Each side includes available ICE candidates with its description
+and sends later candidates through the topics below. When the caller requests
+progressive results, the provider can send the request ID before the answer
+so the caller can publish candidates immediately.
+
+Do not put a [subscription guard](subscription-guards.md) on the candidate
+topics. The offer would overtake the subscription while the guard decides,
+and the caller could miss candidates.
+
+For the first WAMP channel, a caller can offer a serializer in the
+`wamp_protocol` keyword argument, such as `wamp.2.msgpack`. An endpoint that
+echoes it agrees to the default 1 MiB message limit in both directions.
+WAMP authentication then starts as soon as the channel opens. Without an
+echo, and on additional channels, peers exchange the RawSocket handshake first.
+
 The offer response carries a `restartToken`. The caller sends the request ID,
 token and new offer together to `offer.restart`. The Rust caller waits for an
 answer before applying fresh ICE credentials and rebinding its sockets. If the
