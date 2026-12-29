@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 use xconn::{
     Codec, Serializer,
     wampproto::authenticators::{
@@ -17,26 +17,50 @@ use xconn::{
     },
 };
 
+/// Unanswered callbacks with a timeout, for all routers. Each blocks a thread, and Tokio has 512 to
+/// share. Logins have their own, so that a flood of them cannot refuse the operations of sessions.
+static LOGINS: Semaphore = Semaphore::const_new(128);
+static OPERATIONS: Semaphore = Semaphore::const_new(128);
+
+#[derive(Debug)]
+struct Pending {
+    sender: std::sync::mpsc::SyncSender<Result<Value>>,
+    _slot: Option<SemaphorePermit<'static>>,
+}
+
 #[derive(Debug)]
 pub(super) struct ForeignCallbacks {
     events: mpsc::Sender<Value>,
     receiver: tokio::sync::Mutex<mpsc::Receiver<Value>>,
-    pending: Mutex<HashMap<u64, std::sync::mpsc::SyncSender<Result<Value>>>>,
+    pending: Mutex<HashMap<u64, Pending>>,
     closed: tokio::sync::watch::Sender<bool>,
+    timeout: Option<std::time::Duration>,
 }
 
 impl ForeignCallbacks {
-    fn new() -> Self {
+    fn new(timeout: Option<std::time::Duration>) -> Self {
         let (events, receiver) = mpsc::channel(256);
         Self {
             events,
             receiver: tokio::sync::Mutex::new(receiver),
             pending: Mutex::new(HashMap::new()),
             closed: tokio::sync::watch::channel(false).0,
+            timeout,
         }
     }
 
     pub(super) fn call(&self, method: &str, value: Value) -> Result<Value> {
+        let slot = match self.timeout {
+            Some(_) => {
+                let slots = if method == "server_authenticate" {
+                    &LOGINS
+                } else {
+                    &OPERATIONS
+                };
+                Some(slots.try_acquire().map_err(|_| "too many pending callbacks")?)
+            }
+            None => None,
+        };
         let id = id();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         {
@@ -46,7 +70,7 @@ impl ForeignCallbacks {
                 return Err("callback channel closed".into());
             }
 
-            pending.insert(id, sender);
+            pending.insert(id, Pending { sender, _slot: slot });
         }
 
         struct PendingCallback<'a> {
@@ -56,7 +80,10 @@ impl ForeignCallbacks {
 
         impl Drop for PendingCallback<'_> {
             fn drop(&mut self) {
-                self.callbacks.pending.lock().unwrap().remove(&self.id);
+                // After a timeout the application is still busy, so its reply frees the slot.
+                if self.callbacks.timeout.is_none() {
+                    self.callbacks.pending.lock().unwrap().remove(&self.id);
+                }
             }
         }
 
@@ -76,15 +103,20 @@ impl ForeignCallbacks {
                     result = self.events.send(event) => result.map_err(|_| "callback receiver closed".to_string()),
                 }
             })?;
-            receiver.recv().map_err(|_| "callback cancelled".to_string())?
+            match self.timeout {
+                Some(timeout) => receiver
+                    .recv_timeout(timeout)
+                    .map_err(|_| "callback cancelled or timed out".to_string())?,
+                None => receiver.recv().map_err(|_| "callback cancelled".to_string())?,
+            }
         })
     }
 
     pub(super) fn close(&self) {
         self.closed.send_replace(true);
 
-        for (_, sender) in self.pending.lock().unwrap().drain() {
-            let _ = sender.send(Err("callback channel closed".into()));
+        for (_, pending) in self.pending.lock().unwrap().drain() {
+            let _ = pending.sender.send(Err("callback channel closed".into()));
         }
     }
 }
@@ -450,7 +482,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
 
     match method {
         "callbacks_new" => Ok(Output::resource(
-            Resource::Callbacks(Arc::new(ForeignCallbacks::new())),
+            Resource::Callbacks(Arc::new(ForeignCallbacks::new(duration_field(&f, "timeout", None)?))),
             HashMap::new(),
         )),
         "callbacks_next" => {
@@ -464,7 +496,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
         }
         "callbacks_reply" => {
             let callbacks = get_callbacks(handle_field(&f, "handle")?)?;
-            let sender = callbacks
+            let pending = callbacks
                 .pending
                 .lock()
                 .unwrap()
@@ -474,7 +506,7 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 Some(Value::Str(error)) => Err(error.clone()),
                 _ => Ok(f.remove("value").unwrap_or(Value::Null)),
             };
-            let _ = sender.send(result);
+            let _ = pending.sender.send(result);
             plain(Value::Null)
         }
         _ => Err(format!("unknown callbacks operation {method}")),
@@ -501,7 +533,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_dispatch_releases_pending_callback() {
-        let callbacks = ForeignCallbacks::new();
+        let callbacks = ForeignCallbacks::new(None);
         callbacks.receiver.lock().await.close();
         assert!(callbacks.call("authenticate", Value::Null).is_err());
         assert!(callbacks.pending.lock().unwrap().is_empty());
@@ -509,7 +541,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_a_saturated_queue_wakes_dispatch() {
-        let callbacks = Arc::new(ForeignCallbacks::new());
+        let callbacks = Arc::new(ForeignCallbacks::new(None));
         for _ in 0..256 {
             callbacks.events.try_send(Value::Null).unwrap();
         }

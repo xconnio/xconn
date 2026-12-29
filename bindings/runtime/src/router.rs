@@ -43,6 +43,40 @@ fn permissions(value: &Value) -> Result<Vec<Permission>> {
 
 fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::Authorizer> {
     let callbacks = get_callbacks(handle_field(fields, "callback")?)?;
+
+    // The client controls the size of the message and authextra, so leave them out unless needed.
+    if fields.get("message") == Some(&Value::Bool(false)) {
+        return Ok(Arc::new(move |details, request| {
+            let action = match request.action {
+                Action::Publish => "publish",
+                Action::Subscribe => "subscribe",
+                Action::Register => "register",
+                Action::Call => "call",
+                Action::History => "history",
+                Action::Probe => "probe",
+                _ => return false,
+            };
+            let policy = match request.matching {
+                MatchPolicy::Exact => "exact",
+                MatchPolicy::Prefix => "prefix",
+                MatchPolicy::Wildcard => "wildcard",
+            };
+            let response = callbacks.call(
+                "authorize",
+                object_value([
+                    ("session_id", Value::Int(details.id)),
+                    ("realm", Value::Str(details.realm.clone())),
+                    ("authid", Value::Str(details.authid.clone())),
+                    ("authrole", Value::Str(details.auth_role.clone())),
+                    ("action", Value::Str(action.into())),
+                    ("uri", Value::Str(request.uri.into())),
+                    ("match", Value::Str(policy.into())),
+                ]),
+            );
+            matches!(response, Ok(Value::Bool(true)))
+        }));
+    }
+
     Ok(Arc::new(move |details, request| {
         let Ok(wire) = request.message().marshal() else {
             return false;
@@ -173,6 +207,10 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
 
                     if config.get("legacy_go") == Some(&Value::Bool(true)) {
                         realm_config.roles.remove("anonymous");
+                    }
+
+                    if config.get("default_roles") == Some(&Value::Bool(false)) {
+                        realm_config.roles.clear();
                     }
 
                     if let Some(Value::List(roles)) = config.get("roles") {

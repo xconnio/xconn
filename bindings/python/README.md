@@ -208,11 +208,11 @@ asyncio.run(main())
 
 Your application chooses the `authid` and `authrole`, and the router trusts them without any
 authentication, so never take them from unverified input. The role decides what the session
-may do. A new realm has the roles `trusted` and `anonymous`, which both allow everything. A
-session with any other role is refused every operation. A refused publish raises an error only
-if you set its `acknowledge` option. Whatever its role, a local session can set the
-`forward_for` call option, which tells the callee whom it calls for, so do not pass on call
-options from unverified input either.
+may do. Unless you [restrict access](#restrict-access), a realm has the roles `trusted` and
+`anonymous`, which both allow everything. A session with any other role is refused every
+operation. A refused publish raises an error only if you set its `acknowledge` option. Whatever
+its role, a local session can set the `forward_for` call option, which tells the callee whom it
+calls for, so do not pass on call options from unverified input either.
 
 Pass a serializer as the fourth argument to replace MessagePack. Connecting to an unknown
 realm raises `RuntimeError`. Local sessions do not support `ping()`. Closing one leaves the
@@ -257,15 +257,139 @@ with Client().connect("ws://127.0.0.1:8080", "realm1") as session:
     print(session.call("greet").arg("Alice").send().args)  # ['Hello, Alice']
 ```
 
-> **Warning:** Every client can join without credentials and call, register, publish and
-> subscribe to anything in the realm. The Python API cannot restrict this yet, and these
-> listeners do not use TLS. Listen on a loopback address such as `127.0.0.1`.
+> **Warning:** This realm is open. Every client can join without credentials and call, register,
+> publish and subscribe to anything in it. [Restrict access](#restrict-access) before you let
+> clients you do not trust reach a listener. These listeners do not use TLS, so messages and
+> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1`.
 
 `listen` raises `RuntimeError` if it cannot use the address, for example because another
 program does. A router can have several listeners. Closing one disconnects its clients and
 frees its port, while the others keep serving. With `AsyncRouter`, await `listen()` and
 `close()`. If you cancel `listen()`, its port may stay in use briefly, so an immediate retry
 on the same port can fail.
+
+### Restrict access
+
+Give the router an authenticator to decide who may join, and give the realm roles to decide what
+they may do. Here `alice` may subscribe to `news` but not publish to it:
+
+```python title="restricted_server.py"
+import os
+import time
+
+from xconn import Credentials, Permission, Router
+
+USERS = {"alice": Credentials("reader", secret=os.environ["ALICE_SECRET"])}
+
+
+def authenticate(request):
+    return USERS.get(request.authid)
+
+
+with Router(authenticate) as router:
+    router.add_realm("realm1", roles={"reader": [Permission("news", subscribe=True)]})
+    print(f"ws://{router.listen('127.0.0.1:8080').address}", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+```
+
+```python title="restricted_client.py"
+import os
+
+from xconn import Client, WAMPCRAAuthenticator
+
+alice = WAMPCRAAuthenticator("alice", os.environ["ALICE_SECRET"])
+with Client(alice).connect("ws://127.0.0.1:8080", "realm1") as session:
+    session.subscribe("news", lambda event: print(event.args)).send()
+    print("subscribed")
+    try:
+        session.publish("news").arg("hello").option("acknowledge", True).send()
+    except RuntimeError as error:
+        print(error)
+```
+
+Set `ALICE_SECRET` to the same value in two terminals. Run `python restricted_server.py` in one
+and `python restricted_client.py` in the other. The client prints:
+
+```text
+subscribed
+wamp.error.not_authorized
+```
+
+**Authentication.** The authenticator runs for every client of every listener on the router.
+`request` has the `method`, `realm`, `authid` and `extra` the client sent. Return the
+`Credentials` that `authid` must prove, or `None` to reject the client. The client joins under
+the `authid` it asked for, so look users up by `authid`, not by key or ticket. Set one field for
+each [method](https://github.com/xconnio/xconn/blob/main/docs/authentication/README.md) the user
+may log in with:
+
+| Method | `Credentials` |
+| --- | --- |
+| Ticket | `ticket="..."` |
+| WAMP-CRA | `secret="..."` |
+| Salted WAMP-CRA | `secret=derive_cra_key(password, salt), salt=salt`. Store the derived key instead of the password, and protect it: it is enough to log in here. |
+| Cryptosign | `public_key="..."`, in hex |
+| Anonymous | `anonymous=True`. The client gets the authid `anonymous`. |
+
+A client that offers several methods uses the first one the router accepts, even if its user has no
+credential for it, and is then rejected. Clients should offer only the methods their user has. If your
+users share the same methods, accept only those with `Router(authenticate, methods=["wampcra"])`. The
+names are `ticket`, `wampcra`, `cryptosign` and `anonymous`.
+
+XConn checks the proof. To accept tickets you do not store, such as signed tokens, verify
+`request.ticket` yourself and return it as `ticket`. Every rejected client gets
+`wamp.error.authentication_failed`. With WAMP-CRA, a client can still tell that an authid exists,
+because only then does it receive a challenge, which also names the role. Sessions from `connect`
+do not go through the authenticator.
+
+**Roles.** Passing `roles` replaces the default roles, so clients can do only what you list, and
+`roles={}` allows nothing. A `Permission` names a URI, a `match` of `exact` (the default),
+`prefix` or `wildcard`, and any of `call`, `register`, `publish` and `subscribe`.
+[Match rules](https://github.com/xconnio/xconn/blob/main/docs/permissions.md#choose-a-match-rule)
+explains the patterns. Change roles later with `add_role(realm, name, permissions)`,
+`has_role(realm, name)` and `remove_role(realm, name)`. Removing a role refuses new operations,
+but its sessions keep the subscriptions and registrations they already have.
+
+> **Warning:** Permissions are checked against the URI a client sends, not against its own match
+> option. A client that may subscribe to exactly `news` can also subscribe to the prefix `news`
+> and receive `news.private`. Wildcard permissions can be widened the same way, and so can
+> `register`. Only a `prefix` permission reliably limits which patterns a client may subscribe or
+> register with.
+
+**Authorizer.** For decisions that depend on more than the role, pass a function to `add_realm`:
+
+```python
+def authorize(request):
+    return request.action == "call" and request.uri == f"inbox.{request.session.authid}"
+
+
+router.add_realm("realm2", roles={}, authorizer=authorize)
+```
+
+The router asks it only about operations that the role does not permit, so it can grant access but
+never take away what a role grants. `request` has the `session` details, `action`, `uri` and
+`match`. Return `True` to allow the operation. Without `roles`, a realm with an authorizer has no
+roles, and the authorizer decides everything.
+
+`action` is `call`, `register`, `publish` or `subscribe`. It is `probe` when a client
+[probes](https://github.com/xconnio/xconn/blob/main/docs/probe.md) for callees or subscribers of
+`uri`, and `history` when it asks for past events. Do not use the session a decision is about inside
+the authorizer. That session waits for the decision, so the operation times out and is denied.
+
+Cancelling `add_realm`, `remove_realm` or `add_alias` on an `AsyncRouter` does not undo the change.
+
+Both functions run on their own thread, several at a time, so protect shared data. `AsyncRouter`
+also accepts `async` functions, which run on its event loop. A client waits while its decision is
+pending, but other clients carry on. All routers in the process share a limit of 128 pending logins
+and another of 128 pending authorizer decisions, and further requests are denied until one finishes.
+Keep both functions fast, because a flood of logins to a slow authenticator can lock out new
+clients. An exception, a wrong return type or no answer within 10 seconds denies access, and so does
+closing the router. A function that is still running after 10 seconds counts towards the limit until
+it returns. XConn logs the type and location of an exception but not its message, which may contain
+a secret.
 
 ## Progressive results
 

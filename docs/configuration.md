@@ -74,9 +74,9 @@ For established clients, see [queue limits and timeouts](slow-consumers.md).
 ## Embed a router
 
 You can embed a router in a
-[Rust](https://github.com/xconnio/xconn/tree/main/crates/xconn#router) or
-[Go](https://github.com/xconnio/xconn/tree/main/bindings/go#embedded-router) program.
-[Python](https://github.com/xconnio/xconn/tree/main/bindings/python#embedded-router) and
+[Rust](https://github.com/xconnio/xconn/tree/main/crates/xconn#router),
+[Go](https://github.com/xconnio/xconn/tree/main/bindings/go#embedded-router) or
+[Python](https://github.com/xconnio/xconn/tree/main/bindings/python#embedded-router) program.
 [Dart](https://github.com/xconnio/xconn/tree/main/bindings/dart#embedded-router) programs
 can also embed one, but cannot yet configure its roles or authentication.
 
