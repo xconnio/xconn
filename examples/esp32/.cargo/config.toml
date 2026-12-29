@@ -1,0 +1,14 @@
+[build]
+target = "xtensa-esp32-none-elf"
+# In the repository's ignored target directory, as this is not a workspace member.
+target-dir = "../../target/esp32"
+rustflags = ["-C", "link-arg=-nostartfiles", "-C", "link-arg=-Tlinkall.x"]
+
+[target.xtensa-esp32-none-elf]
+runner = "espflash flash --monitor --chip esp32"
+
+[env]
+ESP_LOG = "info"
+
+[unstable]
+build-std = ["alloc", "core"]

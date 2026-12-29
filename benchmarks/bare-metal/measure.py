@@ -1,7 +1,7 @@
 """Prints the flash and static RAM of each built variant as JSON.
 
 Flash counts the allocated sections stored in the image; static RAM counts the writable ones.
-The heap arena has its own section and is left out of both.
+Heap arenas and the ESP32's stack have their own sections and are left out of both.
 """
 
 import json
@@ -12,6 +12,8 @@ from pathlib import Path
 SHT_NOBITS = 8
 SHF_WRITE = 1
 SHF_ALLOC = 2
+# The bare-metal heap, and the ESP32's stack and heap in reclaimed memory.
+EXCLUDED = {".heap", ".stack", ".dram2_uninit"}
 
 
 def sections(path):
@@ -29,7 +31,7 @@ def sections(path):
 def measure(path):
     flash = ram = 0
     for name, kind, flags, size in sections(path):
-        if name == ".heap" or not flags & SHF_ALLOC:
+        if name in EXCLUDED or not flags & SHF_ALLOC:
             continue
         if kind != SHT_NOBITS:
             flash += size
