@@ -185,6 +185,23 @@ export class ManagedPeer {
         await session.connection.close();
     }
 
+    private async resolve(signal: AbortSignal): Promise<string> {
+        return this.edgeRealm((await this.hub.call(RESOLVE).signal(signal).send()).args);
+    }
+
+    /** Checks the values an edge advertises, and returns the realm to join on it. */
+    private edgeRealm([transport, sessionID, realm]: unknown[]): string {
+        if (transport !== "webrtc" || typeof realm !== "string") {
+            throw new ProtocolError("Realm does not advertise a supported direct transport");
+        }
+
+        if (sessionID === this.hub.details.sessionID) {
+            throw new ProtocolError("Realm endpoint belongs to this session");
+        }
+
+        return realm;
+    }
+
     private async dial(ended: AbortSignal): Promise<WebRTCSession> {
         const controller = new AbortController();
         const abort = () => controller.abort(ended.reason);
@@ -197,13 +214,10 @@ export class ManagedPeer {
         let authenticator: ClientAuthenticator | undefined;
         let serializer: Serializer | undefined;
         try {
-            const { args } = await this.hub.call(RESOLVE).signal(signal).send();
-            if (args[0] !== "webrtc") {
-                throw new ProtocolError("Realm does not advertise a supported direct transport");
-            }
-
-            if (args[1] === this.hub.details.sessionID) {
-                throw new ProtocolError("Realm endpoint belongs to this session");
+            // The offer's answer has the discovery values too. Once an attempt has failed, look first:
+            // a missing or own edge then costs a call, not another ICE setup.
+            if (this.error) {
+                await this.resolve(signal);
             }
 
             const pending = Promise.resolve(this.options.authenticator?.());
@@ -215,18 +229,23 @@ export class ManagedPeer {
             }
 
             serializer = this.options.serializer?.();
-            const session = await WebRTCConnection.connect(this.hub, this.hub.details.realm, {
-                offerProcedure: OFFER,
-                localCandidatesTopic: OFFERER_CANDIDATES,
-                remoteCandidatesTopic: ANSWERER_CANDIDATES,
-                iceServers: this.options.iceServers ?? [{ urls: "stun:stun.l.google.com:19302" }],
-                connectTimeout: this.connectTimeout,
-                // ICE takes seconds to notice a dead path; close() shouldn't wait the default 10 on one.
-                closeTimeout: 1000,
-                authenticator,
-                serializer,
-                signal,
-            });
+            const session = await WebRTCConnection.dial(
+                this.hub,
+                // An edge that only answers is looked up.
+                async (discovery) => (discovery.length ? this.edgeRealm(discovery) : this.resolve(signal)),
+                {
+                    offerProcedure: OFFER,
+                    localCandidatesTopic: OFFERER_CANDIDATES,
+                    remoteCandidatesTopic: ANSWERER_CANDIDATES,
+                    iceServers: this.options.iceServers ?? [{ urls: "stun:stun.l.google.com:19302" }],
+                    connectTimeout: this.connectTimeout,
+                    // ICE takes seconds to notice a dead path; close() shouldn't wait the default 10 on one.
+                    closeTimeout: 1000,
+                    authenticator,
+                    serializer,
+                    signal,
+                },
+            );
             const codec = serializer;
             serializer = undefined;
             session.onDisconnect(() => codec?.free?.());
