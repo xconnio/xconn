@@ -29,8 +29,8 @@ operations use fluent `call`/`register`/`subscribe`/`publish` builders with a
 `send()` method. Async sessions also support direct awaiting. Application
 callbacks, progress and custom transport/codec adapters remain available.
 
-`App`/`Component` helpers remain optional client composition APIs. Server,
-`start_router` and in-memory router conveniences have been removed.
+`App`/`Component` helpers remain optional client composition APIs. Server
+and `start_router` conveniences have been removed.
 
 ## Installation
 
@@ -153,6 +153,75 @@ Closing the router removes its realms and closes its listeners. You can close it
 once, but any other operation on a closed router raises `RuntimeError`. Always use `with` or
 call `close()`: a router you only stop referencing keeps running, and its ports stay open.
 
+### Connect from the same process
+
+Call `connect(realm, authid, authrole)` to use the router from your own application without
+opening a port. It returns a regular `Session`:
+
+```python
+import queue
+
+from xconn import Result, Router
+
+with Router() as router:
+    router.add_realm("realm1")
+    backend = router.connect("realm1", "backend", "trusted")
+    client = router.connect("realm1", "alice", "trusted")
+
+    backend.register("greet", lambda invocation: Result([f"Hello, {invocation.args[0]}"])).send()
+    print(client.call("greet").arg("Alice").send().args)  # ['Hello, Alice']
+
+    events = queue.SimpleQueue()
+    backend.subscribe("news", events.put).send()
+    client.publish("news").arg("It works").send()
+    print(events.get().args)  # ['It works']
+
+    client.close()
+    backend.close()
+```
+
+With `AsyncRouter`, `connect()` returns an `AsyncSession`:
+
+```python
+import asyncio
+
+from xconn import AsyncRouter, Result
+
+
+async def greet(invocation):
+    return Result([f"Hello, {invocation.args[0]}"])
+
+
+async def main():
+    async with AsyncRouter() as router:
+        await router.add_realm("realm1")
+        async with (
+            await router.connect("realm1", "backend", "trusted") as backend,
+            await router.connect("realm1", "alice", "trusted") as client,
+        ):
+            await backend.register("greet", greet)
+            print((await client.call("greet").arg("Alice")).args)  # ['Hello, Alice']
+
+
+asyncio.run(main())
+```
+
+Your application chooses the `authid` and `authrole`, and the router trusts them without any
+authentication, so never take them from unverified input. The role decides what the session
+may do. A new realm has the roles `trusted` and `anonymous`, which both allow everything. A
+session with any other role is refused every operation. A refused publish raises an error only
+if you set its `acknowledge` option. Whatever its role, a local session can set the
+`forward_for` call option, which tells the callee whom it calls for, so do not pass on call
+options from unverified input either.
+
+Pass a serializer as the fourth argument to replace MessagePack. Connecting to an unknown
+realm raises `RuntimeError`. Local sessions do not support `ping()`. Closing one leaves the
+others connected, and closing the router disconnects them all and ends their pending calls.
+
+Local sessions have no [queue limits](https://github.com/xconnio/xconn/blob/main/docs/slow-consumers.md).
+Messages for a session whose handlers fall behind stay in memory until they catch up, so keep
+handlers fast or limit how much you publish.
+
 ### Accept clients
 
 Call `listen(address, transport)` to accept clients over TCP. The transport is `websocket`
@@ -196,7 +265,7 @@ with Client().connect("ws://127.0.0.1:8080", "realm1") as session:
 program does. A router can have several listeners. Closing one disconnects its clients and
 frees its port, while the others keep serving. With `AsyncRouter`, await `listen()` and
 `close()`. If you cancel `listen()`, its port may stay in use briefly, so an immediate retry
-on the same port can fail. Sessions in the same process must also connect through a listener.
+on the same port can fail.
 
 ## Progressive results
 
