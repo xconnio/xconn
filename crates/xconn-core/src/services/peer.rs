@@ -19,6 +19,11 @@ pub trait DirectConnection: Send + Sync + 'static {
         self.session().connected()
     }
 
+    /// Signal changes in usability while the session stays open.
+    fn usability(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+
     async fn close(&self);
 }
 
@@ -59,7 +64,7 @@ pub struct Status {
 /// A direct connection outlives the hub session; the peer closes once neither is left.
 pub struct ManagedConnection<C: DirectConnection> {
     hub: Session,
-    direct: Arc<Mutex<Option<Arc<C>>>>,
+    direct: watch::Receiver<Option<Arc<C>>>,
     last_error: Arc<Mutex<Option<String>>>,
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
@@ -73,8 +78,7 @@ impl<C: DirectConnection> ManagedConnection<C> {
         if !hub.connected() {
             return Err(Error::new("hub session is disconnected"));
         }
-        let direct = Arc::new(Mutex::new(None));
-        let active = direct.clone();
+        let (active, direct) = watch::channel(None);
         let last_error = Arc::new(Mutex::new(None));
         let failure = last_error.clone();
         let upstream = hub.clone();
@@ -108,13 +112,13 @@ impl<C: DirectConnection> ManagedConnection<C> {
                         connection.close().await;
                     } else {
                         failure.lock().unwrap().take();
-                        *active.lock().unwrap() = Some(connection.clone());
+                        active.send_replace(Some(connection.clone()));
                         tokio::select! {
                             biased;
                             _ = stopping.wait_for(|stop| *stop) => {},
                             _ = connection.session().wait_disconnect() => {},
                         }
-                        active.lock().unwrap().take();
+                        active.send_replace(None);
                         connection.close().await;
                         delay = policy.initial;
                     }
@@ -156,8 +160,7 @@ impl<C: DirectConnection> ManagedConnection<C> {
 
     pub fn direct(&self) -> Option<Arc<C>> {
         self.direct
-            .lock()
-            .unwrap()
+            .borrow()
             .as_ref()
             .filter(|connection| connection.usable())
             .cloned()
@@ -185,12 +188,38 @@ impl<C: DirectConnection> ManagedConnection<C> {
         }
     }
 
+    /// Wait for a different path, returning immediately if it already changed.
+    pub async fn wait_path_change(&self, previous: ConnectionPath) -> ConnectionPath {
+        let mut direct = self.direct.clone();
+        loop {
+            let mut usability = direct.borrow_and_update().as_ref().and_then(|c| c.usability());
+            if let Some(receiver) = &mut usability {
+                receiver.mark_unchanged();
+            }
+            let path = self.status().path;
+            if path != previous || path == ConnectionPath::Closed {
+                return path;
+            }
+            tokio::select! {
+                _ = self.wait_closed() => return ConnectionPath::Closed,
+                _ = direct.changed() => {},
+                _ = async {
+                    if let Some(receiver) = &mut usability {
+                        let _ = receiver.changed().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {},
+            }
+        }
+    }
+
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().unwrap().clone()
     }
 
     pub fn ensure_open(&self) -> Result<(), Error> {
-        let hub_or_direct = self.hub.connected() || self.direct.lock().unwrap().is_some();
+        let hub_or_direct = self.hub.connected() || self.direct.borrow().is_some();
         if *self.stop.borrow() || *self.done.borrow() || !hub_or_direct {
             return Err(Error::new("peer is closed"));
         }
@@ -390,7 +419,7 @@ mod tests {
     // is disconnected.
     struct Interruptible {
         session: Session,
-        usable: Arc<std::sync::atomic::AtomicBool>,
+        usable: watch::Receiver<bool>,
         closed: Arc<AtomicUsize>,
     }
 
@@ -401,7 +430,11 @@ mod tests {
         }
 
         fn usable(&self) -> bool {
-            self.usable.load(Ordering::SeqCst) && self.session.connected()
+            *self.usable.borrow() && self.session.connected()
+        }
+
+        fn usability(&self) -> Option<watch::Receiver<bool>> {
+            Some(self.usable.clone())
         }
 
         async fn close(&self) {
@@ -418,9 +451,9 @@ mod tests {
         let direct_backend = routed(&direct_router, "direct").await;
         let hub = joined(&hub_router).await;
         let direct = joined(&direct_router).await;
-        let usable = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (usable, changes) = watch::channel(true);
         let closed = Arc::new(AtomicUsize::new(0));
-        let (session, flag, counter) = (direct.clone(), usable.clone(), closed.clone());
+        let (session, flag, counter) = (direct.clone(), changes, closed.clone());
         let peer = ManagedConnection::start(
             hub.clone(),
             Arc::new(move || {
@@ -440,7 +473,17 @@ mod tests {
         until(|| peer.direct().is_some()).await;
         assert_eq!(path().await, Some(vec!["direct".into()]));
 
-        usable.store(false, Ordering::SeqCst);
+        let wait = peer.wait_path_change(ConnectionPath::Direct);
+        tokio::pin!(wait);
+        tokio::select! {
+            path = &mut wait => panic!("unexpected path: {path:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        usable.send_replace(false);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap(),
+            ConnectionPath::Routed
+        );
         assert_eq!(peer.status().path, ConnectionPath::Routed);
         assert_eq!(
             path().await,
@@ -449,7 +492,11 @@ mod tests {
         );
         assert!(direct.connected(), "the direct session is kept, to recover");
 
-        usable.store(true, Ordering::SeqCst);
+        usable.send_replace(true);
+        assert_eq!(
+            peer.wait_path_change(ConnectionPath::Routed).await,
+            ConnectionPath::Direct
+        );
         assert_eq!(peer.status().path, ConnectionPath::Direct);
         assert_eq!(path().await, Some(vec!["direct".into()]));
         assert_eq!(closed.load(Ordering::SeqCst), 0, "nothing was closed or made again");
