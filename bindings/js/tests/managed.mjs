@@ -8,13 +8,30 @@ async function until(condition, message) {
     }
 }
 
+// Records the procedures a session calls from here on.
+function recordCalls(session) {
+    const calls = [];
+    const call = session.call.bind(session);
+    session.call = (procedure) => {
+        calls.push(procedure);
+        return call(procedure);
+    };
+    return calls;
+}
+
 const path = async (peer) => (await peer.sessionFor("app.path").call("app.path").send()).args[0];
 
 async function exerciseUnadvertised(api, server) {
     const hub = await api.connect(server.ws, "realm");
+    const calls = recordCalls(hub);
     const peer = new api.ManagedPeer(hub, { iceServers: [], retryInterval: 10, maxRetryInterval: 20 });
     try {
-        await until(() => peer.directError, "a realm without an edge reported no error");
+        await until(() => calls.length > 3, "a realm without an edge was not tried again");
+        check(peer.directError, "a realm without an edge reported no error");
+        check(
+            calls.shift() === "io.xconn.peer.edge.offer" && calls.every((p) => p === "io.xconn.peer.edge.resolve"),
+            "a missing edge was offered another connection",
+        );
         check(peer.path === "routed", "a realm without an edge is not routed");
         check((await peer.sessionFor("echo").call("echo").arg(1).send()).args[0] === 1, "routed call failed");
     } finally {
@@ -123,6 +140,42 @@ async function exerciseClose(api, server) {
     await hub.close();
 }
 
+async function exerciseSignaling(api, server) {
+    const hub = await api.connect(server.ws, "edge");
+    const calls = recordCalls(hub);
+    const peer = new api.ManagedPeer(hub, { iceServers: [] });
+    try {
+        await until(() => peer.direct, "direct session was not established");
+        check(calls.join() === "io.xconn.peer.edge.offer", `a first attempt took more than an offer: ${calls}`);
+    } finally {
+        await peer.close();
+        await hub.close();
+    }
+
+    // An own edge is refused, and from then on only looked up.
+    const own = await api.connect(server.ws, "realm");
+    const { sessionID } = own.details;
+    let offers = 0;
+    await own
+        .register("io.xconn.peer.edge.offer", (inv) => {
+            offers++;
+            check(inv.args[1] === sessionID, "the offer did not name its session");
+            return new api.Result([null, "webrtc", sessionID, "realm"]);
+        })
+        .send();
+    await own.register("io.xconn.peer.edge.resolve", () => new api.Result(["webrtc", sessionID, "realm"])).send();
+    const lookups = recordCalls(own);
+    const self = new api.ManagedPeer(own, { iceServers: [], retryInterval: 10, maxRetryInterval: 20 });
+    try {
+        await until(() => lookups.length > 3, "an own edge was not tried again");
+        check(offers === 1, "an own edge was offered another connection");
+        check(/belongs to this session/.test(self.directError?.message), `wrong error: ${self.directError}`);
+    } finally {
+        await self.close();
+        await own.close();
+    }
+}
+
 async function closesPromptly(peer, message) {
     const started = Date.now();
     await peer.close();
@@ -187,6 +240,7 @@ async function exerciseListenerOrder(api, server) {
 export async function exerciseManagedPeer(api, server) {
     await exerciseUnadvertised(api, server);
     await exerciseFallback(api, server);
+    await exerciseSignaling(api, server);
     await exerciseClose(api, server);
     await exerciseStalledClose(api, server);
     await exerciseListenerOrder(api, server);
