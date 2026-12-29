@@ -1,3 +1,5 @@
+## 0.13.1
+
 ## 0.13.0
 
 - **Breaking:** direct connections now use signaling names under `io.xconn.peer.edge.`.
