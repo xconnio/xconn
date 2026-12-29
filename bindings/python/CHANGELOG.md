@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- Add `Router` and `AsyncRouter` to embed a router, serve clients from it and connect
+  sessions in memory.
+- Support authentication, roles and authorizers on embedded routers.
+
 ## 0.12.1
 
 ## 0.12.0

@@ -1,3 +1,12 @@
+## 0.13.0
+
+- **Breaking:** direct connections now use signaling names under `io.xconn.peer.edge.`.
+  Upgrade clients and edges together, and update hub permissions to match.
+- Establish direct connections with fewer signaling round trips.
+- Add `Session.enableDirect` to upgrade a connected session, and `Session.pathChanges` to
+  follow changes between routed and direct paths.
+- Add `Router` to embed a router, serve clients from it and connect sessions in memory.
+
 ## 0.12.1
 
 ## 0.12.0

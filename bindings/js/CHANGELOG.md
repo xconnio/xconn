@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+
+- **Breaking:** direct connections now use signaling names under `io.xconn.peer.edge.`.
+  Upgrade clients and edges together, and update hub permissions to match.
+
 ## 0.12.1
 
 - Add `TransportPool`, which shares a WebTransport or Yamux over WebSocket connection between sessions.
