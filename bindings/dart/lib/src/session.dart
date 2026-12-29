@@ -187,6 +187,74 @@ class Session {
     return null;
   }
 
+  Future<void> Function(Session, DirectConfig)? _startDirect;
+  Future<void>? _startingDirect;
+  final _managerReady = StreamController<void>.broadcast();
+
+  void _finishDirectSetup() {
+    unawaited(_managerReady.close());
+  }
+
+  /// Start direct negotiation using this session's client credentials by default.
+  /// Concurrent requests share one manager. Calls remain routed until it connects.
+  Future<void> enableDirect([DirectConfig config = const DirectConfig()]) {
+    if (!_connected || _closing != null) {
+      throw StateError("Session is closed");
+    }
+    final start = _startDirect;
+    if (start == null) {
+      throw UnsupportedError("Direct paths are not supported for this transport");
+    }
+    if (_cleanup.direct != null) {
+      return Future.value();
+    }
+    return _startingDirect ??= start(this, config).whenComplete(() => _startingDirect = null);
+  }
+
+  /// Emit the current path, subsequent changes, and finally [ConnectionPath.closed].
+  Stream<ConnectionPath> get pathChanges => Stream<ConnectionPath>.multi((controller) {
+    native.NativeOperation? pending;
+    StreamSubscription<void>? waiting;
+    Future<void> watch() async {
+      final direct = _cleanup.direct;
+      ConnectionPath? previous;
+      try {
+        while (_connected && direct != null && controller.hasListener) {
+          pending = native.NativeOperation(previous == null ? "webrtc_peer_status" : "webrtc_peer_path_change", {
+            "handle": direct,
+            if (previous != null) "after": previous.name,
+          });
+          final status = fields(await pending!.future);
+          previous = ConnectionPath.values.byName(status["path"] as String);
+          if (previous == ConnectionPath.closed) {
+            break;
+          }
+          controller.add(previous);
+        }
+      } on Object catch (error, stack) {
+        if (_connected && _closing == null && controller.hasListener) {
+          controller.addError(error, stack);
+        }
+      } finally {
+        if (controller.hasListener) {
+          controller.add(ConnectionPath.closed);
+          unawaited(controller.close());
+        }
+      }
+    }
+
+    controller.onCancel = () async {
+      pending?.cancel();
+      await waiting?.cancel();
+    };
+    if (_connected && _cleanup.direct == null) {
+      controller.add(ConnectionPath.routed);
+      waiting = _managerReady.stream.listen(null, onDone: watch);
+    } else {
+      unawaited(watch());
+    }
+  }).distinct();
+
   /// The path that new calls use.
   Future<ConnectionPath> path() async {
     final direct = _cleanup.direct;
@@ -262,7 +330,9 @@ class Session {
     if (session == null) {
       return;
     }
-    session._connected = false;
+    session
+      .._connected = false
+      .._finishDirectSetup();
     for (final invocation in session._invocations.values) {
       invocation.markCancelled();
     }
@@ -562,6 +632,11 @@ class _SessionCleanup {
 /// Internal bridge access for transport adapters; not exported by the public barrel.
 int nativeSessionHandle(Session session) => session._handle;
 
+/// Internal: allow an existing routed session to start its own direct manager.
+void configureDirect(Session session, Future<void> Function(Session, DirectConfig) start) {
+  session._startDirect = start;
+}
+
 /// Internal: the session owns the direct path manager and closes it before the hub.
 /// Returns false, after releasing the manager, when the session is already closing.
 Future<bool> attachDirect(Session session, int direct, HostCallbacks callbacks) async {
@@ -572,7 +647,9 @@ Future<bool> attachDirect(Session session, int direct, HostCallbacks callbacks) 
   }
   cleanup
     ..direct = direct
-    ..directCallbacks = callbacks;
+    ..directCallbacks = callbacks
+    ..directFailure = null;
+  session._finishDirectSetup();
   return true;
 }
 

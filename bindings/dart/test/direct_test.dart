@@ -28,6 +28,21 @@ void main() {
     expect(await session.path(), ConnectionPath.closed);
   }, skip: skip);
 
+  test("a live routed session upgrades once and reports path changes", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client().connect(server.addresses["ws"] as String, "edge");
+    addTearDown(session.close);
+    final changes = session.pathChanges.toList();
+    expect((await session.call("app.path").send()).args, ["routed"]);
+    const config = DirectConfig(iceServers: []);
+    await Future.wait([session.enableDirect(config), session.enableDirect(config)]);
+    await session.pathChanges.firstWhere((path) => path == ConnectionPath.direct).timeout(const Duration(seconds: 10));
+    expect((await session.call("app.path").send()).args, ["direct"]);
+    await session.close();
+    expect(await changes, [ConnectionPath.routed, ConnectionPath.direct, ConnectionPath.closed]);
+  }, skip: skip);
+
   test("a pooled direct path belongs only to the negotiating session", () async {
     final server = await TransportPeer.start();
     addTearDown(server.close);
@@ -91,6 +106,24 @@ void main() {
     }
     expect(echoed.takeBytes(), data);
     await completion;
+  }, skip: skip);
+
+  test("explicit startup failures can be retried on the routed session", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final session = await Client().connect(server.addresses["ws"] as String, "edge");
+    addTearDown(session.close);
+    const invalid = DirectConfig(
+      iceServers: [
+        {"urls": 42},
+      ],
+    );
+    await expectLater(session.enableDirect(invalid), throwsA(anything));
+    expect(await session.directError(), isNotNull);
+    expect(await session.path(), ConnectionPath.routed);
+    await session.enableDirect(const DirectConfig(iceServers: []));
+    await _waitFor(session, ConnectionPath.direct);
+    expect(await session.directError(), isNull);
   }, skip: skip);
 
   test("a direct manager that cannot start leaves the session routed", () async {
