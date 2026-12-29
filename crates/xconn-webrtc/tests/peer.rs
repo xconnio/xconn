@@ -170,6 +170,98 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
 }
 
 #[tokio::test]
+async fn missing_peer_retries_discovery_before_creating_another_offer() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let router = Router::new();
+    router.add_realm("edge", RealmConfig::default()).unwrap();
+    let endpoint = join(&router).await;
+    let caller = join(&router).await;
+    let offers = Arc::new(AtomicUsize::new(0));
+    let count = offers.clone();
+    endpoint
+        .register("io.xconn.peer.edge.offer", move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async { RpcResult::error("wamp.error.no_such_procedure") }
+        })
+        .send()
+        .await
+        .unwrap();
+    let dialer = peer::Dialer::new(
+        caller.clone(),
+        "edge",
+        Config {
+            ice_servers: vec![],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let result = dialer
+            .dial(Box::new(Codec::Cbor), Box::new(AnonymousAuthenticator::default()))
+            .await;
+        assert_eq!(
+            result.err().unwrap().application.unwrap().uri,
+            "wamp.error.no_such_procedure"
+        );
+    }
+    assert_eq!(offers.load(Ordering::Relaxed), 1);
+    caller.close().await.unwrap();
+    endpoint.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn own_endpoint_retries_discovery_before_creating_another_offer() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let router = Router::new();
+    router.add_realm("edge", RealmConfig::default()).unwrap();
+    let session = join(&router).await;
+    let capability = vec!["webrtc".into(), session.details().id().into(), "edge".into()];
+    let mut answer = vec![xconn::Value::Null];
+    answer.extend(capability.clone());
+    let offers = Arc::new(AtomicUsize::new(0));
+    let count = offers.clone();
+    session
+        .register("io.xconn.peer.edge.offer", move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let answer = answer.clone();
+            async move { RpcResult::args(answer) }
+        })
+        .send()
+        .await
+        .unwrap();
+    session
+        .register("io.xconn.peer.edge.resolve", move |_| {
+            let capability = capability.clone();
+            async move { RpcResult::args(capability) }
+        })
+        .send()
+        .await
+        .unwrap();
+    let config = Config {
+        ice_servers: vec![],
+        ..Default::default()
+    };
+    let dialer = peer::Dialer::new(session.clone(), "edge", config).unwrap();
+    for _ in 0..3 {
+        let result = dialer
+            .dial(Box::new(Codec::Cbor), Box::new(AnonymousAuthenticator::default()))
+            .await;
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "realm endpoint belongs to this session"
+        );
+    }
+    assert_eq!(offers.load(Ordering::Relaxed), 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn discovery_preserves_application_error_payloads() {
     let router = Router::new();
     router.add_realm("edge", RealmConfig::default()).unwrap();

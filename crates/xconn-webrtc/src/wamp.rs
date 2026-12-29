@@ -1,5 +1,7 @@
 //! WAMP integration uses the same connection/chunking implementation as raw data.
 mod signaling;
+#[cfg(feature = "services")]
+pub(crate) use signaling::{Destination, connect_to, resolve_peer};
 
 pub use signaling::{OfferResponse, Provider, SignalingConfig, connect, connect_with_timeouts};
 
@@ -25,6 +27,10 @@ impl xconn::services::peer::DirectConnection for WebRTCSession {
 
     fn usable(&self) -> bool {
         self.session.connected() && self.connection.is_connected()
+    }
+
+    fn usability(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.connection.connected.subscribe())
     }
 
     async fn close(&self) {
@@ -171,6 +177,18 @@ impl WebRTCSession {
         auth: Box<dyn ClientAuthenticator + Send + Sync>,
         timeouts: Timeouts,
     ) -> std::result::Result<Self, Error> {
+        Self::join_initial(connection, channel, realm, serializer, auth, timeouts, false).await
+    }
+
+    async fn join_initial(
+        connection: Connection,
+        channel: Arc<DataChannel>,
+        realm: &str,
+        serializer: Box<dyn Serializer>,
+        auth: Box<dyn ClientAuthenticator + Send + Sync>,
+        timeouts: Timeouts,
+        negotiated: bool,
+    ) -> std::result::Result<Self, Error> {
         let mut cleanup = ChannelGuard(Some(channel.clone()));
         let timeouts = timeouts.validate()?;
         let operation = async {
@@ -178,23 +196,29 @@ impl WebRTCSession {
                 .wait_open(timeouts.open_session)
                 .await
                 .map_err(|e| Error::new(e.to_string()))?;
-            let request = rs::send_handshake(&rs::Handshake::new(serializer.codec(), rs::DEFAULT_MAX_MSG_SIZE))?;
-            channel
-                .send_packet(Bytes::from(request))
-                .await
-                .map_err(|e| Error::new(e.to_string()))?;
-            let response = channel.read_packet().await.map_err(|e| Error::new(e.to_string()))?;
-            let response = rs::receive_handshake(&response)?;
+            tracing::debug!("WebRTC data channel open");
+            let send_limit = if negotiated {
+                rs::DEFAULT_MAX_MSG_SIZE
+            } else {
+                let request = rs::send_handshake(&rs::Handshake::new(serializer.codec(), rs::DEFAULT_MAX_MSG_SIZE))?;
+                channel
+                    .send_packet(Bytes::from(request))
+                    .await
+                    .map_err(|e| Error::new(e.to_string()))?;
+                let response = channel.read_packet().await.map_err(|e| Error::new(e.to_string()))?;
+                let response = rs::receive_handshake(&response)?;
 
-            if response.codec() != serializer.codec() {
-                return Err(Error::new("server selected different serializer"));
-            }
+                if response.codec() != serializer.codec() {
+                    return Err(Error::new("server selected different serializer"));
+                }
 
+                response.max_message_size()
+            };
             channel.set_receive_limit(rs::DEFAULT_MAX_MSG_SIZE).await;
             let (peer, details) = join(
                 Box::new(WampPeer {
                     channel: channel.clone(),
-                    send_limit: response.max_message_size(),
+                    send_limit,
                     #[cfg(feature = "rpc-streams")]
                     streams: Some(
                         connection
@@ -209,6 +233,7 @@ impl WebRTCSession {
                 auth,
             )
             .await?;
+            tracing::debug!("WebRTC WAMP session ready");
             let session = Session::new(details, peer, serializer.clone()).with_transport("webrtc");
             Ok(Self {
                 session,
@@ -380,7 +405,7 @@ pub async fn serve_connection_with_raw(
     connection: Connection,
     raw: Option<tokio::sync::mpsc::Sender<RawChannel>>,
 ) -> std::result::Result<(), Error> {
-    serve_connection_configured(router, connection, raw, Timeouts::default()).await
+    serve_connection_configured(router, connection, raw, Timeouts::default(), None).await
 }
 
 async fn serve_connection_configured(
@@ -388,6 +413,7 @@ async fn serve_connection_configured(
     connection: Connection,
     raw: Option<tokio::sync::mpsc::Sender<RawChannel>>,
     timeouts: Timeouts,
+    initial_codec: Option<Codec>,
 ) -> std::result::Result<(), Error> {
     let _cleanup = ConnectionGuard(Some(connection.clone()));
     let mut sessions = tokio::task::JoinSet::new();
@@ -430,6 +456,10 @@ async fn serve_connection_configured(
                             return Ok(());
                         }
 
+                        let negotiated = initial_codec.filter(|_| is_first);
+                        if negotiated.is_some() {
+                            channel.set_receive_limit(rs::DEFAULT_MAX_MSG_SIZE).await;
+                        }
                         let first = tokio::time::timeout(timeouts.handshake, channel.read_data_packet())
                             .await
                             .map_err(|_| Error::new("channel classification timeout"))?
@@ -443,13 +473,13 @@ async fn serve_connection_configured(
                             ).await;
                         }
 
-                        if is_first && let Some(codec) = Codec::from_subprotocol(channel.protocol()) {
+                        if is_first && let Some(codec) = negotiated.or_else(|| Codec::from_subprotocol(channel.protocol())) {
                             channel.unread_packet(packet).await;
                             return router
                                 .accept_notified(
                                     Box::new(WampPeer {
                                         channel: channel.clone(),
-                                        send_limit: crate::DEFAULT_MAX_MESSAGE,
+                                        send_limit: if negotiated.is_some() { rs::DEFAULT_MAX_MSG_SIZE } else { crate::DEFAULT_MAX_MESSAGE },
                                         #[cfg(feature = "rpc-streams")]
                                         streams: Some(rpc.streams.clone()),
                                     }),

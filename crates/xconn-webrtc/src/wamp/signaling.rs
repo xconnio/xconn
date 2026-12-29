@@ -1,6 +1,6 @@
 //! WAMP signaling registrations, ICE delivery and connection setup.
 use super::{
-    Connection, ConnectionGuard, DataChannel, Error, RawChannel, Router, Session, Timeouts, WebRTCSession,
+    Codec, Connection, ConnectionGuard, DataChannel, Error, RawChannel, Router, Session, Timeouts, WebRTCSession,
     serve_connection_configured,
 };
 use std::sync::Arc;
@@ -90,6 +90,20 @@ struct Answered {
     restart_token: String,
 }
 
+// Remove the candidate route on cancellation, including while building the answer.
+struct CandidateRoute {
+    id: String,
+    connections: Arc<std::sync::Mutex<std::collections::HashMap<String, Answered>>>,
+    ended: Arc<tokio::sync::watch::Sender<()>>,
+}
+
+impl Drop for CandidateRoute {
+    fn drop(&mut self) {
+        self.connections.lock().unwrap().remove(&self.id);
+        self.ended.send_replace(());
+    }
+}
+
 /// Owns provider registrations, peer connections and their worker tasks.
 pub struct Provider {
     raw: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<RawChannel>>,
@@ -120,6 +134,16 @@ impl Provider {
         config: SignalingConfig,
         timeouts: Timeouts,
     ) -> std::result::Result<Self, Error> {
+        Self::start_advertising(signaling, router, config, timeouts, None).await
+    }
+
+    pub(crate) async fn start_advertising(
+        signaling: Session,
+        router: Router,
+        config: SignalingConfig,
+        timeouts: Timeouts,
+        capability: Option<Vec<xconn::Value>>,
+    ) -> Result<Self, Error> {
         let timeouts = timeouts.validate()?;
         let connections = Arc::new(std::sync::Mutex::new(
             std::collections::HashMap::<String, Answered>::new(),
@@ -168,6 +192,7 @@ impl Provider {
                 std::collections::HashMap::new(),
                 move |context| {
                     let offers = offers.clone();
+                    let discovery = context.invocation.args.get(1).and_then(|_| capability.clone());
                     let advertise_restart = advertise_restart.load(std::sync::atomic::Ordering::Acquire);
                     let connections = stored.clone();
                     let raw = raw_tx.clone();
@@ -189,30 +214,25 @@ impl Provider {
                         if *stopped.borrow() {
                             return xconn::Result::error("wamp.error.no_such_procedure");
                         }
+                        // Reject a self-dial before allocating a peer or starting ICE.
+                        if let Some(info) = &discovery
+                            && info.get(1) == context.invocation.args.get(1)
+                        {
+                            return xconn::Result::args(
+                                std::iter::once(xconn::Value::Null).chain(info.clone()).collect(),
+                            );
+                        }
+                        let initial_codec = match context.invocation.kwargs.get("wamp_protocol") {
+                            Some(xconn::Value::Str(protocol)) => Codec::from_subprotocol(protocol),
+                            _ => None,
+                        };
                         let operation = async {
                             let connection = Connection::new(ice_servers)
                                 .await
                                 .map_err(|e| Error::new(e.to_string()))?;
                             let mut cleanup = ConnectionGuard(Some(connection.clone()));
-                            let answer =
-                                match tokio::time::timeout(timeouts.connect, connection.answer_trickle(offer)).await {
-                                    Ok(result) => result,
-                                    Err(_) => return Err(Error::new("WebRTC answer timeout")),
-                                };
-                            let answer = match answer {
-                                Ok(answer) => answer,
-                                Err(err) => {
-                                    let _ = connection.close().await;
-                                    return Err(Error::new(err.to_string()));
-                                }
-                            };
                             let request_id = uuid::Uuid::new_v4().to_string();
                             let restart_token = uuid::Uuid::new_v4().to_string();
-                            // Serialize the commit with withdrawal. No await while holding the guard.
-                            let withdrawn = offers.borrow();
-                            if *withdrawn {
-                                return Err(Error::new("provider withdrawn"));
-                            }
                             connections.lock().unwrap().insert(
                                 request_id.clone(),
                                 Answered {
@@ -220,18 +240,50 @@ impl Provider {
                                     restart_token: restart_token.clone(),
                                 },
                             );
+                            let route = CandidateRoute {
+                                id: request_id.clone(),
+                                connections,
+                                ended: ending,
+                            };
+                            // Old callers receive only the final answer. New callers can trickle
+                            // as soon as this route exists, even before set_remote finishes.
+                            let announce = async {
+                                if context.receive_progress() {
+                                    context
+                                        .send_progress(vec![request_id.clone().into()], Default::default())
+                                        .await?;
+                                }
+                                Ok::<_, Error>(())
+                            };
+                            let answer = async {
+                                tokio::time::timeout(timeouts.connect, connection.answer_trickle(offer))
+                                    .await
+                                    .map_err(|_| Error::new("WebRTC answer timeout"))?
+                                    .map_err(|error| Error::new(error.to_string()))
+                            };
+                            let (mut answer, ()) = tokio::try_join!(answer, announce)?;
+                            connection.bundle_candidates(&mut answer).await;
+                            tracing::debug!(candidates = answer.candidates.len(), "WebRTC answer ready");
+                            // Serialize the commit with withdrawal. No await while holding the guard.
+                            let withdrawn = offers.borrow();
+                            if *withdrawn {
+                                return Err(Error::new("provider withdrawn"));
+                            }
                             let serving = connection.clone();
-                            let id = request_id.clone();
-                            let peers = connections.clone();
                             workers.lock().unwrap().push(tokio::spawn(async move {
+                                let _route = route;
                                 let _cleanup = ConnectionGuard(Some(serving.clone()));
 
                                 if serving.wait_connected(timeouts.connect).await.is_ok() {
-                                    let _ = serve_connection_configured(router, serving, Some(raw), timeouts).await;
+                                    let _ = serve_connection_configured(
+                                        router,
+                                        serving,
+                                        Some(raw),
+                                        timeouts,
+                                        initial_codec,
+                                    )
+                                    .await;
                                 }
-
-                                peers.lock().unwrap().remove(&id);
-                                ending.send_replace(());
                             }));
                             let trickle = connection.clone();
                             let id = request_id.clone();
@@ -257,7 +309,22 @@ impl Provider {
                             result = operation => result,
                         };
                         match result {
-                            Ok(response) => xconn::Result::arg(response),
+                            Ok(response) => {
+                                let mut args = vec![xconn::Value::Str(response)];
+                                if let Some(info) = discovery {
+                                    args.extend(info);
+                                }
+                                match initial_codec {
+                                    Some(codec) => xconn::Result::new(
+                                        args,
+                                        std::collections::HashMap::from([(
+                                            "wamp_protocol".into(),
+                                            codec.subprotocol().into(),
+                                        )]),
+                                    ),
+                                    None => xconn::Result::args(args),
+                                }
+                            }
                             Err(_) => xconn::Result::error("wamp.error.runtime_error"),
                         }
                     }
@@ -485,10 +552,37 @@ pub async fn connect_with_timeouts(
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     timeouts: Timeouts,
 ) -> std::result::Result<WebRTCSession, Error> {
+    connect_to(signaling, config, Destination::Realm(realm), serializer, auth, timeouts).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Destination<'a> {
+    Realm(&'a str),
+    #[cfg(feature = "services")]
+    Peer(&'a str),
+}
+
+#[cfg(feature = "services")]
+pub(crate) async fn resolve_peer(hub: &Session, prefix: &str) -> Result<String, Error> {
+    let capability = hub.call(&format!("{prefix}.resolve")).send().await?;
+    if let Some(error) = capability.error {
+        return Err(Error::application(error));
+    }
+    crate::peer::peer_realm(hub, &capability.args.unwrap_or_default())
+}
+
+pub(crate) async fn connect_to(
+    signaling: &Session,
+    config: SignalingConfig,
+    destination: Destination<'_>,
+    serializer: Box<dyn Serializer>,
+    auth: Box<dyn ClientAuthenticator + Send + Sync>,
+    timeouts: Timeouts,
+) -> Result<WebRTCSession, Error> {
     let timeouts = timeouts.validate()?;
     tokio::time::timeout(
         timeouts.connect,
-        connect_inner(signaling, config, realm, serializer, auth, timeouts),
+        connect_inner(signaling, config, destination, serializer, auth, timeouts),
     )
     .await
     .map_err(|_| Error::new("WebRTC connect timeout"))?
@@ -635,94 +729,191 @@ async fn restart_ice(
     result
 }
 
+// A provider can send its request ID as progress, or only return the final answer.
+async fn exchange_offer(
+    signaling: &Session,
+    config: &SignalingConfig,
+    connection: &Connection,
+    mut offer: crate::Description,
+    destination: Destination<'_>,
+    codec: Codec,
+) -> Result<(OfferResponse, String, bool), Error> {
+    connection.bundle_candidates(&mut offer).await;
+    tracing::debug!(candidates = offer.candidates.len(), "WebRTC sending offer");
+    let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
+    let request = signaling
+        .call(&config.offer_procedure)
+        .arg(json)
+        .kwarg("wamp_protocol", codec.subprotocol());
+    let call = match destination {
+        Destination::Realm(_) => request,
+        #[cfg(feature = "services")]
+        Destination::Peer(_) => request.arg(signaling.details().id()),
+    }
+    .stream()
+    .await?;
+    let mut early_id: Option<String> = None;
+    let response = loop {
+        let response = if let Some(id) = &early_id {
+            tokio::select! {
+                biased;
+                result = call.receive() => result?,
+                candidate = connection.next_candidate() => {
+                    let candidate = candidate.ok_or_else(|| Error::new("connection closed"))?;
+                    publish_candidate(signaling, &config.local_candidates_topic, id, candidate).await?;
+                    continue;
+                }
+            }
+        } else {
+            call.receive().await?
+        }
+        .ok_or_else(|| Error::new("missing offer response"))?;
+        if !response.is_progress() {
+            break response;
+        }
+        match response.args.as_deref() {
+            Some([xconn::Value::Str(id)]) if !id.is_empty() && early_id.is_none() => early_id = Some(id.clone()),
+            _ => return Err(Error::new("invalid early signaling request ID")),
+        }
+    };
+    let negotiated = match response.kwargs.as_ref().and_then(|kwargs| kwargs.get("wamp_protocol")) {
+        None => false,
+        Some(xconn::Value::Str(protocol)) if protocol == codec.subprotocol() => true,
+        _ => return Err(Error::new("server selected different serializer")),
+    };
+    tracing::debug!(negotiated, "WebRTC answer received");
+    let args = response.args.unwrap_or_default();
+    let realm = match destination {
+        Destination::Realm(realm) => realm.to_owned(),
+        #[cfg(feature = "services")]
+        Destination::Peer(prefix) => match args.as_slice() {
+            [_] => resolve_peer(signaling, prefix).await?,
+            [_, capability @ ..] => crate::peer::peer_realm(signaling, capability)?,
+            [] => return Err(Error::new("missing offer response")),
+        },
+    };
+    let Some(xconn::Value::Str(json)) = args.first() else {
+        return Err(Error::new("invalid offer response"));
+    };
+    let response: OfferResponse = serde_json::from_str(json).map_err(|e| Error::new(e.to_string()))?;
+
+    if early_id.is_some_and(|id| id != response.request_id) {
+        return Err(Error::new("signaling request ID changed"));
+    }
+    if response.request_id.is_empty() {
+        return Err(Error::new("empty signaling request ID"));
+    }
+    Ok((response, realm, negotiated))
+}
+
 async fn connect_inner(
     signaling: &Session,
     config: SignalingConfig,
-    realm: &str,
+    destination: Destination<'_>,
     serializer: Box<dyn Serializer>,
     auth: Box<dyn ClientAuthenticator + Send + Sync>,
     timeouts: Timeouts,
 ) -> std::result::Result<WebRTCSession, Error> {
-    let connection = Connection::new(config.ice_servers.clone())
-        .await
-        .map_err(|e| Error::new(e.to_string()))?;
-    let mut cleanup = ConnectionGuard(Some(connection.clone()));
-    let local = connection
-        .open_channel("data")
-        .await
-        .map_err(|e| Error::new(e.to_string()))?;
+    tracing::debug!("WebRTC negotiation started");
+    let prepare = async {
+        let connection = Connection::new(config.ice_servers.clone())
+            .await
+            .map_err(|e| Error::new(e.to_string()))?;
+        let cleanup = ConnectionGuard(Some(connection.clone()));
+        let local = connection
+            .open_channel("data")
+            .await
+            .map_err(|e| Error::new(e.to_string()))?;
+        let offer = connection
+            .offer_trickle()
+            .await
+            .map_err(|e| Error::new(e.to_string()))?;
+        tracing::debug!("WebRTC offer ready");
+        Ok::<_, Error>((connection, cleanup, local, offer))
+    };
     let (candidates, incoming_candidates) = tokio::sync::mpsc::channel(256);
+    let queued_candidates = candidates.clone();
+    let overflow = Arc::new(tokio::sync::Notify::new());
+    let failed = overflow.clone();
+    let (sent, submitted) = tokio::sync::oneshot::channel();
+    let subscribe = async {
+        let sub = signaling
+            .subscribe(&config.remote_candidates_topic, move |event| {
+                let candidates = queued_candidates.clone();
+                let failed = failed.clone();
+
+                async move {
+                    if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
+                        let Ok(candidate) =
+                            serde_json::from_str::<crate::webrtc::peer_connection::RTCIceCandidateInit>(json)
+                        else {
+                            return;
+                        };
+                        if candidates
+                            .try_send(RemoteCandidate::Candidate(id.clone(), candidate))
+                            .is_err()
+                        {
+                            failed.notify_one();
+                        }
+                    }
+                }
+            })
+            .send_notifying(sent)
+            .await?;
+        if let Some(error) = sub.error {
+            return Err(Error::new(error.uri));
+        }
+        tracing::debug!("WebRTC candidate subscription ready");
+        Ok(SubscriptionGuard {
+            signaling: signaling.clone(),
+            id: Some(sub.subscription_id),
+        })
+    };
+    // Keep SUBSCRIBE ahead of CALL on the same session without waiting a hub RTT.
+    // Keep the guard alive until both operations succeed, or cancel on the first error.
+    let negotiate = async {
+        let (connection, cleanup, local, offer) = prepare.await?;
+        submitted
+            .await
+            .map_err(|_| Error::new("candidate subscription was not sent"))?;
+        let answer = exchange_offer(signaling, &config, &connection, offer, destination, serializer.codec()).await;
+        #[cfg(feature = "services")]
+        if let (Destination::Peer(prefix), Err(error)) = (destination, &answer)
+            && error
+                .application
+                .as_ref()
+                .is_some_and(|app| app.uri == "wamp.error.no_such_procedure")
+        {
+            // An endpoint may provide discovery but no offer handler. Preserve its error payload.
+            resolve_peer(signaling, prefix).await?;
+        }
+        let (response, realm, negotiated) = answer?;
+        Ok::<_, Error>((connection, cleanup, local, response, realm, negotiated))
+    };
+    let (subscription, (connection, mut cleanup, local, response, realm, negotiated)) =
+        tokio::try_join!(subscribe, negotiate)?;
     let candidate_connection = connection.clone();
     let candidate_task = TaskGuard(Some(tokio::spawn(async move {
         let sink = candidate_connection.clone();
-        let result = apply_remote_candidates(incoming_candidates, move |candidate| {
+        let apply = apply_remote_candidates(incoming_candidates, move |candidate| {
             let sink = sink.clone();
             async move {
                 sink.add_candidate(candidate)
                     .await
                     .map_err(|error| Error::new(error.to_string()))
             }
-        })
-        .await;
+        });
+        let result = tokio::select! {
+            _ = overflow.notified() => Err(Error::new("too many signaling candidates")),
+            result = apply => result,
+        };
         if result.is_err() {
             let _ = candidate_connection.close().await;
         }
     })));
-    let queued_candidates = candidates.clone();
-    let remote = connection.clone();
-    let sub = signaling
-        .subscribe(&config.remote_candidates_topic, move |event| {
-            let candidates = queued_candidates.clone();
-            let remote = remote.clone();
-            async move {
-                if let [xconn::Value::Str(id), xconn::Value::Str(json), ..] = event.args.as_slice() {
-                    let Ok(candidate) =
-                        serde_json::from_str::<crate::webrtc::peer_connection::RTCIceCandidateInit>(json)
-                    else {
-                        return;
-                    };
-                    if candidates
-                        .try_send(RemoteCandidate::Candidate(id.clone(), candidate))
-                        .is_err()
-                    {
-                        let _ = remote.close().await;
-                    }
-                }
-            }
-        })
-        .send()
-        .await?;
-    if let Some(error) = sub.error {
-        let _ = connection.close().await;
-        return Err(Error::new(error.uri));
-    }
 
-    let subscription = SubscriptionGuard {
-        signaling: signaling.clone(),
-        id: Some(sub.subscription_id),
-    };
     let mut publisher_task = TaskGuard(None);
     let operation = async {
-        let offer = connection
-            .offer_trickle()
-            .await
-            .map_err(|e| Error::new(e.to_string()))?;
-        let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
-        let response = signaling.call(&config.offer_procedure).arg(json).send().await?;
-        if let Some(error) = response.error {
-            return Err(Error::new(error.uri));
-        }
-
-        let args = response.args.unwrap_or_default();
-        let Some(xconn::Value::Str(json)) = args.first() else {
-            return Err(Error::new("invalid offer response"));
-        };
-        let response: OfferResponse = serde_json::from_str(json).map_err(|e| Error::new(e.to_string()))?;
-
-        if response.request_id.is_empty() {
-            return Err(Error::new("empty signaling request ID"));
-        }
-
         connection
             .set_remote(response.answer)
             .await
@@ -744,7 +935,16 @@ async fn connect_inner(
             response.restart_token,
             timeouts,
         )));
-        WebRTCSession::join_with_timeouts(connection.clone(), local, realm, serializer, auth, timeouts).await
+        WebRTCSession::join_initial(
+            connection.clone(),
+            local,
+            &realm,
+            serializer,
+            auth,
+            timeouts,
+            negotiated,
+        )
+        .await
     };
     let result = operation.await;
 
@@ -981,6 +1181,91 @@ mod restart_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[cfg(feature = "services")]
+    #[tokio::test]
+    async fn named_offer_discovers_the_realm_without_a_resolve_call() {
+        let hub = Router::new();
+        hub.add_realm("hub", RealmConfig::default()).unwrap();
+        let endpoint = hub.connect("hub", Box::new(Codec::Json), auth()).await.unwrap();
+        let caller = hub.connect("hub", Box::new(Codec::Json), auth()).await.unwrap();
+        let router = Router::new();
+        router.add_realm("target", RealmConfig::default()).unwrap();
+        let info = vec!["webrtc".into(), Value::Int(endpoint.details().id()), "target".into()];
+        // Deliberately register no discovery procedure.
+        let provider = Provider::start_advertising(
+            endpoint,
+            router,
+            config("to-provider", "to-client"),
+            Timeouts::default(),
+            Some(info),
+        )
+        .await
+        .unwrap();
+        let session = connect_to(
+            &caller,
+            config("to-client", "to-provider"),
+            Destination::Peer("missing"),
+            Box::new(Codec::Cbor),
+            auth(),
+            Timeouts::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.details().realm(), "target");
+        let extra = session
+            .open_session("target", Box::new(Codec::Json), auth())
+            .await
+            .unwrap();
+        extra.close().await.unwrap();
+        session.close().await.unwrap();
+        provider.close().await;
+    }
+
+    #[tokio::test]
+    async fn progressive_offer_announces_the_candidate_route_before_the_answer() {
+        let signaling = Router::new();
+        signaling.add_realm("signal", RealmConfig::default()).unwrap();
+        let endpoint = signaling
+            .connect("signal", Box::new(Codec::Json), auth())
+            .await
+            .unwrap();
+        let caller = signaling
+            .connect("signal", Box::new(Codec::Json), auth())
+            .await
+            .unwrap();
+        let provider = Provider::start(endpoint, Router::new(), config("to-provider", "to-client"))
+            .await
+            .unwrap();
+        let offerer = Connection::new(vec![]).await.unwrap();
+        let _channel = offerer.open_channel("data").await.unwrap();
+        let offer = serde_json::to_string(&offerer.offer_trickle().await.unwrap()).unwrap();
+        let call = caller
+            .call("offer")
+            .arg(offer)
+            .kwarg("wamp_protocol", "wamp.2.json")
+            .stream()
+            .await
+            .unwrap();
+        let progress = call.receive().await.unwrap().unwrap();
+        assert!(progress.is_progress());
+        let Some([Value::Str(id)]) = progress.args.as_deref() else {
+            panic!("expected the candidate route");
+        };
+        assert!(provider.connections.lock().unwrap().contains_key(id));
+        let result = call.receive().await.unwrap().unwrap();
+        assert!(!result.is_progress());
+        assert_eq!(
+            result.kwargs.unwrap()["wamp_protocol"],
+            Value::Str("wamp.2.json".into())
+        );
+        let Some([Value::Str(json)]) = result.args.as_deref() else {
+            panic!("expected the final answer");
+        };
+        assert_eq!(serde_json::from_str::<OfferResponse>(json).unwrap().request_id, *id);
+        offerer.close().await.unwrap();
+        provider.close().await;
     }
 
     #[tokio::test]
