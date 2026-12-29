@@ -23,8 +23,9 @@ Future<void> main() async {
 }
 ```
 
-Dart has no Router, Server or in-memory router session helpers. Use a Rust/Go or
-external WAMP router. Client operations use fluent `call`/`register`/`subscribe`/`publish`
+You can create an [embedded router](#embedded-router) and manage its realms. Dart has no
+Server or in-memory router session helpers, so clients need a Rust/Go or external WAMP
+router. Client operations use fluent `call`/`register`/`subscribe`/`publish`
 builders and `send()`. Progressive calls/results and application callbacks are
 supported. Custom `BaseSession` implementations and the `Peer`-backed `PeerBaseSession`
 adapter remain available. Import custom authenticator interfaces from
@@ -120,6 +121,43 @@ type for handler replies, progressive results and completed calls.
 Progressive RPCs use the fluent `stream()` terminal (`Stream()`/`StreamContext()` in Go).
 See the [cross-language streaming API](https://github.com/xconnio/xconn/blob/main/docs/streaming.md) for examples and lifecycle rules.
 
+## Embedded router
+
+Create a router inside your process and manage its realms:
+
+```dart
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final router = Router();
+
+  try {
+    await router.addRealm("realm1", meta: true, discloseCaller: true, disclosePublisher: true);
+    await router.addAlias("realm1", "main");
+    print(await router.hasRealm("main")); // true
+    await router.removeRealm("main");
+  } finally {
+    await router.close();
+  }
+}
+```
+
+`meta` enables the realm's session meta procedures and events. `discloseCaller` and
+`disclosePublisher` tell callees and subscribers the session ID, authid and authrole of
+each caller and publisher, plus the public key of a caller that used cryptosign. All three
+are off by default.
+
+An alias is another name for the same realm. Removing one name disconnects the realm's
+sessions and leaves the other names in place. Adding a name that is in use, or removing
+or aliasing an unknown realm, throws `ProtocolError`.
+
+Closing the router removes its realms. You can close it more than once, but any other
+operation on a closed router throws `StateError`. The Dart API cannot yet open listeners
+or connect sessions to an embedded router.
+
+Flutter also has a class named `Router`. If a file uses both, import XConn with a prefix,
+such as `import "package:xconn/xconn.dart" as xconn;`, and create an `xconn.Router()`.
+
 ## Progressive results
 
 ```dart
@@ -203,7 +241,7 @@ ICE servers and connection/open/handshake deadlines are configurable. Rust owns
 signaling, trickle ICE and chunk framing. WAMP sessions and raw channels share a
 connection; closing one session leaves its siblings open. Raw `send`/`receive`
 preserve strings versus bytes; `writeMessage`/`readMessage` use ordered, reliable
-chunk framing. The Dart binding is client-only.
+chunk framing.
 
 ## Reusing a host native build
 

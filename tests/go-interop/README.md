@@ -22,7 +22,7 @@ the Rust interoperability tests against that binary.
 Tests cover bidirectional WebSocket/RawSocket RPC and authentication across three
 codecs, PubSub, progressive inputs/results, cancellation/disconnect cleanup, QUIC,
 WebTransport, WebRTC and the standalone Rust router. Python/Dart test clients
-also use this fixture. The Dart package exposes no router/server APIs.
+also use this fixture. The Dart package exposes no server APIs.
 
 The Rust router accepts dotted wildcards such as `suite..item`. The pinned Go
 router uses different wildcard rules, so tests against it use a literal topic
