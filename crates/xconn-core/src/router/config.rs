@@ -79,9 +79,11 @@ impl<'a> AuthorizationRequest<'a> {
     }
 
     pub(super) fn allowed_by(&self, roles: &HashMap<String, Vec<Permission>>, role: &str) -> bool {
-        roles
-            .get(role)
-            .is_some_and(|rules| rules.iter().any(|p| p.allows(self.action, self.uri)))
+        roles.get(role).is_some_and(|rules| {
+            rules
+                .iter()
+                .any(|p| p.allows_pattern(self.action, self.uri, self.matching))
+        })
     }
 
     /// The original message, for policies that inspect options or arguments.
