@@ -16,7 +16,7 @@ use xconn::{
     quic_webtransport::{self, Identity},
     rawsocket::{BoxStream, RawSocketPeer},
     router::Router,
-    server::{WebSocketConnection, accept_websocket, websocket_protocols_for},
+    server::{WebSocketConnection, accept_next, accept_websocket, websocket_protocols_for},
     webtransport::{self, ServedCertificate},
 };
 
@@ -378,7 +378,7 @@ impl StreamListener {
                     Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
                     (handshake, incoming) = async {
                         let permit = handshakes.clone().acquire_owned().await.unwrap();
-                        (permit, socket.accept().await)
+                        (permit, accept_next(|| socket.accept()).await)
                     } => {
                         let stream = match incoming {
                             Ok(stream) => stream,

@@ -67,7 +67,7 @@ impl CertHashServer {
             loop {
                 tokio::select! {
                     Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
-                    incoming = socket.accept(), if handlers.len() < 64 => {
+                    incoming = xconn::server::accept_next(|| socket.accept()), if handlers.len() < 64 => {
                         let (stream, _) = match incoming {
                             Ok(incoming) => incoming,
                             Err(error) => {

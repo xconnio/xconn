@@ -3385,3 +3385,60 @@ async fn cluster_commands_manage_a_live_deployment() {
     }
     panic!("replica never acknowledged rollback");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listeners_survive_descriptor_exhaustion() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (kind, request, answer) in [
+        ("RawSocket", &b"\x7f\xf1\0\0"[..], &b"\x7f"[..]),
+        (
+            "cert-hash",
+            b"GET /wt-cert-hash HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"HTTP/1.1 200",
+        ),
+    ] {
+        let files = Files::new();
+        let path = files.config("rawsocket", "json");
+        let webtransport = "  webtransport:\n    address: 127.0.0.1:0\n    cert_hash_address: 127.0.0.1:0\nrealms:";
+        let text = std::fs::read_to_string(&path).unwrap().replace("realms:", webtransport);
+        std::fs::write(&path, text).unwrap();
+        let (_child, mut logs) = spawn_logged(
+            tokio::process::Command::new("sh")
+                .args(["-c", "ulimit -n 64 && exec \"$0\" serve --config \"$1\""])
+                .arg(env!("CARGO_BIN_EXE_xconn"))
+                .arg(&path),
+        );
+        let mut address = None;
+        loop {
+            let line = next_router_log(&mut logs).await;
+            if line.contains(" INFO Router ready (config ") {
+                break;
+            }
+            if let Some((_, endpoint)) = listener_address(&line).filter(|(found, _)| *found == kind) {
+                let url = url::Url::parse(endpoint).unwrap();
+                address = Some((url.host_str().unwrap().to_owned(), url.port().unwrap()));
+            }
+        }
+        let address = address.unwrap();
+
+        let mut held = Vec::new();
+        for _ in 0..80 {
+            held.push(tokio::net::TcpStream::connect(&address).await.unwrap());
+        }
+        while !next_router_log(&mut logs).await.contains("Too many open files") {}
+        drop(held);
+
+        let mut received = vec![0; answer.len()];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut stream = tokio::net::TcpStream::connect(&address).await?;
+            stream.write_all(request).await?;
+            stream.read_exact(&mut received).await
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{kind} listener did not answer"))
+        .unwrap_or_else(|error| panic!("{kind} listener stopped: {error}"));
+        assert_eq!(received, answer);
+    }
+}

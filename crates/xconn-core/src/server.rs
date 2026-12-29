@@ -16,6 +16,46 @@ pub(crate) async fn ended(mut accepting: watch::Receiver<()>) {
     while accepting.changed().await.is_ok() {}
 }
 
+/// Whether the system lacked descriptors or buffers for a connection. The listener itself still works.
+fn exhausted(error: &std::io::Error) -> bool {
+    #[cfg(not(windows))]
+    let codes = [23, 24, 55, 105]; // ENFILE, EMFILE, and ENOBUFS on Apple systems and Linux.
+    #[cfg(windows)]
+    let codes = [10024, 10055]; // WSAEMFILE and WSAENOBUFS.
+    error.kind() == std::io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
+/// Whether only the incoming connection failed. Linux also reports its pending network errors.
+fn connection_failed(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // ENONET, EPROTO, ENOPROTOOPT, EOPNOTSUPP and EHOSTDOWN, which have no error kind of their own.
+    if matches!(error.raw_os_error(), Some(64 | 71 | 92 | 95 | 112)) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        ConnectionAborted | ConnectionReset | HostUnreachable | Interrupted | NetworkDown | NetworkUnreachable
+    )
+}
+
+/// Accept the next connection, and return an error only if the listener's socket failed.
+pub async fn accept_next<T, F: Future<Output = std::io::Result<T>>>(
+    mut accept: impl FnMut() -> F,
+) -> std::io::Result<T> {
+    loop {
+        match accept().await {
+            Err(error) if connection_failed(&error) => {}
+            Err(error) if exhausted(&error) => {
+                tracing::warn!("listener: {error}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Default number of concurrent handshakes per TCP listener.
 pub const MAX_PENDING_HANDSHAKES: usize = 1024;
 
@@ -220,7 +260,7 @@ impl Server {
                     Some(_) = connections.join_next(), if !connections.is_empty() => {}
                     (permit, incoming) = async {
                         let permit = handshakes.clone().acquire_owned().await.unwrap();
-                        (permit, listener.accept().await)
+                        (permit, accept_next(|| listener.accept()).await)
                     } => {
                         let Ok((stream, _)) = incoming else { break };
                         let _ = stream.set_nodelay(true);
@@ -381,7 +421,7 @@ impl UnixServer {
                 tokio::select! {
                     _ = stopped.wait_for(|value| *value) => break,
                     Some(_) = connections.join_next(), if !connections.is_empty() => {},
-                    incoming = listener.accept() => {
+                    incoming = accept_next(|| listener.accept()) => {
                         let Ok((stream, _)) = incoming else {
                             break;
                         };
