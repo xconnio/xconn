@@ -1,7 +1,7 @@
 use super::rawsocket::{BoxStream, RawSocketPeer};
 use crate::{
     Error,
-    peer::Peer,
+    peer::TransportPeer,
     router::{Router, SessionTransport},
 };
 use std::time::Duration;
@@ -14,11 +14,11 @@ pub struct AuthenticatedStream {
     pub session: wampproto::types::SessionDetails,
 }
 
-fn framed(stream: BoxStream) -> Box<dyn Peer> {
+fn framed(stream: BoxStream) -> Box<dyn TransportPeer> {
     RawSocketPeer::from_stream(stream, MAX_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH)
 }
 
-pub(crate) async fn client_handshake(mut stream: BoxStream, codec: Codec) -> Result<Box<dyn Peer>, Error> {
+pub(crate) async fn client_handshake(mut stream: BoxStream, codec: Codec) -> Result<Box<dyn TransportPeer>, Error> {
     stream
         .write_all(&[0, codec.id()])
         .await

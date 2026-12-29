@@ -267,7 +267,7 @@ impl Realm {
 
 pub(super) async fn write(
     mut incoming: mpsc::UnboundedReceiver<Outgoing>,
-    output_peer: Arc<dyn Peer>,
+    output_peer: Arc<dyn TransportPeer>,
     output_serializer: Box<dyn Serializer>,
     writer_state: Arc<QueueState>,
     write_deadline: Option<Duration>,
@@ -351,7 +351,7 @@ pub(super) async fn write(
 
 /// Write `batch` to `peer`. On timeout, mark the client as a slow consumer and fail the write.
 async fn write_within(
-    peer: &dyn Peer,
+    peer: &dyn TransportPeer,
     batch: Vec<Vec<u8>>,
     deadline: Option<Duration>,
     state: &QueueState,

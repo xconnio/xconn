@@ -112,6 +112,10 @@ mimalloc.workspace = true
 tokio = { workspace = true, features = ["io-std", "process", "rt-multi-thread", "signal", "test-util"] }
 
 [[example]]
+name = "peer"
+required-features = ["services", "webrtc"]
+
+[[example]]
 name = "discovery"
 required-features = ["services"]
 

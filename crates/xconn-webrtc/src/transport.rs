@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use rtc::peer_connection::configuration::RTCOfferOptions;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -8,7 +9,7 @@ use webrtc::{
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
         RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
-        RTCSessionDescription, SettingEngineBuilder,
+        RTCSdpType, RTCSessionDescription, SettingEngineBuilder,
     },
 };
 
@@ -448,6 +449,7 @@ pub struct Connection {
 
 #[derive(Default)]
 struct RemoteCandidates {
+    restart: Option<Box<RTCSessionDescription>>,
     ready: bool,
     pending: Vec<RTCIceCandidateInit>,
 }
@@ -707,30 +709,32 @@ impl Connection {
         })
     }
 
-    /// Restart ICE after a network change; signal the offer like `offer_trickle` and apply
-    /// the answer with `set_remote`. Remote candidates wait for that answer.
+    /// Stage a restart. Apply the answer with `set_remote`, or discard the offer
+    /// with `abort_restart` if signaling fails.
     pub async fn restart_offer(&self) -> std::result::Result<Description, Error> {
-        self.remote.lock().await.ready = false;
-        let result = async {
-            self.peer.restart_ice().await?;
-            let offer = self.peer.create_offer(None).await?;
-            self.local_trickle(offer).await
-        }
-        .await;
-        if result.is_err() {
-            self.abort_restart().await;
-        }
-        result
+        let mut remote = self.remote.lock().await;
+        // restart_ice() wakes the socket driver immediately. The offer option
+        // defers rebinding and changing live credentials until set_local_description.
+        let description = self
+            .peer
+            .create_offer(Some(RTCOfferOptions { ice_restart: true }))
+            .await?;
+        remote.restart = Some(Box::new(description.clone()));
+        remote.ready = false;
+        Ok(Description {
+            candidates: Vec::new(),
+            description,
+        })
     }
 
-    /// Accept remote candidates again after a restart that got no answer.
+    /// Discard a staged offer without changing the current ICE path.
     pub async fn abort_restart(&self) {
         let mut remote = self.remote.lock().await;
         if !remote.ready {
+            remote.restart = None;
+            // Candidates sent with a lost answer belong to the abandoned generation.
+            remote.pending.clear();
             remote.ready = true;
-            for candidate in std::mem::take(&mut remote.pending) {
-                let _ = self.peer.add_ice_candidate(candidate).await;
-            }
         }
     }
 
@@ -767,6 +771,31 @@ impl Connection {
 
     pub async fn set_remote(&self, description: Description) -> std::result::Result<(), Error> {
         let mut remote = self.remote.lock().await;
+        if remote.restart.is_some() {
+            if description.description.sdp_type != RTCSdpType::Answer {
+                return Err(Error("expected an ICE restart answer".into()));
+            }
+            // SDP parsing alone accepts a rejected data channel or missing ICE
+            // credentials. Check both before committing the staged generation.
+            let sdp = description.description.unmarshal()?;
+            let data = sdp
+                .media_descriptions
+                .iter()
+                .find(|m| m.media_name.media == "application" && m.media_name.port.value > 0)
+                .ok_or_else(|| Error("ICE restart answer rejected the data channel".into()))?;
+            for key in ["ice-ufrag", "ice-pwd"] {
+                if data
+                    .attribute(key)
+                    .flatten()
+                    .or_else(|| sdp.attribute(key).map(String::as_str))
+                    .is_none_or(str::is_empty)
+                {
+                    return Err(Error(format!("ICE restart answer is missing {key}")));
+                }
+            }
+            let offer = remote.restart.take().unwrap();
+            self.peer.set_local_description(*offer).await?;
+        }
         self.peer.set_remote_description(description.description).await?;
 
         for candidate in description.candidates.into_iter().chain(remote.pending.drain(..)) {

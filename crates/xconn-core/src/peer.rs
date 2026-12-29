@@ -13,7 +13,7 @@ pub type StreamOpener =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<super::rawsocket::BoxStream, Error>> + Send>> + Send + Sync>;
 
 #[async_trait]
-pub trait Peer: Debug + Send + Sync {
+pub trait TransportPeer: Debug + Send + Sync {
     /// Maximum encoded message size the remote peer accepts, if known.
     fn send_limit(&self) -> usize {
         usize::MAX
@@ -89,12 +89,12 @@ pub struct MemoryPeer {
 }
 
 impl MemoryPeer {
-    pub fn pair(capacity: usize) -> (Box<dyn Peer>, Box<dyn Peer>) {
+    pub fn pair(capacity: usize) -> (Box<dyn TransportPeer>, Box<dyn TransportPeer>) {
         let (a, b) = Self::channels(capacity);
         (Box::new(a), Box::new(b))
     }
 
-    pub(crate) fn routed_pair(capacity: usize) -> (Box<dyn Peer>, Box<dyn Peer>) {
+    pub(crate) fn routed_pair(capacity: usize) -> (Box<dyn TransportPeer>, Box<dyn TransportPeer>) {
         let (a, b) = Self::channels(capacity);
         #[cfg(feature = "rpc-streams")]
         let (a, b) = {
@@ -153,7 +153,7 @@ impl MemoryPeer {
 }
 
 #[async_trait]
-impl Peer for MemoryPeer {
+impl TransportPeer for MemoryPeer {
     #[cfg(feature = "rpc-streams")]
     fn streams(&self) -> Option<Arc<Streams>> {
         self.streams.clone()

@@ -330,6 +330,29 @@ async fn ice_restart_keeps_channels_open() {
         let before = ice_ufrag(&a.peer.local_description().await.unwrap());
         let old_path = selected_path(&a).await.unwrap();
 
+        // A dropped offer must leave the working socket pair and channels intact.
+        let unanswered = a.restart_offer().await.unwrap();
+        assert_ne!(ice_ufrag(&unanswered.description), before);
+        assert!(a.peer.pending_local_description().await.is_none());
+        // An offer in place of an answer cannot commit the staged restart.
+        assert!(a.set_remote(unanswered.clone()).await.is_err());
+        let mut invalid = unanswered;
+        invalid.description.sdp_type = xconn_webrtc::webrtc::peer_connection::RTCSdpType::Answer;
+        invalid.description.sdp = invalid.description.sdp.replace("a=ice-pwd:", "a=missing:");
+        assert!(a.set_remote(invalid).await.is_err());
+        assert!(a.peer.pending_local_description().await.is_none());
+        a.abort_restart().await;
+        assert_eq!(selected_path(&a).await, Some(old_path));
+        local.write_message(b"still connected").await.unwrap();
+        assert_eq!(remote.read_message().await.unwrap(), b"still connected");
+
+        // The provider applied the second offer but its answer never reached us.
+        let lost = a.restart_offer().await.unwrap();
+        let _ = b.answer_trickle(lost).await.unwrap();
+        a.abort_restart().await;
+        assert_eq!(ice_ufrag(&a.peer.local_description().await.unwrap()), before);
+        assert!(a.peer.pending_local_description().await.is_none());
+
         let offer = a.restart_offer().await.unwrap();
         assert_ne!(ice_ufrag(&offer.description), before, "a restart uses new credentials");
         let answer = b.answer_trickle(offer).await.unwrap();

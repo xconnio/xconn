@@ -259,7 +259,7 @@ impl ForeignPeer {
 }
 
 #[async_trait::async_trait]
-impl xconn::peer::Peer for ForeignPeer {
+impl xconn::peer::TransportPeer for ForeignPeer {
     async fn read(&self) -> std::result::Result<Vec<u8>, xconn::Error> {
         match self.call("peer_read", Value::Null).await? {
             Value::Bytes(bytes) => Ok(bytes.0),
@@ -279,10 +279,10 @@ impl xconn::peer::Peer for ForeignPeer {
 }
 
 #[derive(Debug)]
-pub(super) struct SharedPeer(pub(super) Arc<dyn xconn::peer::Peer>);
+pub(super) struct SharedPeer(pub(super) Arc<dyn xconn::peer::TransportPeer>);
 
 #[async_trait::async_trait]
-impl xconn::peer::Peer for SharedPeer {
+impl xconn::peer::TransportPeer for SharedPeer {
     #[cfg(feature = "rpc-streams")]
     fn streams(&self) -> Option<Arc<xconn::peer::Streams>> {
         self.0.streams()

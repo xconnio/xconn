@@ -339,17 +339,17 @@ async fn an_early_bridged_result_does_not_reinvoke_for_queued_input_chunks() {
     use tokio::sync::Notify;
     use xconn_core::{
         Error, StreamOptions,
-        {peer::Peer, session::Session},
+        {peer::TransportPeer, session::Session},
     };
 
     #[derive(Debug)]
     struct FinalReplyGate {
-        peer: Box<dyn Peer>,
+        peer: Box<dyn TransportPeer>,
         blocked: Arc<Notify>,
         release: tokio::sync::watch::Receiver<bool>,
     }
     #[async_trait::async_trait]
-    impl Peer for FinalReplyGate {
+    impl TransportPeer for FinalReplyGate {
         async fn read(&self) -> Result<Vec<u8>, Error> {
             self.peer.read().await
         }
@@ -554,12 +554,12 @@ async fn cancelled_close_releases_all_discovery_procedures() {
 
 #[tokio::test]
 async fn closing_a_bridge_closes_caller_sessions_concurrently() {
-    use xconn_core::{Error, peer::Peer, services::bridge::SessionFactory, session::Session};
+    use xconn_core::{Error, peer::TransportPeer, services::bridge::SessionFactory, session::Session};
 
     #[derive(Debug)]
-    struct SlowClose(Box<dyn Peer>);
+    struct SlowClose(Box<dyn TransportPeer>);
     #[async_trait::async_trait]
-    impl Peer for SlowClose {
+    impl TransportPeer for SlowClose {
         async fn read(&self) -> Result<Vec<u8>, Error> {
             self.0.read().await
         }

@@ -141,8 +141,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .send()
             .await?;
     }
-    let endpoint = xconn_webrtc::peer::Endpoint::expose(
+    let endpoint = xconn_webrtc::peer::Endpoint::for_router(
         upstream.clone(),
+        "edge",
         edge.clone(),
         xconn_webrtc::peer::Config {
             ice_servers: vec![],

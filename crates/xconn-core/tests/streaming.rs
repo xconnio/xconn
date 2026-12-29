@@ -374,7 +374,7 @@ async fn progressive_inputs_and_results_are_independent() {
 
 #[tokio::test]
 async fn concurrent_call_ids_follow_wire_order() {
-    use xconn_core::{Error, SessionDetails, peer::Peer};
+    use xconn_core::{Error, SessionDetails, peer::TransportPeer};
     #[derive(Debug)]
     struct DelayedPeer {
         entered: Arc<tokio::sync::Notify>,
@@ -382,7 +382,7 @@ async fn concurrent_call_ids_follow_wire_order() {
         written: tokio::sync::mpsc::UnboundedSender<i64>,
     }
     #[async_trait::async_trait]
-    impl Peer for DelayedPeer {
+    impl TransportPeer for DelayedPeer {
         async fn read(&self) -> Result<Vec<u8>, Error> {
             std::future::pending().await
         }

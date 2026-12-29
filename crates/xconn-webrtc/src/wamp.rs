@@ -12,7 +12,7 @@ use xconn::{
     wampproto::{
         authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec, transports::rawsocket as rs,
     },
-    {joiner::join, peer::Peer, router::Router, session::Session},
+    {joiner::join, peer::TransportPeer, router::Router, session::Session},
 };
 
 // The manager owns the complete direct connection, not only its WAMP channel.
@@ -99,7 +99,7 @@ struct WampPeer {
 }
 
 #[async_trait]
-impl Peer for WampPeer {
+impl TransportPeer for WampPeer {
     #[cfg(feature = "rpc-streams")]
     fn streams(&self) -> Option<Arc<xconn::peer::Streams>> {
         self.streams.clone()
@@ -142,6 +142,17 @@ impl std::ops::Deref for WebRTCSession {
 }
 
 impl WebRTCSession {
+    /// Dedicate this connection to one WAMP session, including its RPC streams.
+    #[cfg(feature = "services")]
+    pub(crate) fn into_session(self) -> Session {
+        // Retaining a Session clone here would keep its receive task alive after drop.
+        tokio::spawn(async move {
+            self.channel.closed().await;
+            let _ = self.connection.close().await;
+        });
+        self.session
+    }
+
     pub async fn join(
         connection: Connection,
         channel: Arc<DataChannel>,

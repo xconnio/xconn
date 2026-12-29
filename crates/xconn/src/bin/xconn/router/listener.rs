@@ -229,7 +229,7 @@ impl Listener {
 
 enum Established {
     Yamux(BoxStream, Vec<Codec>),
-    Session(Box<dyn xconn::peer::Peer>, Codec),
+    Session(Box<dyn xconn::peer::TransportPeer>, Codec),
     /// An HTTP request for a WebTransport certificate fingerprint, already answered.
     Answered,
 }

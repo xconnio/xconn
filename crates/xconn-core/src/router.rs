@@ -1,7 +1,7 @@
 //! Async realm runtime. WAMP routing and authentication are delegated to wampproto.
 use super::{
     guard::{self, Access, Guard, Guards, PendingRequest},
-    peer::Peer,
+    peer::TransportPeer,
     probe::Probes,
 };
 use crate::{Error, Serializer};

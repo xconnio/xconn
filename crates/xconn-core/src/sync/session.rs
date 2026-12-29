@@ -126,7 +126,7 @@ impl Session {
         struct Adapter(std::sync::Arc<dyn super::peer::Peer>);
 
         #[async_trait::async_trait]
-        impl crate::peer::Peer for Adapter {
+        impl crate::peer::TransportPeer for Adapter {
             async fn read(&self) -> Result<Vec<u8>, Error> {
                 let peer = self.0.clone();
                 tokio::task::spawn_blocking(move || peer.read())

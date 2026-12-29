@@ -25,8 +25,9 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             let connect: xconn::services::peer::Connector<ManagedDirect> = Arc::new(move || {
                 let (hub, options, fields) = (hub.clone(), options.clone(), f.clone());
                 Box::pin(async move {
-                    let session = xconn_webrtc::peer::connect_once(
+                    let session = xconn_webrtc::peer::dial(
                         &hub.session,
+                        "edge",
                         &options,
                         codec(&fields).map_err(xconn::Error::new)?,
                         authenticator(&fields).map_err(xconn::Error::new)?,
@@ -43,7 +44,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 })
             });
             let hub = get_session(hub_handle)?;
-            let manager = xconn::services::peer::Peer::start(hub.session.clone(), connect, policy)
+            let manager = xconn::services::peer::ManagedConnection::start(hub.session.clone(), connect, policy)
                 .map_err(|error| error.to_string())?;
             *hub.direct.lock().unwrap() = Some(manager.closed());
             Ok(Output::resource(
@@ -113,9 +114,10 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
             if let Some(authentication) = server_authentication(&f)? {
                 router = router.with_authentication(authentication);
             }
-            let endpoint = xconn_webrtc::peer::Endpoint::expose(signaling.session.clone(), router, peer_config(&f)?)
-                .await
-                .map_err(|error| error.to_string())?;
+            let endpoint =
+                xconn_webrtc::peer::Endpoint::for_router(signaling.session.clone(), "edge", router, peer_config(&f)?)
+                    .await
+                    .map_err(|error| error.to_string())?;
             Ok(Output::resource(
                 BridgeResource::WebRTC(Resource::Endpoint(Arc::new(endpoint))),
                 HashMap::new(),
@@ -138,7 +140,7 @@ fn peer_config(fields: &HashMap<String, Value>) -> Result<xconn_webrtc::peer::Co
 }
 
 pub(crate) struct ManagedPeer {
-    pub(super) manager: xconn::services::peer::Peer<ManagedDirect>,
+    pub(super) manager: xconn::services::peer::ManagedConnection<ManagedDirect>,
     hub_handle: u64,
 }
 

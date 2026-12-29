@@ -3865,6 +3865,7 @@ version = "0.12.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "rtc",
  "serde",
  "serde_json",
  "socket2",

@@ -3,9 +3,9 @@ use std::time::Duration;
 use tokio::io::DuplexStream;
 use tokio_tungstenite::WebSocketStream;
 use tungstenite::protocol::Role;
-use xconn_core::{peer::Peer, rawsocket::RawSocketPeer, websocket::WebSocketPeer};
+use xconn_core::{peer::TransportPeer, rawsocket::RawSocketPeer, websocket::WebSocketPeer};
 
-async fn peer(transport: &str, stream: DuplexStream) -> Box<dyn Peer> {
+async fn peer(transport: &str, stream: DuplexStream) -> Box<dyn TransportPeer> {
     match transport {
         "rawsocket" => RawSocketPeer::from_stream(Box::new(stream), 1024, 1024),
         "websocket" => {

@@ -27,7 +27,7 @@ fn resources() -> &'static Mutex<HashMap<u64, Arc<Resource>>> {
 }
 
 pub(super) struct ForeignBase {
-    pub(super) peer: Arc<dyn xconn::peer::Peer>,
+    pub(super) peer: Arc<dyn xconn::peer::TransportPeer>,
     pub(super) details: xconn::SessionDetails,
     pub(super) serializer: Box<dyn xconn::wampproto::serializers::serializer::Serializer>,
     pub(super) transferred: std::sync::atomic::AtomicBool,

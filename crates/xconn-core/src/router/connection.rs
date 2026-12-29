@@ -11,7 +11,7 @@ struct Attachment {
     attachment: Arc<()>,
     realm: Arc<RwLock<Realm>>,
     id: i64,
-    peer: Arc<dyn Peer>,
+    peer: Arc<dyn TransportPeer>,
 }
 
 impl Attachment {
@@ -50,14 +50,14 @@ impl Drop for AbortTask {
 }
 
 impl Router {
-    pub async fn accept(&self, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
+    pub async fn accept(&self, peer: Box<dyn TransportPeer>, serializer: Box<dyn Serializer>) -> Result<(), Error> {
         self.accept_with_permit(peer, serializer, None).await
     }
 
     /// Release the listener's permit when authentication finishes or the handshake fails.
     pub async fn accept_with_permit(
         &self,
-        peer: Box<dyn Peer>,
+        peer: Box<dyn TransportPeer>,
         serializer: Box<dyn Serializer>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
@@ -67,7 +67,7 @@ impl Router {
 
     pub async fn accept_notified(
         &self,
-        peer: Box<dyn Peer>,
+        peer: Box<dyn TransportPeer>,
         serializer: Box<dyn Serializer>,
         authenticated: tokio::sync::watch::Sender<Option<SessionDetails>>,
     ) -> Result<(), Error> {
@@ -86,7 +86,7 @@ impl Router {
 
     pub(crate) async fn accept_transport(
         &self,
-        peer: Box<dyn Peer>,
+        peer: Box<dyn TransportPeer>,
         serializer: Box<dyn Serializer>,
         transport: SessionTransport,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -100,7 +100,7 @@ impl Router {
                 return Err(Error::new("listener activation cancelled"));
             }
         }
-        let peer: Arc<dyn Peer> = peer.into();
+        let peer: Arc<dyn TransportPeer> = peer.into();
         // Release the handshake future before parking the long-lived connection task.
         let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref())).await;
         drop(permit);
@@ -118,7 +118,7 @@ impl Router {
     async fn run_established(
         &self,
         realm: Arc<RwLock<Realm>>,
-        peer: Arc<dyn Peer>,
+        peer: Arc<dyn TransportPeer>,
         serializer: Box<dyn Serializer>,
         details: Arc<SessionDetails>,
         transport: SessionTransport,
@@ -429,7 +429,7 @@ impl Router {
         role: &str,
         serializer: Box<dyn Serializer>,
         capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
+    ) -> Result<(Box<dyn TransportPeer>, crate::SessionDetails), Error> {
         self.connect_peer_as(realm_name, authid, role, "internal", serializer, capacity)
             .await
     }
@@ -456,7 +456,7 @@ impl Router {
         auth_method: &str,
         serializer: Box<dyn Serializer>,
         capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
+    ) -> Result<(Box<dyn TransportPeer>, crate::SessionDetails), Error> {
         let details = SessionDetails::new(
             wampproto::idgen::generate_session_id()?,
             realm_name.into(),
@@ -480,7 +480,7 @@ impl Router {
         details: SessionDetails,
         serializer: Box<dyn Serializer>,
         capacity: usize,
-    ) -> Result<(Box<dyn Peer>, crate::SessionDetails), Error> {
+    ) -> Result<(Box<dyn TransportPeer>, crate::SessionDetails), Error> {
         if !(wampproto::idgen::ID_MIN..=wampproto::idgen::ID_MAX).contains(&details.id) {
             return Err(Error::new("invalid session ID"));
         }
@@ -490,7 +490,7 @@ impl Router {
         let router = self.clone();
         let (ready, mut waiting) = tokio::sync::watch::channel(None);
         tokio::spawn(async move {
-            let peer: Arc<dyn Peer> = Arc::from(server);
+            let peer: Arc<dyn TransportPeer> = Arc::from(server);
             let _ = router
                 .run_established(
                     realm,

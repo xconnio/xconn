@@ -24,16 +24,18 @@ pub struct TransportPool {
     connections: std::sync::Arc<crate::transport::reuse::Connections>,
 }
 
+type Authenticator = Box<dyn ClientAuthenticator + Send + Sync>;
+
 pub struct Client {
     pool: Option<TransportPool>,
     serializer: Box<dyn Serializer>,
-    authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
+    authenticator: Authenticator,
     tls: Option<rustls::ClientConfig>,
     certificate_hashes: Option<Vec<[u8; 32]>>,
 }
 
 impl Client {
-    pub fn new(serializer: Box<dyn Serializer>, authenticator: Box<dyn ClientAuthenticator + Send + Sync>) -> Self {
+    pub fn new(serializer: Box<dyn Serializer>, authenticator: Authenticator) -> Self {
         Self {
             serializer,
             authenticator,
@@ -41,6 +43,17 @@ impl Client {
             pool: None,
             certificate_hashes: None,
         }
+    }
+
+    /// Use this client's WAMP settings on a transport that handles its own connection security.
+    #[cfg(feature = "services")]
+    pub fn into_peer_settings(self) -> Result<(Box<dyn Serializer>, Authenticator), Error> {
+        if self.tls.is_some() || self.certificate_hashes.is_some() || self.pool.is_some() {
+            return Err(Error::new(
+                "TLS settings and transport pools cannot be applied to peer connections",
+            ));
+        }
+        Ok((self.serializer, self.authenticator))
     }
 
     /// Create a pool using only this client's TLS settings. WAMP credentials stay per session.
