@@ -171,11 +171,21 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             base.peer.write(bytes).await.map_err(|e| e.to_string())?;
             plain(Value::Null)
         }
-        "connect" | "connect_tls" | "connect_local" => {
+        "connect" | "connect_tls" | "connect_local" | "connect_internal" => {
             let serializer = codec(&f)?;
             let auth = authenticator(&f)?;
             let realm = string_field(&f, "realm")?;
-            let s = if method != "connect_local" {
+            let s = if method == "connect_internal" {
+                // The host is trusted to name the identity, so there is no authentication.
+                get_router(handle_field(&f, "handle")?)?
+                    .connect_internal(
+                        &realm,
+                        &string_field(&f, "authid")?,
+                        &string_field(&f, "authrole")?,
+                        serializer,
+                    )
+                    .await
+            } else if method != "connect_local" {
                 let mut client = Client::new(serializer, auth);
                 if f.contains_key("transport_pool") {
                     let resource = get_resource(handle_field(&f, "transport_pool")?)?;

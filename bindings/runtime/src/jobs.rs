@@ -61,6 +61,7 @@ pub fn submit_with_completion(request: Value, completion: Option<fn(u64)>) -> u6
             "connect"
                 | "connect_tls"
                 | "connect_local"
+                | "connect_internal"
                 | "router_new"
                 | "listen"
                 | "register"

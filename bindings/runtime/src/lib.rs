@@ -63,7 +63,8 @@ fn server_runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// Whether `method` starts or manages a router or listener, or attaches an accepted connection
-/// to a router. A session the host opens to its own router (`connect_local`) is a client.
+/// to a router. A session the host opens to its own router (`connect_local` or
+/// `connect_internal`) is a client.
 fn is_server_method(method: &str) -> bool {
     matches!(
         method,

@@ -4,10 +4,19 @@ import threading
 
 from . import _bridge as bridge
 from ._transport import _AsyncResource, _Resource
+from .async_client import AsyncClient
+from .client import Client
 
 
 def _realm_config(meta, disclose_caller, disclose_publisher):
     return {"meta": meta, "disclose_caller": disclose_caller, "disclose_publisher": disclose_publisher}
+
+
+def _connect_local(client, router, realm, authid, authrole):
+    fields = {"handle": router._handle, "realm": realm, "authid": authid, "authrole": authrole}
+    # A session in the same process does not support pings, and a failed ping would close it.
+    fields["ping_interval"] = None
+    return client._connect_native("connect_internal", fields)
 
 
 class Listener(_Resource):
@@ -56,6 +65,9 @@ class Router(_Resource):
     def add_alias(self, realm, alias):
         self._request("realm_alias", realm=realm, alias=alias)
 
+    def connect(self, realm, authid, authrole, serializer=None):
+        return _connect_local(Client(serializer=serializer), self, realm, authid, authrole)
+
     def listen(self, address, transport="websocket"):
         listener = Listener(self._request("listen", address=address, transport=transport), self._listeners)
         if not self._handle:
@@ -87,6 +99,9 @@ class AsyncRouter(_AsyncResource):
 
     async def add_alias(self, realm, alias):
         await self._request("realm_alias", realm=realm, alias=alias)
+
+    async def connect(self, realm, authid, authrole, serializer=None):
+        return await _connect_local(AsyncClient(serializer=serializer), self, realm, authid, authrole)
 
     async def listen(self, address, transport="websocket"):
         response = await self._request("listen", address=address, transport=transport)
