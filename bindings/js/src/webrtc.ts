@@ -10,11 +10,13 @@ import type { Payload, Serializer } from "./serializers.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
 import type { BaseSession, Subscription } from "./types.js";
-import { abortable, timeoutValue } from "./util.js";
+import { abortable, timeoutValue, waitAtMost } from "./util.js";
 import type { ChannelFraming, RawSocketFraming } from "./wasm/xconn_browser.js";
 
 // How long ICE may stay disconnected before an established connection restarts it, as in Rust.
 const RESTART_DELAY = 2000;
+// How long an offer waits for a first candidate to carry; the others follow it.
+const BUNDLE_DELAY = 5;
 
 function byteLength(data: string | Uint8Array): number {
     return typeof data === "string" ? new TextEncoder().encode(data).length : data.length;
@@ -463,7 +465,8 @@ export class WebRTCConnection {
     // Authorizes ICE restarts; absent when the provider cannot restart.
     private restartToken?: string;
     private established = false;
-    private restarting = false;
+    // Remote candidates wait for the answer they belong to.
+    private awaitingAnswer = true;
     private restarted = false;
     private stall?: ReturnType<typeof setTimeout>;
     private recovery?: Promise<void>;
@@ -547,7 +550,7 @@ export class WebRTCConnection {
             });
     }
 
-    private listen(signaling: Session): Promise<Subscription> {
+    private listen(signaling: Session, sent: () => void = () => undefined): Promise<Subscription> {
         return signaling
             .subscribe(this.options.remoteCandidatesTopic, (event) => {
                 const [id, json] = event.args ?? [];
@@ -555,7 +558,55 @@ export class WebRTCConnection {
                     this.candidate(id, json);
                 }
             })
+            .onSent(sent)
             .send();
+    }
+
+    private startPublishing(): void {
+        for (const candidate of this.localPending.splice(0)) {
+            this.publish(candidate);
+        }
+
+        this.publishingActive = true;
+    }
+
+    // Host candidates arrive just after setLocalDescription: carry those that are ready.
+    private async bundle(): Promise<RTCIceCandidateInit[]> {
+        if (!this.localPending.length) {
+            const first = new Promise((resolve) => this.peer.addEventListener("icecandidate", resolve, { once: true }));
+            await waitAtMost(first, BUNDLE_DELAY);
+        }
+
+        return this.localPending.splice(0);
+    }
+
+    /** The answer, with the discovery values after it when `caller` asks for them. */
+    private async exchange(signal: AbortSignal, caller?: number): Promise<unknown[]> {
+        const offer = await abortable(this.peer.createOffer(), signal);
+        await abortable(this.peer.setLocalDescription(offer), signal);
+        const candidates = await abortable(this.bundle(), signal);
+        const payload = rustCall(() => getNative().signaling_encode({ description: offer, candidates }));
+        const call = await this.signaling
+            .call(this.options.offerProcedure)
+            .args(...(caller === undefined ? [payload] : [payload, caller]))
+            .signal(signal)
+            .stream();
+        for await (const result of call.results()) {
+            if (!result.progress) {
+                return result.args ?? [];
+            }
+
+            // The provider's request ID, ahead of its answer: candidates can follow at once.
+            const id = result.args?.[0];
+            if (typeof id !== "string" || !id || this.requestID) {
+                throw new ProtocolError("Invalid early signaling request ID");
+            }
+
+            this.requestID = id;
+            this.startPublishing();
+        }
+
+        throw new ProtocolError("Missing WebRTC offer response");
     }
 
     private candidate(id: string, json: string): void {
@@ -580,8 +631,7 @@ export class WebRTCConnection {
                     throw new ProtocolError("Invalid ICE candidate");
                 }
 
-                // During a restart, candidates wait for the answer they belong to.
-                if (!this.requestID || this.restarting) {
+                if (this.awaitingAnswer) {
                     if (this.remotePending.length >= 256) {
                         throw new ProtocolError("Too many pending ICE candidates");
                     }
@@ -599,7 +649,19 @@ export class WebRTCConnection {
             });
     }
 
-    static async connect(signaling: Session, realm: string, options: WebRTCOptions): Promise<WebRTCSession> {
+    static connect(signaling: Session, realm: string, options: WebRTCOptions): Promise<WebRTCSession> {
+        return this.dial(signaling, realm, options);
+    }
+
+    /**
+     * @internal A function for `realm` picks it from the provider's discovery values, which come
+     * with the answer.
+     */
+    static async dial(
+        signaling: Session,
+        realm: string | ((discovery: unknown[]) => Promise<string>),
+        options: WebRTCOptions,
+    ): Promise<WebRTCSession> {
         if (typeof RTCPeerConnection === "undefined") {
             throw new ProtocolError("WebRTC is unavailable in this runtime");
         }
@@ -636,28 +698,33 @@ export class WebRTCConnection {
             const current = connection;
             current.setup = controller;
             current.initial = current.track(current.peer.createDataChannel("data"));
-            const pending = current.listen(signaling).then((subscription) => {
+            let submitted!: () => void;
+            const sent = new Promise<void>((resolve) => (submitted = resolve));
+            const subscribed = current.listen(signaling, submitted).then((subscription) => {
                 if (current.closed) {
                     void subscription.unsubscribe().catch(() => undefined);
                 } else {
                     current.subscription = subscription;
                 }
-
-                return subscription;
             });
-            await abortable(pending, controller.signal);
-            const offer = await abortable(current.peer.createOffer(), controller.signal);
-            await abortable(current.peer.setLocalDescription(offer), controller.signal);
-            const payload = rustCall(() => getNative().signaling_encode({ description: offer, candidates: [] }));
-            const result = await signaling.call(options.offerProcedure).arg(payload).signal(controller.signal).send();
-            if (typeof result.args?.[0] !== "string") {
+            // The hub handles SUBSCRIBE before the offer sent after it: no need to wait for its reply.
+            const answered = Promise.race([sent, subscribed]).then(() =>
+                current.exchange(
+                    controller.signal,
+                    typeof realm === "string" ? undefined : signaling.details.sessionID,
+                ),
+            );
+            const [answer, ...discovery] = (await abortable(Promise.all([answered, subscribed]), controller.signal))[0];
+            const target = typeof realm === "string" ? realm : await abortable(realm(discovery), controller.signal);
+            if (typeof answer !== "string") {
                 throw new ProtocolError("Invalid WebRTC offer response");
             }
 
-            const response = rustCall(() => getNative().signaling_decode(result.args![0] as string));
+            const response = rustCall(() => getNative().signaling_decode(answer));
             if (
                 typeof response.requestID !== "string" ||
                 !response.requestID ||
+                (current.requestID !== undefined && current.requestID !== response.requestID) ||
                 response.answer?.description?.type !== "answer"
             ) {
                 throw new ProtocolError("Invalid WebRTC answer");
@@ -670,6 +737,7 @@ export class WebRTCConnection {
 
             current.remote = current.remote.then(async () => {
                 current.requestID = response.requestID;
+                current.awaitingAnswer = false;
                 for (const candidate of response.answer.candidates ?? []) {
                     await current.peer.addIceCandidate(candidate.candidate ? candidate : null);
                 }
@@ -681,12 +749,8 @@ export class WebRTCConnection {
                 }
             });
             await abortable(current.remote, controller.signal);
-            for (const candidate of current.localPending.splice(0)) {
-                current.publish(candidate);
-            }
-
-            current.publishingActive = true;
-            const session = await current.openSession(realm, { ...options, signal: controller.signal });
+            current.startPublishing();
+            const session = await current.openSession(target, { ...options, signal: controller.signal });
             return session;
         } catch (error) {
             await connection?.close();
@@ -906,7 +970,7 @@ export class WebRTCConnection {
         const deadline = timeoutValue(this.options.handshakeTimeout ?? 5000, "handshakeTimeout");
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(new ProtocolError("ICE restart timed out")), deadline);
-        this.restarting = true;
+        this.awaitingAnswer = true;
         this.restarted = true;
         // New-generation candidates must not reach the provider before the offer they belong to.
         this.publishingActive = false;
@@ -944,7 +1008,7 @@ export class WebRTCConnection {
         const candidates = answer?.candidates ?? [];
         this.remote = this.remote
             .then(async () => {
-                this.restarting = false;
+                this.awaitingAnswer = false;
                 for (const candidate of candidates) {
                     await this.addRemote(candidate);
                 }
@@ -957,11 +1021,7 @@ export class WebRTCConnection {
             })
             .catch(() => undefined);
         await this.remote;
-        for (const candidate of this.localPending.splice(0)) {
-            this.publish(candidate);
-        }
-
-        this.publishingActive = true;
+        this.startPublishing();
         return answer !== undefined;
     }
 

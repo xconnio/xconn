@@ -388,20 +388,31 @@ export class Session {
         return null;
     }
 
-    async #executeSubscribe(topic: string, endpoint: EventHandler, options?: Dictionary | null): Promise<Subscription> {
+    async #executeSubscribe(
+        topic: string,
+        endpoint: EventHandler,
+        options?: Dictionary | null,
+        sent?: () => void,
+    ): Promise<Subscription> {
         return this.subscriptionOperation(() =>
-            this.request(Code.SUBSCRIBE, Code.SUBSCRIBED, { topic, options: options ?? {} }, (fields) => {
-                const handle = new Subscription(fields.subscription_id, this);
-                let group = this.subscriptions.get(handle.subscriptionID);
+            this.request(
+                Code.SUBSCRIBE,
+                Code.SUBSCRIBED,
+                { topic, options: options ?? {} },
+                (fields) => {
+                    const handle = new Subscription(fields.subscription_id, this);
+                    let group = this.subscriptions.get(handle.subscriptionID);
 
-                if (!group) {
-                    group = { handles: new Map() };
-                    this.subscriptions.set(handle.subscriptionID, group);
-                }
+                    if (!group) {
+                        group = { handles: new Map() };
+                        this.subscriptions.set(handle.subscriptionID, group);
+                    }
 
-                group.handles.set(handle, endpoint);
-                return handle;
-            }),
+                    group.handles.set(handle, endpoint);
+                    return handle;
+                },
+                { sent },
+            ),
         );
     }
 

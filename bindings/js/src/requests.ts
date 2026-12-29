@@ -22,7 +22,7 @@ export interface RequestOperations {
     ): Promise<Call>;
     publish(topic: string, args: unknown[], kwargs: Dictionary, options: Dictionary): Promise<void | null>;
     register(procedure: string, handler: InvocationHandler, options: Dictionary): Promise<Registration>;
-    subscribe(topic: string, handler: EventHandler, options: Dictionary): Promise<Subscription>;
+    subscribe(topic: string, handler: EventHandler, options: Dictionary, sent?: () => void): Promise<Subscription>;
 }
 
 /** Configure an operation, then await it or call send(). */
@@ -209,6 +209,8 @@ export class RegisterRequest extends Request<Registration> {
 }
 
 export class SubscribeRequest extends Request<Subscription> {
+    private sent?: () => void;
+
     constructor(
         private readonly operations: Pick<RequestOperations, "subscribe">,
         private readonly topic: string,
@@ -221,7 +223,13 @@ export class SubscribeRequest extends Request<Subscription> {
         return this.option("match", value);
     }
 
+    /** @internal Reports that the request left, before its reply: a later request stays behind it. */
+    onSent(callback: () => void): this {
+        this.sent = callback;
+        return this;
+    }
+
     protected run(): Promise<Subscription> {
-        return this.operations.subscribe(this.topic, this.handler, this.requestOptions);
+        return this.operations.subscribe(this.topic, this.handler, this.requestOptions, this.sent);
     }
 }
