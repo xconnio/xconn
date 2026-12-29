@@ -1,7 +1,7 @@
-# Python client binding
+# Python binding
 
 Use the blocking client in synchronous code and `AsyncClient` with `asyncio`.
-Connect either client to a Rust, Go or external WAMP router.
+Connect either client to a Rust, Go, Python or external WAMP router.
 
 ```python
 from xconn import Client
@@ -149,9 +149,54 @@ An alias is another name for the same realm. Removing one name disconnects the r
 sessions and leaves the other names in place. Adding a name that is in use, or removing
 or aliasing an unknown realm, raises `RuntimeError`.
 
-Closing the router removes its realms. You can close it more than once, but any other
-operation on a closed router raises `RuntimeError`. The Python API cannot yet open
-listeners or connect sessions to an embedded router.
+Closing the router removes its realms and closes its listeners. You can close it more than
+once, but any other operation on a closed router raises `RuntimeError`. Always use `with` or
+call `close()`: a router you only stop referencing keeps running, and its ports stay open.
+
+### Accept clients
+
+Call `listen(address, transport)` to accept clients over TCP. The transport is `websocket`
+(the default), `rawsocket` or `yamux`. This server accepts WebSocket and RawSocket clients
+until you press Ctrl+C:
+
+```python title="server.py"
+import time
+
+from xconn import Router
+
+with Router() as router:
+    router.add_realm("realm1")
+    websocket = router.listen("127.0.0.1:8080")
+    rawsocket = router.listen("127.0.0.1:0", "rawsocket")
+    print(f"ws://{websocket.address}", f"rs://{rawsocket.address}", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+```
+
+Run `python server.py`. Port 0 picks a free port, and `address` reports the actual one.
+Connect from another program with the `ws://`, `rs://` or `yamux://` scheme that matches
+the transport:
+
+```python title="client.py"
+from xconn import Client, Result
+
+with Client().connect("ws://127.0.0.1:8080", "realm1") as session:
+    session.register("greet", lambda invocation: Result([f"Hello, {invocation.args[0]}"])).send()
+    print(session.call("greet").arg("Alice").send().args)  # ['Hello, Alice']
+```
+
+> **Warning:** Every client can join without credentials and call, register, publish and
+> subscribe to anything in the realm. The Python API cannot restrict this yet, and these
+> listeners do not use TLS. Listen on a loopback address such as `127.0.0.1`.
+
+`listen` raises `RuntimeError` if it cannot use the address, for example because another
+program does. A router can have several listeners. Closing one disconnects its clients and
+frees its port, while the others keep serving. With `AsyncRouter`, await `listen()` and
+`close()`. If you cancel `listen()`, its port may stay in use briefly, so an immediate retry
+on the same port can fail. Sessions in the same process must also connect through a listener.
 
 ## Progressive results
 
