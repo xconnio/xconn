@@ -1439,7 +1439,7 @@ async fn send_when_available_retries_only_missing_procedures() {
 }
 
 /// A raw MessagePack peer joined to `realm` with `role`.
-async fn raw_peer(router: &Router, role: &str) -> Box<dyn xconn_core::peer::Peer> {
+async fn raw_peer(router: &Router, role: &str) -> Box<dyn xconn_core::peer::TransportPeer> {
     let (peer, remote) = xconn_core::peer::MemoryPeer::pair(8);
     let serving = router.clone();
     tokio::spawn(async move { serving.accept(peer, Box::new(Codec::MsgPack)).await });
@@ -1659,7 +1659,7 @@ async fn join_preserves_peer_error_details() {
     struct ClosedPeer;
 
     #[async_trait::async_trait]
-    impl peer::Peer for ClosedPeer {
+    impl peer::TransportPeer for ClosedPeer {
         async fn write(&self, _: Vec<u8>) -> std::result::Result<(), Error> {
             Ok(())
         }

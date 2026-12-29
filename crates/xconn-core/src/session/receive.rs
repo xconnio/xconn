@@ -2,7 +2,7 @@ use super::{
     Cancellation, EventContext, Handler, InvocationContext, Pending, PendingAction, ReplySender, Session, State,
     SubscriptionHandler, Task,
 };
-use crate::{Error, Event, Invocation, RpcResult, SessionDetails, peer::Peer};
+use crate::{Error, Event, Invocation, RpcResult, SessionDetails, peer::TransportPeer};
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -65,8 +65,8 @@ async fn until_cancelled(invoke: impl Future<Output = RpcResult>, cancelled: &Ca
 }
 
 impl Session {
-    pub fn new(details: SessionDetails, peer: Box<dyn Peer>, serializer: Box<dyn Serializer>) -> Self {
-        let peer: Arc<dyn Peer> = Arc::from(peer);
+    pub fn new(details: SessionDetails, peer: Box<dyn TransportPeer>, serializer: Box<dyn Serializer>) -> Self {
+        let peer: Arc<dyn TransportPeer> = Arc::from(peer);
         let serializer = Arc::new(serializer);
         let state = Arc::new(Mutex::new(State {
             #[cfg(feature = "rpc-streams")]
@@ -137,7 +137,7 @@ impl Session {
         msg: Box<dyn Message>,
         state: &Arc<Mutex<State>>,
         serializer: &Arc<Box<dyn Serializer>>,
-        peer: &Arc<dyn Peer>,
+        peer: &Arc<dyn TransportPeer>,
     ) -> bool {
         let code = match msg.message_type() {
             Value::Int(code) => code,

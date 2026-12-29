@@ -1,5 +1,5 @@
 use super::ping::PingState;
-use crate::peer::Peer;
+use crate::peer::TransportPeer;
 use crate::{Error, Serializer};
 use async_trait::async_trait;
 use std::io;
@@ -122,7 +122,7 @@ pub struct RawSocketPeer {
 }
 
 impl RawSocketPeer {
-    pub fn from_stream(stream: BoxStream, receive_limit: usize, send_limit: usize) -> Box<dyn Peer> {
+    pub fn from_stream(stream: BoxStream, receive_limit: usize, send_limit: usize) -> Box<dyn TransportPeer> {
         let (reader, writer) = tokio::io::split(stream);
         Box::new(Self {
             reader: Mutex::new(Reader {
@@ -140,7 +140,7 @@ impl RawSocketPeer {
 }
 
 #[async_trait]
-impl Peer for RawSocketPeer {
+impl TransportPeer for RawSocketPeer {
     fn send_limit(&self) -> usize {
         self.send_limit.min(rs::MAX_MESSAGE_LENGTH)
     }
@@ -330,7 +330,7 @@ impl Peer for RawSocketPeer {
     }
 }
 
-pub async fn client_handshake(mut stream: BoxStream, serializer: Codec) -> Result<Box<dyn Peer>, Error> {
+pub async fn client_handshake(mut stream: BoxStream, serializer: Codec) -> Result<Box<dyn TransportPeer>, Error> {
     let raw = rs::send_handshake(&rs::Handshake::new(serializer, rs::DEFAULT_MAX_MSG_SIZE))?;
     stream.write_all(&raw).await.map_err(|e| Error::new(e.to_string()))?;
     let mut raw = [0; 4];
@@ -351,14 +351,14 @@ pub async fn client_handshake(mut stream: BoxStream, serializer: Codec) -> Resul
     ))
 }
 
-pub async fn server_handshake(stream: BoxStream) -> Result<(Box<dyn Peer>, Codec), Error> {
+pub async fn server_handshake(stream: BoxStream) -> Result<(Box<dyn TransportPeer>, Codec), Error> {
     server_handshake_with_serializers(stream, &[]).await
 }
 
 pub(crate) async fn server_handshake_with_serializers(
     mut stream: BoxStream,
     serializers: &[Codec],
-) -> Result<(Box<dyn Peer>, Codec), Error> {
+) -> Result<(Box<dyn TransportPeer>, Codec), Error> {
     let mut raw = [0; 4];
     stream
         .read_exact(&mut raw)
@@ -371,7 +371,7 @@ pub(crate) async fn server_handshake_header(
     mut stream: BoxStream,
     raw: [u8; 4],
     serializers: &[Codec],
-) -> Result<(Box<dyn Peer>, Codec), Error> {
+) -> Result<(Box<dyn TransportPeer>, Codec), Error> {
     let hs = rs::receive_handshake(&raw)?;
     if !serializers.is_empty() && !serializers.contains(&hs.codec()) {
         stream
@@ -392,7 +392,7 @@ pub(crate) async fn server_handshake_header(
     ))
 }
 
-pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Result<Box<dyn Peer>, Error> {
+pub async fn connect_rawsocket(uri: &str, serializer: Box<dyn Serializer>) -> Result<Box<dyn TransportPeer>, Error> {
     connect_rawsocket_with_tls(uri, serializer, None).await
 }
 
@@ -402,7 +402,7 @@ pub(crate) async fn connect_rawsocket_with_tls(
     uri: &str,
     serializer: Box<dyn Serializer>,
     tls: Option<rustls::ClientConfig>,
-) -> Result<Box<dyn Peer>, Error> {
+) -> Result<Box<dyn TransportPeer>, Error> {
     let uri = crate::common::uri::Uri::parse(uri)?;
     let stream: BoxStream = match uri.scheme {
         "rs" | "tcp" | "rss" => {

@@ -9,7 +9,7 @@ use wampproto::{
 impl Router {
     pub(super) async fn handshake(
         &self,
-        peer: &dyn Peer,
+        peer: &dyn TransportPeer,
         serializer: &dyn Serializer,
     ) -> Result<(Arc<RwLock<Realm>>, Arc<SessionDetails>, Vec<u8>), Error> {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
@@ -153,7 +153,7 @@ pub(super) fn protocol_violation(err: &Error) -> wampproto::messages::abort::Abo
     }
 }
 
-pub(super) async fn reject_unknown_realm<T>(peer: &dyn Peer, serializer: &dyn Serializer) -> Result<T, Error> {
+pub(super) async fn reject_unknown_realm<T>(peer: &dyn TransportPeer, serializer: &dyn Serializer) -> Result<T, Error> {
     let abort = wampproto::messages::abort::Abort {
         details: HashMap::new(),
         reason: "wamp.error.no_such_realm".into(),

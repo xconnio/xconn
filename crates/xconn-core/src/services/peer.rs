@@ -57,7 +57,7 @@ pub struct Status {
 /// Borrows the hub session and owns only its direct connections and retry worker.
 /// Subscriptions and registrations belong on the original hub session.
 /// A direct connection outlives the hub session; the peer closes once neither is left.
-pub struct Peer<C: DirectConnection> {
+pub struct ManagedConnection<C: DirectConnection> {
     hub: Session,
     direct: Arc<Mutex<Option<Arc<C>>>>,
     last_error: Arc<Mutex<Option<String>>>,
@@ -65,7 +65,7 @@ pub struct Peer<C: DirectConnection> {
     done: watch::Receiver<bool>,
 }
 
-impl<C: DirectConnection> Peer<C> {
+impl<C: DirectConnection> ManagedConnection<C> {
     pub fn start(hub: Session, connect: Connector<C>, policy: RetryPolicy) -> Result<Self, Error> {
         if policy.initial.is_zero() || policy.maximum < policy.initial || policy.connect_timeout.is_zero() {
             return Err(Error::new("invalid peer retry policy"));
@@ -212,7 +212,7 @@ impl<C: DirectConnection> Peer<C> {
     }
 }
 
-impl<C: DirectConnection> Drop for Peer<C> {
+impl<C: DirectConnection> Drop for ManagedConnection<C> {
     fn drop(&mut self) {
         self.stop.send_replace(true);
     }
@@ -284,7 +284,7 @@ mod tests {
         let rx = Arc::new(AsyncMutex::new(rx));
         let closed = Arc::new(AtomicUsize::new(0));
         let counter = closed.clone();
-        let peer = Peer::start(
+        let peer = ManagedConnection::start(
             hub.clone(),
             Arc::new(move || {
                 let rx = rx.clone();
@@ -348,7 +348,7 @@ mod tests {
         let (session, counter) = (direct.clone(), closed.clone());
         let attempts = Arc::new(AtomicUsize::new(0));
         let count = attempts.clone();
-        let peer = Peer::start(
+        let peer = ManagedConnection::start(
             hub.clone(),
             Arc::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);
@@ -421,7 +421,7 @@ mod tests {
         let usable = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let closed = Arc::new(AtomicUsize::new(0));
         let (session, flag, counter) = (direct.clone(), usable.clone(), closed.clone());
-        let peer = Peer::start(
+        let peer = ManagedConnection::start(
             hub.clone(),
             Arc::new(move || {
                 let (session, usable, closed) = (session.clone(), flag.clone(), counter.clone());
@@ -469,7 +469,7 @@ mod tests {
         let hub = joined(&router).await;
         let attempts = Arc::new(AtomicUsize::new(0));
         let count = attempts.clone();
-        let peer = Peer::<Direct>::start(
+        let peer = ManagedConnection::<Direct>::start(
             hub.clone(),
             Arc::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);

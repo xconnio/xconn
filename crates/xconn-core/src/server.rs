@@ -1,6 +1,6 @@
 //! Network listeners for the shared router runtime.
 use super::{rawsocket::server_handshake, router::Router, websocket::WebSocketPeer};
-use crate::{Error, peer::Peer};
+use crate::{Error, peer::TransportPeer};
 use futures_util::StreamExt;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
@@ -119,7 +119,7 @@ pub fn select_websocket_protocol<'a>(offered: &'a str, supported: &[String]) -> 
 
 /// The protocol selected by the WebSocket upgrade.
 pub enum WebSocketConnection {
-    Session(Box<dyn Peer>, Codec),
+    Session(Box<dyn TransportPeer>, Codec),
     #[cfg(feature = "yamux")]
     Yamux(crate::rawsocket::BoxStream, Vec<Codec>),
 }

@@ -65,8 +65,9 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 ..Default::default()
             },
         };
-        let managed = peer::connect(
+        let managed = peer::connect_managed(
             caller.clone(),
+            "edge",
             config.clone(),
             || Ok(Box::new(Codec::Cbor)),
             || Ok(Box::new(AnonymousAuthenticator::default())),
@@ -83,11 +84,12 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 .args,
             Some(vec!["routed".into()])
         );
-        let endpoint = Endpoint::expose(upstream.clone(), edge.clone(), config.clone())
+        let endpoint = Endpoint::for_router(upstream.clone(), "edge", edge.clone(), config.clone())
             .await
             .unwrap();
-        let own = peer::connect_once(
+        let own = peer::dial(
             &upstream,
+            "edge",
             &config,
             Box::new(Codec::Cbor),
             Box::new(AnonymousAuthenticator::default()),
@@ -111,7 +113,11 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
             caller.details().id()
         );
         assert_eq!(
-            managed.session_for(peer::RESOLVE).unwrap().details().id(),
+            managed
+                .session_for("io.xconn.peer.edge.resolve")
+                .unwrap()
+                .details()
+                .id(),
             caller.details().id()
         );
         {
@@ -124,7 +130,14 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
         }
         until(|| managed.direct().is_none()).await;
         assert_eq!(
-            caller.call(peer::RESOLVE).send().await.unwrap().error.unwrap().uri,
+            caller
+                .call("io.xconn.peer.edge.resolve")
+                .send()
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .uri,
             "wamp.error.no_such_procedure"
         );
         assert_eq!(
@@ -138,7 +151,9 @@ async fn rust_discovery_advertisement_and_recovery_need_no_binding_callbacks() {
                 .args,
             Some(vec!["routed".into()])
         );
-        let replacement = Endpoint::expose(upstream.clone(), edge.clone(), config).await.unwrap();
+        let replacement = Endpoint::for_router(upstream.clone(), "edge", edge.clone(), config)
+            .await
+            .unwrap();
         until(|| managed.direct().is_some()).await;
         assert!(managed.last_error().is_none());
         managed.close().await;
@@ -161,7 +176,7 @@ async fn discovery_preserves_application_error_payloads() {
     let endpoint = join(&router).await;
     let caller = join(&router).await;
     endpoint
-        .register(peer::RESOLVE, |_| async {
+        .register("io.xconn.peer.edge.resolve", |_| async {
             RpcResult {
                 error: Some(xconn::WampError {
                     uri: "app.discovery_denied".into(),
@@ -175,8 +190,9 @@ async fn discovery_preserves_application_error_payloads() {
         .await
         .unwrap();
 
-    let result = peer::connect_once(
+    let result = peer::dial(
         &caller,
+        "edge",
         &Config::default(),
         Box::new(Codec::Cbor),
         Box::new(AnonymousAuthenticator::default()),
@@ -192,4 +208,41 @@ async fn discovery_preserves_application_error_payloads() {
 
     caller.close().await.unwrap();
     endpoint.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn standalone_close_after_signaling_loss_disconnects_the_client() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let hub = Router::new();
+        hub.add_realm("edge", RealmConfig::default()).unwrap();
+        let edge = Router::new();
+        edge.add_realm("edge", RealmConfig::default()).unwrap();
+        let upstream = join(&hub).await;
+        let caller = join(&hub).await;
+        let config = Config {
+            ice_servers: vec![],
+            ..Default::default()
+        };
+        let endpoint = Endpoint::for_router(upstream.clone(), "edge", edge.clone(), config.clone())
+            .await
+            .unwrap();
+        let client = peer::dial(
+            &caller,
+            "edge",
+            &config,
+            Box::new(Codec::Cbor),
+            Box::new(AnonymousAuthenticator::default()),
+        )
+        .await
+        .unwrap();
+        upstream.leave().await.unwrap();
+        endpoint.closed().await;
+        assert!(client.connected());
+        endpoint.close().await;
+        client.wait_disconnect().await;
+        edge.close();
+        hub.close();
+    })
+    .await
+    .unwrap();
 }

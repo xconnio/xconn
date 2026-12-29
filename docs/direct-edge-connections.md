@@ -26,6 +26,9 @@ The manager never replays an interrupted call. Subscriptions and publications
 stay on the hub. For [byte streams](byte-streams.md), the fallback route
 also needs a stream-capable transport such as Yamux or QUIC.
 
+To connect directly to a named application without routed fallback, see
+[Rust peers](#rust).
+
 ## Before you connect
 
 1. Connect the client and the edge router to the same hub realm.
@@ -183,71 +186,139 @@ selects the session for each new operation. See the
 
 ## Realm-scoped signaling
 
-There is one advertised edge per realm. The edge registers these procedures:
+Each name has its own signaling procedures and topics in the hub realm.
+The managed Go, Dart and JavaScript clients use the name `edge`. For a Rust
+peer named `alice`, the hub routes these procedures.
 
 ```text
-io.xconn.peer.resolve                 -> ["webrtc", advertising-session-id]
-io.xconn.peer.offer                   -> existing offer/answer protocol
-io.xconn.peer.offer.restart           -> ICE restart of an existing connection
+io.xconn.peer.alice.resolve           -> ["webrtc", advertising-session-id, peer-realm]
+io.xconn.peer.alice.offer             -> existing offer/answer protocol
+io.xconn.peer.alice.offer.restart     -> ICE restart of an existing connection
 ```
 
-The offer response carries a `restartToken`; `offer.restart` takes the request ID,
-that token and a new offer, and returns the answer. Registering it is optional: an
-edge that cannot register it still accepts connections, which then do not survive
-network changes.
+The offer response carries a `restartToken`. The caller sends the request ID,
+token and new offer together to `offer.restart`. The Rust caller waits for an
+answer before applying fresh ICE credentials and rebinding its sockets. If the
+request fails or times out, it discards the staged offer. If only the answer
+was lost, the provider may already have switched paths. A new restart can
+recover the connection while signaling remains available.
+
+An edge that cannot register `offer.restart` still accepts direct connections.
+Those connections cannot restart ICE after a network change.
 
 Peers use the connection ID to match ICE candidates to a connection.
 
 ```text
-io.xconn.peer.offerer_candidates      client -> edge
-io.xconn.peer.answerer_candidates     edge -> client
+io.xconn.peer.alice.offerer_candidates      client -> edge
+io.xconn.peer.alice.answerer_candidates     edge -> client
 ```
 
 The edge registers `resolve` when the provider starts. Closing the endpoint
 or losing the signaling session removes the registration. Clients can use
 this registration to discover the edge without a separate directory service.
 
-Applications must restrict registration of these procedures to their edge and
-configure permissions for discovery, offers, ICE restarts, and candidate
-publication/subscription.
-Discovery never bypasses WAMP authorization, and the direct WAMP handshake applies
-the edge's independent authentication and realm permissions. The realm identifies
-the edge, not an individual backend behind it.
+Restrict registration under each name to the identity allowed to claim it.
+Limit calls and candidate publication and subscription to authorized participants.
+A discovery name is scoped to the signaling realm. The direct WAMP handshake
+uses the destination router's own authentication and permissions.
 
 ## Rust
 
-Enable the `webrtc` and `services` features on `xconn`. This fragment shows
-the edge and caller together. In separate programs, expose the endpoint on
-the edge and call `peer::connect` on the client.
+Use a named peer when the application hosts its own procedures or topics and
+callers should connect directly. Enable `services` and `webrtc` on `xconn`.
+Add `rpc-streams` on both sides for [byte streams](byte-streams.md).
+
+Run the local example from the repository root. It starts an in-memory hub,
+connects two signaling sessions and disables external ICE servers.
+
+```sh
+cargo run --locked -p xconn --features services,webrtc --example peer
+```
+
+The example prints `Received hello after closing the hub`.
+
+In separate programs, first connect both applications to the same signaling
+realm. The provider fragment assumes an open signaling session called `upstream`.
 
 ```rust
-use xconn::{Codec, wampproto::authenticators::anonymous::AnonymousAuthenticator};
-use xconn::webrtc::peer::{self, Config, Endpoint};
+use xconn::{Peer, Result as RpcResult, router::RealmConfig};
 
-// Edge: local_router carries its authentication and realm policy.
-let endpoint = Endpoint::expose(upstream.clone(), local_router, Config::default()).await?;
+let peer = Peer::new("device", RealmConfig::default()).await?;
+let registration = peer.session()
+    .register("app.echo", |inv| async move {
+        RpcResult::new(inv.args, inv.kwargs)
+    })
+    .send()
+    .await?;
+if let Some(error) = registration.error {
+    return Err(xconn::Error::application(error).into());
+}
+let endpoint = peer.expose(&upstream, "alice").await?;
+```
 
-// Caller: factories provide fresh codec/authentication state per attempt.
-let managed = peer::connect(
+`peer.session()` is an in-memory session with the identity `peer` and role
+`trusted` on the embedded router. If you customize permissions, keep this
+role or supply a custom authorizer. Grant the local session permission to
+register the procedures and publish the events your application provides. Use `peer.router()` to access the router.
+The name passed to `expose` must be unique in the signaling realm and consist
+of one or more ASCII letters, digits, underscores or hyphens.
+
+The caller fragment assumes a separate signaling session called `hub`.
+Import `PeerClient` to use `connect_peer` on a `Client`.
+
+```rust
+use xconn::{Client, PeerClient};
+
+let alice = Client::default().connect_peer(&hub, "alice").await?;
+let result = alice.call("app.echo").arg("hello").send().await?;
+alice.leave().await?;
+```
+
+The returned `Session` supports RPC, PubSub and streams. It joins the peer's
+realm, which can differ from the signaling realm. A failed connection returns
+an error. No call falls back to the hub.
+
+The snippets use anonymous authentication for local testing. Configure
+`RealmConfig.authentication` and permissions before exposing a production peer.
+Pass the direct session's serializer and authenticator to `Client::new`.
+Use `expose_with_config` and `connect_peer_with_config` with a final
+`PeerConfig` argument to replace the default Google STUN server or clear
+`ice_servers` for a local connection.
+
+Keep the `Endpoint` alive while accepting connections. Calling
+`endpoint.close().await` withdraws the name. Dropping the handle starts the
+same cleanup. Local admission stops immediately when withdrawal starts.
+The endpoint waits up to two seconds for the hub to remove the registrations.
+If the hub is unresponsive, the name may stay reserved until the signaling
+session disconnects. Losing the signaling session also ends the exposure. Wait with
+`endpoint.closed().await` and expose again after reconnecting. Established
+sessions survive withdrawal, but ICE restarts require signaling.
+Calling `peer.close().await` shuts down the embedded router and its connections.
+The application owns the signaling session throughout.
+
+### Managed fallback in Rust
+
+For automatic fallback, make the same procedures available through both
+routes and use the same realm name on both routers. In this caller fragment
+the provider has exposed the name `edge`.
+
+```rust
+use xconn::{Codec, PeerConfig, connect_managed,
+    wampproto::authenticators::anonymous::AnonymousAuthenticator};
+
+let managed = connect_managed(
     hub.clone(),
-    Config::default(),
+    "edge",
+    PeerConfig::default(),
     || Ok(Box::new(Codec::Cbor)),
     || Ok(Box::new(AnonymousAuthenticator::default())),
 )?;
 
 let session = managed.session_for("app.echo")?;
 let result = session.call("app.echo").arg("hello").send().await?;
-
-managed.close().await; // hub remains open
-endpoint.close().await;
+managed.close().await;
 ```
 
-Anonymous authentication above is for a local example; authenticated deployments
-supply their own authenticator factory and local router authentication policy.
-`Config.ice_servers` defaults to Google STUN and can be replaced or cleared.
-
-The transport-neutral ownership/retry building block remains
-`xconn::services::peer::Peer<C>` (feature `services`). A cancel-safe
-`Connector<C>` supplies `C: DirectConnection`. `session_for` keeps meta/signaling
-operations on the hub and selects one path for other operations. Additional
-transport connectors can implement this trait without changing RPC or stream APIs.
+The factories supply fresh serializer and authentication state for each
+attempt. `session_for` keeps meta and signaling calls on the hub. Closing
+the manager leaves the hub session open.

@@ -304,7 +304,7 @@ func TestPeerAuthenticatesDirectSessionIndependently(t *testing.T) {
 func TestRoutedOnlyClientDoesNotDiscoverDirectEndpoints(t *testing.T) {
 	router, service := peerRouter(t)
 	discovered := make(chan struct{}, 1)
-	require.NoError(t, service.Register("io.xconn.peer.resolve", func(context.Context, *api.Invocation) *api.Result {
+	require.NoError(t, service.Register("io.xconn.peer.edge.resolve", func(context.Context, *api.Invocation) *api.Result {
 		discovered <- struct{}{}
 		return api.NewResult("webrtc")
 	}).SendContext(t.Context()).Err)

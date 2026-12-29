@@ -1,5 +1,5 @@
 use crate::common::types::{Codec, Error, Serializer, SessionDetails};
-use crate::peer::Peer;
+use crate::peer::TransportPeer;
 use crate::rawsocket::connect_rawsocket;
 use crate::websocket::WebSocketPeer;
 use futures_util::{StreamExt, TryFutureExt};
@@ -28,7 +28,7 @@ impl WebSocketJoiner {
         }
     }
 
-    pub async fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+    pub async fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn TransportPeer>, SessionDetails), Error> {
         #[cfg(unix)]
         if uri.starts_with("unix+ws://") {
             let uri = crate::common::uri::Uri::parse(uri)?;
@@ -74,7 +74,7 @@ impl WebSocketJoiner {
         uri: &str,
         realm: &str,
         tls: rustls::ClientConfig,
-    ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+    ) -> Result<(Box<dyn TransportPeer>, SessionDetails), Error> {
         if !uri.starts_with("wss://") {
             return Err(Error::new("WebSocket TLS configuration requires a wss:// URL"));
         }
@@ -87,7 +87,7 @@ impl WebSocketJoiner {
         uri: &str,
         realm: &str,
         connector: Option<tokio_tungstenite::Connector>,
-    ) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+    ) -> Result<(Box<dyn TransportPeer>, SessionDetails), Error> {
         let uri: tungstenite::http::Uri = uri.parse().map_err(|e| Error::new(format!("invalid URI: {e}")))?;
         let host = uri.host().ok_or_else(|| Error::new("missing host"))?;
         let port = uri
@@ -118,11 +118,11 @@ impl WebSocketJoiner {
 }
 
 pub async fn join(
-    peer: Box<dyn Peer>,
+    peer: Box<dyn TransportPeer>,
     realm: &str,
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
-) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+) -> Result<(Box<dyn TransportPeer>, SessionDetails), Error> {
     join_answered(peer, realm, serializer, authenticator)
         .await
         .map_err(|failure| failure.error)
@@ -138,11 +138,11 @@ pub(crate) struct JoinFailure {
 }
 
 pub(crate) async fn join_answered(
-    peer: Box<dyn Peer>,
+    peer: Box<dyn TransportPeer>,
     realm: &str,
     serializer: Box<dyn Serializer>,
     authenticator: Box<dyn ClientAuthenticator + Send + Sync>,
-) -> Result<(Box<dyn Peer>, SessionDetails), Box<JoinFailure>> {
+) -> Result<(Box<dyn TransportPeer>, SessionDetails), Box<JoinFailure>> {
     let mut proto = joiner::Joiner::new(realm, serializer, authenticator);
     let mut answered = false;
     let fail = |error: Error, answered: bool, transport_error: bool| {
@@ -205,7 +205,7 @@ impl RawSocketJoiner {
         }
     }
 
-    pub async fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn Peer>, SessionDetails), Error> {
+    pub async fn join(&self, uri: &str, realm: &str) -> Result<(Box<dyn TransportPeer>, SessionDetails), Error> {
         let peer = connect_rawsocket(uri, self.serializer.clone())
             .map_err(|e| Error::new(format!("failed to connect: {e}")))
             .await?;

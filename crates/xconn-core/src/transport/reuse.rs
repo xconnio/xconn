@@ -1,7 +1,7 @@
 use crate::{
     Error, Serializer,
     joiner::{JoinFailure, join_answered},
-    peer::Peer,
+    peer::TransportPeer,
     session::Session,
 };
 use std::{
@@ -150,7 +150,7 @@ impl Connection {
 
 pub(crate) struct Handshake {
     pub(super) connection: Arc<Connection>,
-    peer: Box<dyn Peer>,
+    peer: Box<dyn TransportPeer>,
 }
 
 impl Handshake {
@@ -194,7 +194,7 @@ impl Handshake {
 }
 
 struct SessionPeer {
-    peer: Box<dyn Peer>,
+    peer: Box<dyn TransportPeer>,
     connection: Mutex<Option<Arc<Connection>>>,
 }
 
@@ -205,7 +205,7 @@ impl std::fmt::Debug for SessionPeer {
 }
 
 #[async_trait::async_trait]
-impl Peer for SessionPeer {
+impl TransportPeer for SessionPeer {
     fn send_limit(&self) -> usize {
         self.peer.send_limit()
     }

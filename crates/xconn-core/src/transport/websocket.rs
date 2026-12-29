@@ -1,6 +1,6 @@
 use super::ping::PingState;
 use crate::Error;
-use crate::peer::Peer;
+use crate::peer::TransportPeer;
 use async_trait::async_trait;
 use futures_util::{
     FutureExt, SinkExt, StreamExt,
@@ -43,7 +43,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WebSocketPeer<S> {
         reader: SplitStream<WebSocketStream<S>>,
         writer: SplitSink<WebSocketStream<S>, Message>,
         binary: bool,
-    ) -> Box<dyn Peer> {
+    ) -> Box<dyn TransportPeer> {
         Box::new(Self {
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
@@ -55,7 +55,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WebSocketPeer<S> {
 }
 
 #[async_trait]
-impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for WebSocketPeer<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TransportPeer for WebSocketPeer<S> {
     fn can_ping(&self) -> bool {
         true
     }

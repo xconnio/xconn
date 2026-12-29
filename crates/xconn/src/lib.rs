@@ -21,3 +21,6 @@ pub use xconn_webrtc as webrtc;
 
 #[cfg(feature = "portable")]
 pub mod portable;
+
+#[cfg(all(feature = "webrtc", feature = "services"))]
+pub use xconn_webrtc::peer::{Config as PeerConfig, Endpoint, Peer, PeerClient, connect_managed};

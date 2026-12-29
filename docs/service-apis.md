@@ -73,7 +73,7 @@ persistence format.
 
 ## Managed direct connections
 
-The optional `services::peer::Peer` owns direct connections and retry
+The optional `services::peer::ManagedConnection` owns direct connections and retry
 scheduling while borrowing a hub session. Select once before starting an RPC;
 existing calls and streams are never migrated or replayed. Go supplies
 automatic routing through `Client.Connect` and realm-scoped `Session.Expose`. See

@@ -7,10 +7,10 @@ import { WebRTCConnection } from "./webrtc.js";
 import type { WebRTCSession } from "./webrtc.js";
 
 // Realm-scoped signaling, as in crates/xconn-webrtc/src/peer.rs.
-const RESOLVE = "io.xconn.peer.resolve";
-const OFFER = "io.xconn.peer.offer";
-const OFFERER_CANDIDATES = "io.xconn.peer.offerer_candidates";
-const ANSWERER_CANDIDATES = "io.xconn.peer.answerer_candidates";
+const RESOLVE = "io.xconn.peer.edge.resolve";
+const OFFER = "io.xconn.peer.edge.offer";
+const OFFERER_CANDIDATES = "io.xconn.peer.edge.offerer_candidates";
+const ANSWERER_CANDIDATES = "io.xconn.peer.edge.answerer_candidates";
 
 export type ConnectionPath = "routed" | "direct" | "closed";
 

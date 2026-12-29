@@ -3,7 +3,7 @@ use tokio::sync::mpsc;
 use xconn_core::{
     Codec, Serializer, SessionDetails, Value,
     {
-        peer::{MemoryPeer, Peer},
+        peer::{MemoryPeer, TransportPeer},
         requests::SubscribeBuilder,
         session::{Session, Subscription},
     },
@@ -11,7 +11,7 @@ use xconn_core::{
 
 struct Fixture {
     session: Session,
-    broker: Box<dyn Peer>,
+    broker: Box<dyn TransportPeer>,
 }
 impl Fixture {
     fn new() -> Self {

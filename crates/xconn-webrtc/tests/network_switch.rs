@@ -77,6 +77,42 @@ async fn direct_session_survives_moving_to_another_network() {
             Some("10.0.1.1")
         );
 
+        let (events, mut received) = tokio::sync::mpsc::channel(1);
+        client
+            .subscribe("updates", move |event| {
+                let events = events.clone();
+                async move {
+                    events.send(event.args).await.unwrap();
+                }
+            })
+            .send()
+            .await
+            .unwrap();
+
+        #[cfg(feature = "rpc-streams")]
+        let (mut writer, upload) = {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (started, mut ready) = tokio::sync::mpsc::channel(1);
+            backend
+                .register_context("upload", Default::default(), move |inv| {
+                    let started = started.clone();
+                    async move {
+                        let mut reader = inv.arg_stream(0).await.unwrap();
+                        assert_eq!(reader.read_u8().await.unwrap(), 1);
+                        started.send(()).await.unwrap();
+                        Result::arg(i64::from(reader.read_u8().await.unwrap()))
+                    }
+                })
+                .await
+                .unwrap();
+            let (reference, mut writer) = client.offer_stream().await.unwrap();
+            let uploader = client.session.clone();
+            let upload = tokio::spawn(async move { uploader.call("upload").arg(reference).send().await.unwrap() });
+            writer.write_u8(1).await.unwrap();
+            ready.recv().await.unwrap();
+            (writer, upload)
+        };
+
         // "Ethernet" goes away and "Wi-Fi" comes up with a different address.
         ip("addr add 10.0.2.1/24 dev wifi0");
         ip("route add default dev wifi0 metric 50");
@@ -104,6 +140,14 @@ async fn direct_session_survives_moving_to_another_network() {
             client.call("echo").arg(2).send().await.unwrap().args.unwrap(),
             vec![Value::Int(2)]
         );
+        backend.publish("updates").arg(3).send().await.unwrap();
+        assert_eq!(received.recv().await.unwrap(), vec![Value::Int(3)]);
+        #[cfg(feature = "rpc-streams")]
+        {
+            use tokio::io::AsyncWriteExt;
+            writer.write_u8(4).await.unwrap();
+            assert_eq!(upload.await.unwrap().args.unwrap(), vec![Value::Int(4)]);
+        }
         client.close().await.unwrap();
         client.connection.close().await.unwrap();
         provider.close().await;

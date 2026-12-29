@@ -12,7 +12,7 @@ use wampproto::authenticators::anonymous::AnonymousAuthenticator;
 use xconn_core::{
     Codec, Value,
     client::Client,
-    peer::Peer,
+    peer::TransportPeer,
     rawsocket::client_handshake,
     router::{RealmConfig, Router},
     server::Server,
@@ -44,7 +44,7 @@ async fn session(server: &Server) -> Session {
 }
 
 /// Connects a client that joins, sends `request`, reads the reply and never reads again.
-async fn stalled(server: &Server, request: &str) -> Box<dyn Peer> {
+async fn stalled(server: &Server, request: &str) -> Box<dyn TransportPeer> {
     let stream = TcpStream::connect(server.local_addr).await.unwrap();
     let peer = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
     let hello = r#"[1,"realm",{"roles":{"subscriber":{},"callee":{}}}]"#;
@@ -62,7 +62,7 @@ struct Drained {
 }
 
 /// Reads everything the router sends to a stalled client until the connection closes.
-async fn drain(peer: Box<dyn Peer>) -> Drained {
+async fn drain(peer: Box<dyn TransportPeer>) -> Drained {
     let mut received = 0;
     let mut last = None;
     let closed = timeout(Duration::from_secs(10), async {

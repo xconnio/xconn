@@ -1,6 +1,6 @@
 //! Client session runtime. Callbacks, task cancellation and waiters stay in xconn.
 use super::{
-    peer::Peer,
+    peer::TransportPeer,
     types::{EventFn, RegisterFn, RegisterRequest, SubscribeRequest},
 };
 use crate::{
@@ -152,7 +152,11 @@ struct State {
     ended: bool,
 }
 
-struct Task(tokio::task::JoinHandle<()>, Arc<dyn Peer>, tokio::runtime::Handle);
+struct Task(
+    tokio::task::JoinHandle<()>,
+    Arc<dyn TransportPeer>,
+    tokio::runtime::Handle,
+);
 
 impl Drop for Task {
     fn drop(&mut self) {
@@ -171,7 +175,7 @@ pub struct Session {
     idgen: Arc<SessionScopeIDGenerator>,
     call_order: Arc<tokio::sync::Mutex<i64>>,
     subscription_operations: Arc<tokio::sync::Mutex<()>>,
-    peer: Arc<dyn Peer>,
+    peer: Arc<dyn TransportPeer>,
     state: Arc<Mutex<State>>,
     disconnected: watch::Receiver<bool>,
     _task: Arc<Task>,
@@ -245,7 +249,7 @@ pub struct InvocationContext {
     pub invocation: Invocation,
     pub request_id: i64,
     pub(crate) cancelled: Arc<Cancellation>,
-    peer: Arc<dyn Peer>,
+    peer: Arc<dyn TransportPeer>,
     serializer: Arc<Box<dyn Serializer>>,
     receive_progress: bool,
     #[cfg(feature = "rpc-streams")]

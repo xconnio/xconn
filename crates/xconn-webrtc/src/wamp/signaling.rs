@@ -94,6 +94,7 @@ struct Answered {
 pub struct Provider {
     raw: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<RawChannel>>,
     signaling: Session,
+    withdrawn: tokio::sync::watch::Sender<bool>,
     registration: i64,
     restart_registration: Option<i64>,
     subscription: i64,
@@ -148,6 +149,8 @@ impl Provider {
             id: Some(sub.subscription_id),
         };
         let (raw_tx, raw) = tokio::sync::mpsc::channel(64);
+        let withdrawn = tokio::sync::watch::channel(false).0;
+        let offers = withdrawn.clone();
         let stored = connections.clone();
         let ended = Arc::new(tokio::sync::watch::channel(()).0);
         let ending = ended.clone();
@@ -164,6 +167,7 @@ impl Provider {
                 config.offer_procedure.clone(),
                 std::collections::HashMap::new(),
                 move |context| {
+                    let offers = offers.clone();
                     let advertise_restart = advertise_restart.load(std::sync::atomic::Ordering::Acquire);
                     let connections = stored.clone();
                     let raw = raw_tx.clone();
@@ -181,6 +185,10 @@ impl Provider {
                         let Ok(offer) = offer else {
                             return xconn::Result::error("wamp.error.invalid_argument");
                         };
+                        let mut stopped = offers.subscribe();
+                        if *stopped.borrow() {
+                            return xconn::Result::error("wamp.error.no_such_procedure");
+                        }
                         let operation = async {
                             let connection = Connection::new(ice_servers)
                                 .await
@@ -200,6 +208,11 @@ impl Provider {
                             };
                             let request_id = uuid::Uuid::new_v4().to_string();
                             let restart_token = uuid::Uuid::new_v4().to_string();
+                            // Serialize the commit with withdrawal. No await while holding the guard.
+                            let withdrawn = offers.borrow();
+                            if *withdrawn {
+                                return Err(Error::new("provider withdrawn"));
+                            }
                             connections.lock().unwrap().insert(
                                 request_id.clone(),
                                 Answered {
@@ -238,7 +251,12 @@ impl Provider {
                             .map_err(|e| Error::new(e.to_string()))
                         };
 
-                        match operation.await {
+                        let result = tokio::select! {
+                            biased;
+                            _ = stopped.changed() => return xconn::Result::error("wamp.error.no_such_procedure"),
+                            result = operation => result,
+                        };
+                        match result {
                             Ok(response) => xconn::Result::arg(response),
                             Err(_) => xconn::Result::error("wamp.error.runtime_error"),
                         }
@@ -249,22 +267,29 @@ impl Provider {
         if let Some(error) = registration.error {
             return Err(Error::new(error.uri));
         }
-        let restart_registration = Self::register_restart(&signaling, &config, connections.clone(), timeouts).await;
-        restart_available.store(restart_registration.is_some(), std::sync::atomic::Ordering::Release);
-        // Ownership of this subscription moves into Provider.
+        // Own the offer registration before the next await so cancelled setup
+        // withdraws it and closes any connections it has already accepted.
         subscription.id = None;
-        Ok(Self {
+        let mut provider = Self {
             raw: tokio::sync::Mutex::new(raw),
             signaling,
+            withdrawn,
             registration: registration.registration_id,
-            restart_registration,
+            restart_registration: None,
             subscription: sub.subscription_id,
             connections,
             ended,
             tasks,
             closed: tokio::sync::watch::channel(false).0,
             ice_servers,
-        })
+        };
+        provider.restart_registration =
+            Self::register_restart(&provider.signaling, &config, provider.connections.clone(), timeouts).await;
+        restart_available.store(
+            provider.restart_registration.is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+        Ok(provider)
     }
 
     /// Answer ICE restarts from offerers whose network changed. Optional: without it (an older
@@ -287,17 +312,16 @@ impl Provider {
                             xconn::Value::Str(id),
                             xconn::Value::Str(token),
                             xconn::Value::Str(offer),
-                            ..,
                         ] = context.invocation.args.as_slice()
                         else {
-                            return xconn::Result::error("wamp.error.invalid_argument");
-                        };
-                        let Ok(offer) = serde_json::from_str::<crate::Description>(offer) else {
                             return xconn::Result::error("wamp.error.invalid_argument");
                         };
                         let peer = connections.lock().unwrap().get(id).cloned();
                         let Some(peer) = peer.filter(|peer| &peer.restart_token == token) else {
                             return xconn::Result::error("wamp.error.not_authorized");
+                        };
+                        let Ok(offer) = serde_json::from_str::<crate::Description>(offer) else {
+                            return xconn::Result::error("wamp.error.invalid_argument");
                         };
                         let answer =
                             tokio::time::timeout(timeouts.handshake, peer.connection.answer_trickle(offer)).await;
@@ -323,6 +347,8 @@ impl Provider {
 
     /// Waits until no peer connection is left.
     pub async fn wait_idle(&self) {
+        // Each pending offer holds a receiver until it commits or is cancelled.
+        self.withdrawn.closed().await;
         let mut ended = self.ended.subscribe();
         let _ = ended.wait_for(|_| self.connections.lock().unwrap().is_empty()).await;
     }
@@ -350,13 +376,35 @@ impl Provider {
         Some(self.accept_raw().await?.into_channel().await)
     }
 
+    // Close admission before callers start draining connections, even when the
+    // signaling cleanup future runs concurrently or times out.
+    pub(crate) fn withdraw(&self) -> impl Future<Output = ()> + '_ {
+        let already_withdrawn = self.withdrawn.send_replace(true);
+        async move {
+            if already_withdrawn {
+                return;
+            }
+            let restart = async {
+                if let Some(id) = self.restart_registration {
+                    let _ = self.signaling.unregister(id).await;
+                }
+            };
+            let _ = tokio::join!(
+                self.signaling.unregister(self.registration),
+                restart,
+                self.signaling.unsubscribe(self.subscription),
+            );
+        }
+    }
+
     pub async fn close(&self) {
         self.closed.send_replace(true);
-        let _ = self.signaling.unregister(self.registration).await;
-        if let Some(registration) = self.restart_registration {
-            let _ = self.signaling.unregister(registration).await;
-        }
-        let _ = self.signaling.unsubscribe(self.subscription).await;
+        let cleanup = self.withdraw();
+        tokio::join!(cleanup, self.close_connections());
+    }
+
+    pub(crate) async fn close_connections(&self) {
+        self.withdrawn.closed().await;
         let peers: Vec<_> = self
             .connections
             .lock()
@@ -368,8 +416,12 @@ impl Provider {
             let _ = peer.close().await;
         }
 
-        for task in self.tasks.lock().unwrap().drain(..) {
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
+        for task in &tasks {
             task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
         }
     }
 }
@@ -377,6 +429,7 @@ impl Provider {
 impl Drop for Provider {
     fn drop(&mut self) {
         self.closed.send_replace(true);
+        let withdrawn = self.withdrawn.send_replace(true);
 
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
@@ -390,17 +443,20 @@ impl Drop for Provider {
             .map(|(_, peer)| peer.connection)
             .collect();
         let signaling = self.signaling.clone();
+
         let registration = self.registration;
         let restart_registration = self.restart_registration;
         let subscription = self.subscription;
 
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = signaling.unregister(registration).await;
-                if let Some(registration) = restart_registration {
+                if !withdrawn {
                     let _ = signaling.unregister(registration).await;
+                    if let Some(registration) = restart_registration {
+                        let _ = signaling.unregister(registration).await;
+                    }
+                    let _ = signaling.unsubscribe(subscription).await;
                 }
-                let _ = signaling.unsubscribe(subscription).await;
 
                 for peer in peers {
                     let _ = peer.close().await;
@@ -528,11 +584,7 @@ async fn offerer_signaling(
             }
             _ = connection.stalled(delay), if established && restart_token.is_some() && signaling.connected() => {
                 let token = restart_token.clone().unwrap_or_default();
-                let restart = restart_ice(&connection, &signaling, &config, &id, &token);
-                recovering = matches!(tokio::time::timeout(timeouts.handshake, restart).await, Ok(Ok(())));
-                if !recovering {
-                    connection.abort_restart().await;
-                }
+                recovering = restart_ice(&connection, &signaling, &config, &id, &token, timeouts.handshake).await.is_ok();
             }
         }
     }
@@ -546,7 +598,9 @@ async fn restart_ice(
     config: &SignalingConfig,
     id: &str,
     token: &str,
+    timeout: std::time::Duration,
 ) -> std::result::Result<(), Error> {
+    let procedure = restart_procedure(&config.offer_procedure);
     let offer = match connection.restart_offer().await {
         Ok(offer) => offer,
         // The peer can no longer negotiate (its driver stopped): end it rather than retry forever.
@@ -555,25 +609,30 @@ async fn restart_ice(
             return Err(Error::new(error.to_string()));
         }
     };
-    let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
-    let response = signaling
-        .call(&restart_procedure(&config.offer_procedure))
-        .arg(id)
-        .arg(token)
-        .arg(json)
-        .send()
-        .await?;
-    if let Some(error) = response.error {
-        return Err(Error::new(error.uri));
-    }
-    let Some(xconn::Value::Str(json)) = response.args.unwrap_or_default().into_iter().next() else {
-        return Err(Error::new("invalid ICE restart response"));
+    let exchange = async {
+        let json = serde_json::to_string(&offer).map_err(|e| Error::new(e.to_string()))?;
+        let response = signaling.call(&procedure).arg(id).arg(token).arg(json).send().await?;
+        if let Some(error) = response.error {
+            return Err(Error::application(error));
+        }
+        let Some(xconn::Value::Str(json)) = response.args.unwrap_or_default().into_iter().next() else {
+            return Err(Error::new("invalid ICE restart response"));
+        };
+        serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))
     };
-    let answer: crate::Description = serde_json::from_str(&json).map_err(|e| Error::new(e.to_string()))?;
-    connection
-        .set_remote(answer)
-        .await
-        .map_err(|e| Error::new(e.to_string()))
+    // Never cancel between installing the local offer and the remote answer.
+    let result = match tokio::time::timeout(timeout, exchange).await {
+        Ok(Ok(answer)) => connection
+            .set_remote(answer)
+            .await
+            .map_err(|e| Error::new(e.to_string())),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(Error::new("ICE restart timed out")),
+    };
+    if result.is_err() {
+        connection.abort_restart().await;
+    }
+    result
 }
 
 async fn connect_inner(
@@ -867,6 +926,33 @@ mod restart_tests {
             .unwrap();
             let before = remote_ufrag(&client.connection).await;
 
+            // The signaling path stalls. Keep the current session usable and
+            // allow the next recovery attempt to issue a fresh offer.
+            provider
+                .signaling
+                .register("stalled.restart", |_| std::future::pending())
+                .send()
+                .await
+                .unwrap();
+            let mut stalled = config("to-client", "to-provider");
+            stalled.offer_procedure = "stalled".into();
+            let error = restart_ice(
+                &client.connection,
+                &client_session,
+                &stalled,
+                "id",
+                "token",
+                Duration::from_millis(100),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), "ICE restart timed out");
+            assert!(client.connection.peer.pending_local_description().await.is_none());
+            assert_eq!(
+                client.call("echo").arg(6).send().await.unwrap().args.unwrap(),
+                vec![Value::Int(6)]
+            );
+
             client.connection.simulate_disconnect();
             while remote_ufrag(&client.connection).await == before {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -876,6 +962,19 @@ mod restart_tests {
                 client.call("echo").arg(7).send().await.unwrap().args.unwrap(),
                 vec![Value::Int(7)]
             );
+            // A missing restart procedure must not leave a pending local offer.
+            provider.withdraw().await;
+            let result = restart_ice(
+                &client.connection,
+                &client_session,
+                &config("to-client", "to-provider"),
+                "gone",
+                "gone",
+                Duration::from_secs(2),
+            )
+            .await;
+            assert!(result.is_err());
+            assert!(client.connection.peer.pending_local_description().await.is_none());
             client.close().await.unwrap();
             client.connection.close().await.unwrap();
             provider.close().await;
@@ -913,11 +1012,16 @@ mod restart_tests {
             .call("offer.restart")
             .arg(response.request_id)
             .arg("guessed")
-            .arg(offer)
+            .arg(offer.clone())
             .send()
             .await
             .unwrap();
         assert_eq!(forged.error.unwrap().uri, "wamp.error.not_authorized");
+        // Even if signaling cleanup is stalled, new offers cannot create workers.
+        let cleanup = provider.withdraw();
+        let refused = caller.call("offer").arg(offer).send().await.unwrap();
+        assert_eq!(refused.error.unwrap().uri, "wamp.error.no_such_procedure");
+        cleanup.await;
         offerer.close().await.unwrap();
         provider.close().await;
     }
