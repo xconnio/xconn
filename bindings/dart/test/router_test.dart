@@ -1,16 +1,11 @@
 import "dart:async";
 
 import "package:test/test.dart";
-import "package:xconn/src/client.dart" show connectNative;
 import "package:xconn/src/native.dart" as native;
 import "package:xconn/xconn.dart";
 
 Matcher _fails(String message) =>
     throwsA(isA<ProtocolError>().having((error) => error.message, "message", contains(message)));
-
-// There is no public in-memory connection yet, so use the native operation.
-Future<Session> _connect(Router router, String realm) =>
-    connectNative<Session>(Client(), "connect_local", {"handle": router.handle, "realm": realm});
 
 void main() {
   test("adds, inspects, aliases and removes realms", () async {
@@ -61,6 +56,7 @@ void main() {
       await expectLater(router.hasRealm("realm1"), throwsStateError);
       await expectLater(router.removeRealm("realm1"), throwsStateError);
       await expectLater(router.addAlias("realm1", "alias"), throwsStateError);
+      await expectLater(router.connect("realm1", "client", "trusted"), throwsStateError);
     }
   });
 
@@ -74,7 +70,7 @@ void main() {
         discloseCaller: option == "discloseCaller",
         disclosePublisher: option == "disclosePublisher",
       );
-      final first = await _connect(router, "realm1");
+      final first = await router.connect("realm1", "first", "trusted");
       addTearDown(first.close);
       final joined = Completer<void>();
       final published = Completer<Event>();
@@ -86,7 +82,7 @@ void main() {
         return Result();
       }).send();
 
-      final second = await _connect(router, "realm1");
+      final second = await router.connect("realm1", "second", "trusted");
       addTearDown(second.close);
       await second.call("echo").send();
       final invocation = await invoked.future;

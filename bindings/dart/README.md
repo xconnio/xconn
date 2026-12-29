@@ -24,9 +24,8 @@ Future<void> main() async {
 ```
 
 Connect to a Rust, Go, Python or external WAMP router, or [embed one](#embedded-router) in
-your program. Dart has no in-memory router session helpers. Client operations use fluent
-`call`/`register`/`subscribe`/`publish` builders and `send()`. Progressive calls/results and
-application callbacks are supported. Custom `BaseSession` implementations and the
+your program. Client operations use fluent `call`/`register`/`subscribe`/`publish` builders
+and `send()`. Progressive calls/results and application callbacks are supported. Custom `BaseSession` implementations and the
 `Peer`-backed `PeerBaseSession` adapter remain available. Import custom authenticator interfaces from
 `package:xconn/auth.dart`, serializers from `package:xconn/serializers.dart`,
 and custom-codec message views from `package:xconn/messages.dart`. No Wampproto
@@ -153,6 +152,53 @@ or aliasing an unknown realm, throws `ProtocolError`.
 Closing the router removes its realms and closes its listeners. You can close it more than
 once, but any other operation on a closed router throws `StateError`.
 
+### Connect from the same process
+
+Call `connect(realm, authid, authrole)` to use the router from your own application without
+opening a port. It returns a regular `Session`:
+
+```dart
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final router = Router();
+
+  try {
+    await router.addRealm("realm1");
+    final backend = await router.connect("realm1", "backend", "trusted");
+    final client = await router.connect("realm1", "alice", "trusted");
+
+    await backend.register("greet", (invocation) async => Result(args: ["Hello, ${invocation.args[0]}"])).send();
+    print((await client.call("greet").arg("Alice").send()).args); // [Hello, Alice]
+
+    await backend.subscribe("news", (event) => print(event.args)).send(); // [It works]
+    await client.publish("news").arg("It works").option("acknowledge", true).send();
+
+    await client.close();
+    await backend.close();
+  } finally {
+    await router.close();
+  }
+}
+```
+
+Your application chooses the `authid` and `authrole`, and the router trusts them without any
+authentication, so never take them from unverified input. The role decides what the session
+may do. A new realm has the roles `trusted` and `anonymous`, which both allow everything. A
+session with any other role is refused every operation. A refused publish throws an error only
+if you set its `acknowledge` option. Whatever its role, a local session can set the
+`forward_for` call option, which tells the callee whom it calls for, so do not pass on call
+options from unverified input either.
+
+Pass `serializer` to replace MessagePack. Connecting to an unknown realm throws
+`ProtocolError`. Closing one session leaves the others connected, and closing the router
+disconnects them all and ends their pending calls. Keep a reference to each session until you
+close it, because Dart can collect an unreferenced session that still has handlers.
+
+Local sessions have no [queue limits](https://github.com/xconnio/xconn/blob/main/docs/slow-consumers.md).
+Messages for a session whose handlers fall behind stay in memory until they catch up, so keep
+handlers fast or limit how much you publish.
+
 ### Accept clients
 
 Call `listen(address, transport)` to accept clients over TCP. The transport is `websocket`
@@ -206,8 +252,7 @@ Future<void> main() async {
 program does. A router can have several listeners. Closing one disconnects its clients and
 frees its port, while the others keep serving. A listener stays open until you close it or
 its router, even if you keep no reference to either. It does not keep the program running,
-so wait for something else, as the server above does. Sessions in the same process must
-also connect through a listener.
+so wait for something else, as the server above does.
 
 Flutter also has a class named `Router`. If a file uses both, import XConn with a prefix,
 such as `import "package:xconn/xconn.dart" as xconn;`, and create an `xconn.Router()`.

@@ -1,0 +1,3 @@
+# Suites share one process. A subprocess started by one suite briefly inherits another suite's
+# sockets and keeps their ports in use, which breaks tests that rebind a port.
+concurrency: 1
