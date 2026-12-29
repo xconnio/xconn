@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.13.1
+
 ## 0.13.0
 
 - Add `Router` and `AsyncRouter` to embed a router, serve clients from it and connect

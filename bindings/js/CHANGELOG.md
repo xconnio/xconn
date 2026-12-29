@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1
+
+- Connect directly faster: WebRTC signaling and the first handshake take fewer round trips.
+- A managed peer offers a connection first, and looks its edge up only after a failed attempt.
+
 ## 0.13.0
 
 - **Breaking:** direct connections now use signaling names under `io.xconn.peer.edge.`.
