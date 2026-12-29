@@ -1,6 +1,16 @@
 """Python XConn client APIs backed by the shared Rust runtime."""
 
-from xconn.auth import AnonymousAuthenticator, CryptoSignAuthenticator, TicketAuthenticator, WAMPCRAAuthenticator
+from xconn.auth import (
+    AnonymousAuthenticator,
+    AuthorizationRequest,
+    AuthRequest,
+    Credentials,
+    CryptoSignAuthenticator,
+    Permission,
+    TicketAuthenticator,
+    WAMPCRAAuthenticator,
+    derive_cra_key,
+)
 from xconn.serializers import CBORSerializer, JSONSerializer, MsgPackSerializer
 
 from .app import App, Component, register, subscribe
@@ -35,6 +45,11 @@ __all__ = [
     "TicketAuthenticator",
     "WAMPCRAAuthenticator",
     "CryptoSignAuthenticator",
+    "AuthRequest",
+    "Credentials",
+    "derive_cra_key",
+    "Permission",
+    "AuthorizationRequest",
     "JSONSerializer",
     "MsgPackSerializer",
     "CBORSerializer",
