@@ -47,6 +47,15 @@ impl ProbeRequest<'_> {
 }
 
 impl SubscribeBuilder<'_> {
+    /// Signal when SUBSCRIBE has been sent so another request can follow on the same session.
+    /// The returned future still waits for the broker's acknowledgement.
+    pub async fn send_notifying(
+        self,
+        sent: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<crate::SubscribeResponse, crate::Error> {
+        self.session.subscribe_notifying(self.request, sent).await
+    }
+
     /// Subscribe and return a handle that can unsubscribe this handler independently.
     pub async fn send_handle(self) -> Result<super::session::Subscription, crate::Error> {
         self.session.subscribe_handle(self.request).await
