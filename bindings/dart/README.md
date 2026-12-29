@@ -1,4 +1,4 @@
-# Dart client binding
+# Dart binding
 
 The Dart client uses `Future` for asynchronous WAMP operations and Rust for networking.
 Client connections use MessagePack by default.
@@ -23,12 +23,11 @@ Future<void> main() async {
 }
 ```
 
-You can create an [embedded router](#embedded-router) and manage its realms. Dart has no
-Server or in-memory router session helpers, so clients need a Rust/Go or external WAMP
-router. Client operations use fluent `call`/`register`/`subscribe`/`publish`
-builders and `send()`. Progressive calls/results and application callbacks are
-supported. Custom `BaseSession` implementations and the `Peer`-backed `PeerBaseSession`
-adapter remain available. Import custom authenticator interfaces from
+Connect to a Rust, Go, Python or external WAMP router, or [embed one](#embedded-router) in
+your program. Dart has no in-memory router session helpers. Client operations use fluent
+`call`/`register`/`subscribe`/`publish` builders and `send()`. Progressive calls/results and
+application callbacks are supported. Custom `BaseSession` implementations and the
+`Peer`-backed `PeerBaseSession` adapter remain available. Import custom authenticator interfaces from
 `package:xconn/auth.dart`, serializers from `package:xconn/serializers.dart`,
 and custom-codec message views from `package:xconn/messages.dart`. No Wampproto
 Dart package or separate protocol native library is needed.
@@ -151,9 +150,64 @@ An alias is another name for the same realm. Removing one name disconnects the r
 sessions and leaves the other names in place. Adding a name that is in use, or removing
 or aliasing an unknown realm, throws `ProtocolError`.
 
-Closing the router removes its realms. You can close it more than once, but any other
-operation on a closed router throws `StateError`. The Dart API cannot yet open listeners
-or connect sessions to an embedded router.
+Closing the router removes its realms and closes its listeners. You can close it more than
+once, but any other operation on a closed router throws `StateError`.
+
+### Accept clients
+
+Call `listen(address, transport)` to accept clients over TCP. The transport is `websocket`
+(the default), `rawsocket` or `yamux`. Save this server as `bin/server.dart`. It accepts
+WebSocket and RawSocket clients until you press Ctrl+C:
+
+```dart
+import "dart:io";
+
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final router = Router();
+
+  try {
+    await router.addRealm("realm1");
+    final websocket = await router.listen("127.0.0.1:8080");
+    final rawsocket = await router.listen("127.0.0.1:0", "rawsocket");
+    print("ws://${websocket.address} rs://${rawsocket.address}");
+    await ProcessSignal.sigint.watch().first;
+  } finally {
+    await router.close();
+  }
+}
+```
+
+Run `dart run bin/server.dart`. Port 0 picks a free port, and `address` reports the actual
+one. Connect from another program, such as `bin/client.dart`, with the `ws://`, `rs://` or
+`yamux://` scheme that matches the transport:
+
+```dart
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final session = await connectAnonymous("ws://127.0.0.1:8080", "realm1");
+
+  try {
+    await session.register("greet", (invocation) async => Result(args: ["Hello, ${invocation.args[0]}"])).send();
+    print((await session.call("greet").arg("Alice").send()).args); // [Hello, Alice]
+  } finally {
+    await session.close();
+  }
+}
+```
+
+> **Warning:** Every client can join without credentials and call, register, publish and
+> subscribe to anything in the realm. The Dart API cannot restrict this yet, and these
+> listeners do not use TLS. Listen on a loopback address such as `127.0.0.1`.
+
+`listen` throws `ProtocolError` if it cannot use the address, for example because another
+program does. A router can have several listeners. Closing one disconnects its clients and
+frees its port, while the others keep serving. A listener stays open until you close it or
+its router, even if you keep no reference to either. It does not keep the program running,
+so wait for something else, as the server above does. Sessions in the same process must
+also connect through a listener.
 
 Flutter also has a class named `Router`. If a file uses both, import XConn with a prefix,
 such as `import "package:xconn/xconn.dart" as xconn;`, and create an `xconn.Router()`.

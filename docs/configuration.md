@@ -76,10 +76,9 @@ For established clients, see [queue limits and timeouts](slow-consumers.md).
 You can embed a router in a
 [Rust](https://github.com/xconnio/xconn/tree/main/crates/xconn#router) or
 [Go](https://github.com/xconnio/xconn/tree/main/bindings/go#embedded-router) program.
-[Python](https://github.com/xconnio/xconn/tree/main/bindings/python#embedded-router) programs
-can also embed one, but cannot yet configure its roles or authentication.
+[Python](https://github.com/xconnio/xconn/tree/main/bindings/python#embedded-router) and
 [Dart](https://github.com/xconnio/xconn/tree/main/bindings/dart#embedded-router) programs
-can create a router and manage its realms, but cannot yet serve clients from it.
+can also embed one, but cannot yet configure its roles or authentication.
 
 Embedded applications can use `Router::configure_realms` to validate a
 batch before changing the realm table. Add and remove the same name to
