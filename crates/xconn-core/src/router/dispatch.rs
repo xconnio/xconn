@@ -58,7 +58,12 @@ pub(super) fn dispatch_message(
         guard.arm_timeout(realm, id, request_id, timeout);
     }
     match dispatch {
-        Dispatch::Close => return Ok(false),
+        Dispatch::Close => {
+            // Release registrations under the same lock that queued GOODBYE, so a client that
+            // has read it can register the same procedures again.
+            guard.detach(id);
+            return Ok(false);
+        }
         Dispatch::Deliver(out) => deliver_rpc(realm, guard, id, out)?,
         Dispatch::Continue => {}
     }

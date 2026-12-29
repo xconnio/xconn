@@ -1391,3 +1391,7 @@ mod tests {
         assert_eq!(pending(), 0, "the guard timed out");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/internal/goodbye.rs"]
+mod goodbye_tests;
