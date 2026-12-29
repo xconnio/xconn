@@ -93,6 +93,8 @@ subscriber over any socket that implements the `Read` and `Write` traits of
 (`cbor`, `msgpack` or `json`) and authentication (`cryptosign` or `wampcra`,
 besides Anonymous and Ticket) through `wampproto`'s features. Flash sizes for
 each are in [benchmarks/bare-metal](https://github.com/xconnio/xconn/tree/main/benchmarks/bare-metal).
+Firmware that runs this client on an ESP32 over Wi-Fi is in
+[examples/esp32](https://github.com/xconnio/xconn/tree/main/examples/esp32).
 
 ```toml
 xconn = { version = "0.10", default-features = false, features = ["portable"] }
