@@ -354,6 +354,7 @@ export class DataChannel {
 
 class ChannelPeer implements MessagePeer {
     private readonly framing: RawSocketFraming;
+    private accepted?: Promise<void>;
 
     constructor(
         private readonly channel: DataChannel,
@@ -366,27 +367,42 @@ class ChannelPeer implements MessagePeer {
         channel.onDisconnect(() => this.framing.free());
     }
 
-    async negotiate(signal: AbortSignal): Promise<void> {
+    /** Sends the handshake without waiting for its reply: HELLO may follow at once. */
+    async negotiate(signal: AbortSignal, timeout: number): Promise<void> {
         await abortable(this.channel.opened, signal);
         await abortable(this.channel.send(rustCall(() => this.framing.handshake())), signal);
-        const response = await this.channel.receive(signal);
-        if (typeof response === "string") {
-            throw new ProtocolError("Text RawSocket handshake");
-        }
+        this.accepted = this.accept(timeout);
+        void this.accepted.catch(() => undefined);
+    }
 
-        rustCall(() => this.framing.accept_handshake(response));
+    private async accept(timeout: number): Promise<void> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new ProtocolError("WebRTC handshake timed out")), timeout);
+        try {
+            const response = await this.channel.receive(controller.signal);
+            if (typeof response === "string") {
+                throw new ProtocolError("Text RawSocket handshake");
+            }
+
+            rustCall(() => this.framing.accept_handshake(response));
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     send(payload: Payload): Promise<void> {
         const data = payloadBytes(payload);
-        if (data.length > this.framing.send_limit()) {
+        // Zero until the handshake's reply, which receive() waits for: only HELLO goes before it.
+        const limit = this.framing.send_limit();
+        if (limit > 0 && data.length > limit) {
             throw new ProtocolError("WAMP payload exceeds peer limit");
         }
 
         return this.channel.writeMessage(data);
     }
 
-    receive(): Promise<Uint8Array> {
+    async receive(): Promise<Uint8Array> {
+        await this.accepted;
         return this.channel.readMessage();
     }
 
@@ -698,25 +714,10 @@ export class WebRTCConnection {
                 const peer = new ChannelPeer(channel, serializer);
                 try {
                     await this.waitChannel(channel, this.options.openTimeout, signal);
-                    const controller = new AbortController();
-                    const abort = () => controller.abort(signal.reason);
-                    signal.addEventListener("abort", abort, { once: true });
-                    if (signal.aborted) {
-                        abort();
-                    }
-
-                    const deadline = timeoutValue(this.options.handshakeTimeout ?? 5000, "handshakeTimeout");
-                    const timer = setTimeout(
-                        () => controller.abort(new ProtocolError("WebRTC handshake timed out")),
-                        deadline,
+                    await peer.negotiate(
+                        signal,
+                        timeoutValue(this.options.handshakeTimeout ?? 5000, "handshakeTimeout"),
                     );
-                    try {
-                        await peer.negotiate(controller.signal);
-                    } finally {
-                        clearTimeout(timer);
-                        signal.removeEventListener("abort", abort);
-                    }
-
                     return peer;
                 } catch (error) {
                     await peer.close();
