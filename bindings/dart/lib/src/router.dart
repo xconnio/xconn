@@ -1,11 +1,18 @@
 import "dart:async";
 
+import "package:xconn/serializers.dart";
 import "package:xconn/src/callbacks.dart" show fields;
+import "package:xconn/src/client.dart";
 import "package:xconn/src/native.dart" as native;
 import "package:xconn/src/native_transport.dart";
+import "package:xconn/src/session.dart";
+import "package:xconn/src/types.dart";
 
 // A listener serves until it is closed, so the garbage collector must not finalize it or its router.
 final _openListeners = <RouterListener>{};
+
+// Collecting a router closes it, so each local session keeps its router alive.
+final _sessionRouters = Expando<Router>();
 
 /// Accepts clients for a [Router] until it or the router is closed.
 class RouterListener extends NativeTransportResource {
@@ -66,6 +73,25 @@ class Router extends NativeTransportResource {
   /// Makes [alias] another name for [realm].
   Future<void> addAlias(String realm, String alias) async {
     await request("realm_alias", {"realm": realm, "alias": alias});
+  }
+
+  /// Connects a session in this process, without opening a port.
+  /// The router trusts [authid] and [authrole] without authentication.
+  /// Timing out this returned Future also releases the session.
+  Future<Session> connect(String realm, String authid, String authrole, {Serializer? serializer}) {
+    if (_closing != null) {
+      return Future.error(StateError("Router closed"));
+    }
+    return connectNative(
+      Client(config: ClientConfig(serializer: serializer)),
+      "connect_internal",
+      {"handle": handle, "realm": realm, "authid": authid, "authrole": authrole},
+      sessionFactory: (response, callbacks) {
+        final session = Session.fromNative(response, callbacks: callbacks);
+        _sessionRouters[session] = this;
+        return session;
+      },
+    );
   }
 
   /// Accepts clients on [address], such as `127.0.0.1:8080`. Port 0 picks a free port.
