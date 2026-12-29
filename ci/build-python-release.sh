@@ -17,5 +17,5 @@ fi
 uvx --python "${PYTHON_BIN:-python3}" twine check "$output/dist/"*
 uv venv --python "${PYTHON_BIN:-python3}" "$output/venv"
 uv pip install --python "$output/venv/bin/python" "$output/dist/"*.whl pytest pytest-asyncio
-# Exercise Rust-backed crypto from the installed wheel, with no Python crypto deps.
-"$output/venv/bin/python" -m pytest bindings/python/tests/test_crypto.py -q
+# Exercise Rust-backed crypto and the embedded router from the installed wheel, with no Python crypto deps.
+"$output/venv/bin/python" -m pytest bindings/python/tests/test_crypto.py bindings/python/tests/test_router.py -q

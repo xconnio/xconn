@@ -42,4 +42,5 @@ Await each request and use `async with` to close the session on exit.
 - [Streaming calls](../streaming-calls.md)
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
+- [Create an embedded router in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#embedded-router)
 - [QUIC, WebTransport and WebRTC in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#quic-connections)

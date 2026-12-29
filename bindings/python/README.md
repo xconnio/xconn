@@ -29,8 +29,8 @@ operations use fluent `call`/`register`/`subscribe`/`publish` builders with a
 `send()` method. Async sessions also support direct awaiting. Application
 callbacks, progress and custom transport/codec adapters remain available.
 
-`App`/`Component` helpers remain optional client composition APIs. Embedded router,
-server, `start_router` and in-memory router conveniences have been removed.
+`App`/`Component` helpers remain optional client composition APIs. Server,
+`start_router` and in-memory router conveniences have been removed.
 
 ## Installation
 
@@ -108,6 +108,50 @@ type for handler replies, progressive results and completed calls.
 
 Progressive RPCs use the fluent `stream()` terminal (`Stream()`/`StreamContext()` in Go).
 See the [cross-language streaming API](https://github.com/xconnio/xconn/blob/main/docs/streaming.md) for examples and lifecycle rules.
+
+## Embedded router
+
+Create a router inside your process and manage its realms:
+
+```python
+from xconn import Router
+
+with Router() as router:
+    router.add_realm("realm1", meta=True, disclose_caller=True, disclose_publisher=True)
+    router.add_alias("realm1", "main")
+    print(router.has_realm("main"))  # True
+    router.remove_realm("main")
+```
+
+With asyncio, use `AsyncRouter` and await each operation:
+
+```python
+import asyncio
+
+from xconn import AsyncRouter
+
+
+async def main():
+    async with AsyncRouter() as router:
+        await router.add_realm("realm1")
+        print(await router.has_realm("realm1"))  # True
+
+
+asyncio.run(main())
+```
+
+`meta` enables the realm's session meta procedures and events. `disclose_caller` and
+`disclose_publisher` tell callees and subscribers the session ID, authid and authrole of
+each caller and publisher, plus the public key of a caller that used cryptosign. All three
+are off by default.
+
+An alias is another name for the same realm. Removing one name disconnects the realm's
+sessions and leaves the other names in place. Adding a name that is in use, or removing
+or aliasing an unknown realm, raises `RuntimeError`.
+
+Closing the router removes its realms. You can close it more than once, but any other
+operation on a closed router raises `RuntimeError`. The Python API cannot yet open
+listeners or connect sessions to an embedded router.
 
 ## Progressive results
 

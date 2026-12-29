@@ -10,6 +10,7 @@ from .client import Client, Session, TransportPool, connect_anonymous
 from .discovery import AsyncDiscovery, Discovery, Endpoint
 from .exception import ApplicationError
 from .payload import PayloadError
+from .router import AsyncRouter, Router
 from .types import Event, Invocation, Result
 from .utils import run
 
@@ -25,6 +26,8 @@ __all__ = [
     "TransportPool",
     "AsyncClient",
     "AsyncSession",
+    "Router",
+    "AsyncRouter",
     "run",
     "AnonymousAuthenticator",
     "TicketAuthenticator",
