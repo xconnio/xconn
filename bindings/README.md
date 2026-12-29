@@ -7,7 +7,7 @@ routing, cryptography, and lifecycle management to the shared binding runtime.
 | --- | --- | --- |
 | [Browser JS / TypeScript](js) | `@xconnio/xconn` | WebSocket, WebTransport and WebRTC clients through WASM |
 | [Dart](dart) | `xconn` | Future-based clients, QUIC, WebTransport and WebRTC |
-| [Python](python) | `xconn` | Blocking/asyncio clients, embedded router realms, QUIC, WebTransport and WebRTC |
+| [Python](python) | `xconn` | Blocking/asyncio clients, embedded router with WebSocket, RawSocket and Yamux listeners, QUIC, WebTransport and WebRTC |
 | [Go](go) | `github.com/xconnio/xconn/bindings/go` | Client, router/server, QUIC, WebTransport and WebRTC |
 
 `runtime` implements shared handle, job, and callback ownership. `ffi` exposes
@@ -17,8 +17,8 @@ publication is a separate release step.
 
 Browser networking uses native WebSocket, WebTransport and WebRTC APIs. Its WASM
 adapter contains the sans-I/O protocol engine, not the native networking runtime.
-Rust and Go expose routers and servers. Python can create a router and manage its realms,
-but cannot serve clients from it. Dart is client-only.
+Rust and Go expose routers and servers. Python can serve WebSocket, RawSocket and Yamux clients
+from an embedded router, but cannot configure roles or authentication yet. Dart is client-only.
 
 ## Transport support
 

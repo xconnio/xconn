@@ -36,7 +36,7 @@ class _AsyncResource:
     async def close(self):
         handle, self._handle = self._handle, 0
         if handle:
-            # Releasing a handle is immediate and cannot be interrupted by task cancellation.
+            # Closing a handle is brief and must not be interrupted by task cancellation.
             bridge.execute("close", handle=handle)
 
     async def __aenter__(self):
