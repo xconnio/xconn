@@ -247,7 +247,8 @@ Future<void> main() async {
 > **Warning:** This realm is open. Every client can join without credentials and call, register,
 > publish and subscribe to anything in it. [Restrict access](#restrict-access) before you let
 > clients you do not trust reach a listener. These listeners do not use TLS, so messages and
-> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1`.
+> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1`, or
+> [encrypt connections](#encrypt-connections).
 
 `listen` throws `ProtocolError` if it cannot use the address, for example because another
 program does. A router can have several listeners. Closing one disconnects its clients and
@@ -257,6 +258,78 @@ so wait for something else, as the server above does.
 
 Flutter also has a class named `Router`. If a file uses both, import XConn with a prefix,
 such as `import "package:xconn/xconn.dart" as xconn;`, and create an `xconn.Router()`.
+
+### Encrypt connections
+
+`listenQuic` accepts [QUIC](https://github.com/xconnio/xconn/blob/main/docs/transports/quic.md)
+clients and `listenWebTransport` accepts
+[WebTransport](https://github.com/xconnio/xconn/blob/main/docs/transports/webtransport.md)
+clients, including browsers. Both run over UDP, are always encrypted and carry RPC streams. They
+need a certificate and its private key. For local development, create a self-signed one:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 10 \
+  -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+  -addext basicConstraints=critical,CA:FALSE -keyout key.pem -out cert.pem
+```
+
+Save this server as `bin/encrypted_server.dart`:
+
+```dart
+import "dart:io";
+
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final certificate = await File("cert.pem").readAsString();
+  final privateKey = await File("key.pem").readAsString();
+  final router = Router();
+
+  try {
+    await router.addRealm("realm1");
+    final quic = await router.listenQuic("127.0.0.1:8443", certificate: certificate, privateKey: privateKey);
+    final webTransport = await router.listenWebTransport(
+      "127.0.0.1:8444",
+      certificate: certificate,
+      privateKey: privateKey,
+      path: "/wamp",
+    );
+    print("quic://${quic.address} https://${webTransport.address}/wamp");
+    await ProcessSignal.sigint.watch().first;
+  } finally {
+    await router.close();
+  }
+}
+```
+
+Run `dart run bin/encrypted_server.dart`. Then use either URL in `bin/client.dart` from
+[Accept clients](#accept-clients), such as `quic://127.0.0.1:8443`. It works without setup because
+clients trust any certificate from a loopback host.
+
+`certificate` may hold a whole chain, such as a `fullchain.pem`, with the router's own certificate
+first. `privateKey` must match it and must not be encrypted. `path` defaults to `/`, and clients that
+ask for another path are refused. To replace an expiring certificate, close the listener and listen
+again.
+
+For other hosts, clients check the certificate against the system's certificate authorities. To use
+a self-signed one, print its fingerprint and give it to the clients:
+
+```sh
+openssl x509 -in cert.pem -outform DER | openssl dgst -sha256 -binary | base64
+```
+
+```dart
+final client = Client(config: ClientConfig(certificateFingerprint: base64.decode("<fingerprint>")));
+final session = await client.connect("quic://192.168.1.20:8443", "realm1");
+```
+
+Browsers accept a self-signed certificate only by
+[its fingerprint](https://github.com/xconnio/xconn/blob/main/docs/transports/webtransport.md#connect-from-a-browser),
+and only if it uses an ECDSA key and is valid for at most 14 days, like the one above.
+
+A certificate or key that is not complete PEM data throws `ArgumentError`. An invalid address or path,
+or a key that does not match its certificate, throws `ProtocolError`. [Access rules](#restrict-access)
+apply to these listeners too. Remember to open the port for UDP in your firewall.
 
 ### Restrict access
 

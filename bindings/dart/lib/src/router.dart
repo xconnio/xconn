@@ -1,4 +1,6 @@
 import "dart:async";
+import "dart:convert";
+import "dart:typed_data";
 
 import "package:xconn/serializers.dart";
 import "package:xconn/src/callbacks.dart";
@@ -14,6 +16,26 @@ final _openListeners = <RouterListener>{};
 
 // Collecting a router closes it, so each local session keeps its router alive.
 final _sessionRouters = Expando<Router>();
+
+/// Decodes each PEM block with this [label] to DER.
+List<Uint8List> _decodePem(String name, String pem, String label) {
+  final blocks = RegExp("-----BEGIN ($label)-----(.*?)-----END \\1-----", dotAll: true).allMatches(pem);
+  try {
+    final der = [for (final block in blocks) base64.decode(block[2]!.replaceAll(RegExp(r"\s"), ""))];
+    // A block without an end is a truncated file.
+    if (der.isNotEmpty && der.length == RegExp("-----BEGIN $label-----").allMatches(pem).length) {
+      return der;
+    }
+  } on FormatException {
+    // Its message quotes the input, which may be a private key.
+  }
+  throw ArgumentError("$name must be complete PEM data, and a private key must not be encrypted");
+}
+
+Map<String, Object?> _identity(String certificate, String privateKey) => {
+  "certificates": _decodePem("certificate", certificate, "CERTIFICATE"),
+  "private_key": _decodePem("privateKey", privateKey, "(?:RSA |EC )?PRIVATE KEY").first,
+};
 
 /// Accepts clients for a [Router] until it or the router is closed.
 class RouterListener extends NativeTransportResource {
@@ -185,14 +207,32 @@ class Router extends NativeTransportResource {
 
   /// Accepts clients on [address], such as `127.0.0.1:8080`. Port 0 picks a free port.
   /// The [transport] is `websocket`, `rawsocket` or `yamux`.
-  Future<RouterListener> listen(String address, [String transport = "websocket"]) async {
+  Future<RouterListener> listen(String address, [String transport = "websocket"]) =>
+      _listen("listen", {"address": address, "transport": transport});
+
+  /// Accepts QUIC clients on [address], such as `127.0.0.1:8080`, over UDP.
+  ///
+  /// The PEM [certificate] may hold a whole chain, with the router's own certificate first.
+  /// The PEM [privateKey] belongs to that first certificate.
+  Future<RouterListener> listenQuic(String address, {required String certificate, required String privateKey}) async =>
+      _listen("quic_listen", {"address": address, ..._identity(certificate, privateKey)});
+
+  /// Accepts WebTransport clients on [address] that request [path]. Other paths are refused.
+  /// See [listenQuic] for the other parameters.
+  Future<RouterListener> listenWebTransport(
+    String address, {
+    required String certificate,
+    required String privateKey,
+    String path = "/",
+  }) async => _listen("webtransport_listen", {"address": address, "path": path, ..._identity(certificate, privateKey)});
+
+  Future<RouterListener> _listen(String method, Map<String, Object?> options) async {
     final started = Completer<void>();
     _starting.add(started.future);
     try {
       final response = fields(
-        await request("listen", {
-          "address": address,
-          "transport": transport,
+        await request(method, {
+          ...options,
           if (_authenticator != null) "server_auth": {"methods": _methods, "callback": _authenticator.handle},
         }),
       );
