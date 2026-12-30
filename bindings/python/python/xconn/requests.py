@@ -7,6 +7,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
+from .rpc_streams import close_sources, close_sources_async
 from .types import InvokeOptions
 
 
@@ -154,7 +155,10 @@ class CallRequest(_Request):
             return self._open_stream(fields)
 
         self._start_stream()
-        return Call(self._session._request("stream_open", **fields)["handle"])
+        try:
+            return Call(self._session._request("stream_open", **fields)["handle"])
+        finally:
+            close_sources(self.arguments, self.keyword_arguments)
 
     def _start_stream(self):
         if self._streaming or self._sent or self._completion is not None:
@@ -165,7 +169,10 @@ class CallRequest(_Request):
         from .call import open_async
 
         self._start_stream()
-        return await open_async(self._session, fields)
+        try:
+            return await open_async(self._session, fields)
+        finally:
+            await close_sources_async(self.arguments, self.keyword_arguments)
 
 
 class RegisterRequest(_Request):

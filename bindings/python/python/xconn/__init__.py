@@ -22,6 +22,7 @@ from .exception import ApplicationError
 from .history import HistoricalEvent
 from .payload import PayloadError
 from .router import AsyncListener, AsyncRouter, Listener, Router
+from .rpc_streams import AsyncRPCStream, ReadStream, RPCStream
 from .types import Event, Invocation, Result
 from .utils import run
 
@@ -62,6 +63,9 @@ __all__ = [
     "Result",
     "Call",
     "AsyncCall",
+    "ReadStream",
+    "RPCStream",
+    "AsyncRPCStream",
     "Session",
     "connect_anonymous",
 ]

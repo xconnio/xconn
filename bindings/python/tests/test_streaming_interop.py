@@ -1,6 +1,7 @@
 """Streaming over real transports between separate Python and Go processes."""
 
 import asyncio
+import io
 import json
 import os
 import selectors
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from xconn import ApplicationError, AsyncClient, Client, Result
+from xconn import ApplicationError, AsyncClient, Client, ReadStream, Result
 
 
 @pytest.fixture
@@ -184,3 +185,49 @@ def test_python_async_caller_go_callee(go_peer, serializer):
             assert (await session.call("go.cancelled").arg("unknown").send()).args == [False]
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+DATA = os.urandom(1_000_000)
+
+
+def test_byte_streams_between_blocking_python_and_go(go_peer):
+    _, addresses = go_peer
+    with Client().connect(addresses["quic"], "realm") as session:
+        assert session.call("go.upload").arg("file").arg(ReadStream(io.BytesIO(DATA))).send().args == [len(DATA)]
+        with session.call("go.download").arg("file").send().arg_stream(0) as stream:
+            assert b"".join(iter(stream.read, b"")) == DATA
+
+        def upload(invocation):
+            with invocation.arg_stream(0) as stream:
+                return Result([b"".join(iter(stream.read, b"")) == DATA])
+
+        session.register("python.upload", upload).send()
+        session.register("python.download", lambda _: Result([ReadStream(io.BytesIO(DATA))])).send()
+        assert session.call("go.relay").send().args == [True]
+
+
+async def test_byte_streams_between_asyncio_python_and_go(go_peer):
+    _, addresses = go_peer
+
+    async def read_all(stream):
+        data = b""
+        async with stream:
+            while chunk := await stream.read():
+                data += chunk
+        return data
+
+    async with await AsyncClient().connect(addresses["quic"], "realm") as session:
+        result = await session.call("go.upload").arg("file").arg(ReadStream(io.BytesIO(DATA)))
+        assert result.args == [len(DATA)]
+        result = await session.call("go.download").arg("file")
+        assert await read_all(await result.arg_stream(0)) == DATA
+
+        async def upload(invocation):
+            return Result([await read_all(await invocation.arg_stream(0)) == DATA])
+
+        async def download(_):
+            return Result([ReadStream(io.BytesIO(DATA))])
+
+        await session.register("python.upload", upload)
+        await session.register("python.download", download)
+        assert (await session.call("go.relay")).args == [True]

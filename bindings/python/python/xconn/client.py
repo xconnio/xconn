@@ -1,10 +1,13 @@
 """Blocking Python API. Callbacks run in a Python worker pool, outside Rust."""
 
 import collections
+import contextlib
 import itertools
 import logging
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from xconn import serializers
 
@@ -13,6 +16,7 @@ from .discovery import Discovery
 from .history import HistoryRequest, historical_events
 from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
+from .rpc_streams import RPCStream, Transfers, close_all, close_sources, has_sources
 from .types import Event, Invocation, SessionDetails, TransportConfig
 
 
@@ -64,6 +68,7 @@ class Session:
             response["session_id"], response["authid"], response["authrole"], response.get("realm", "")
         )
         self._callbacks, self._invocations = {}, {}
+        self._streams = weakref.WeakValueDictionary()
         self._tokens = itertools.count(1)
         self._executor = ThreadPoolExecutor(thread_name_prefix="xconn-handler")
         self._queues, self._queues_lock = {}, threading.Lock()
@@ -109,12 +114,14 @@ class Session:
                             "invocation_progress", id=invocation_id, args=a, kwargs=kw
                         )
                         inv._request = event["request"]
+                        inv._open_stream = self._accept_stream
                         self._invocations[event["id"]] = inv
 
                     self._submit(event, callback)
         except RuntimeError:
             pass
         finally:
+            close_all(self)
             # Drop handlers not yet started, as shutting down the pool does for its own queue.
             with self._queues_lock:
                 for queue in self._queues.values():
@@ -178,7 +185,7 @@ class Session:
 
             return
 
-        invocation = self._invocations[event["id"]]
+        invocation, transfers = self._invocations[event["id"]], Transfers(self)
 
         if invocation.cancelled:
             self._invocations.pop(event["id"], None)
@@ -186,6 +193,8 @@ class Session:
 
         try:
             response = bridge.reply(callback(invocation), progressive_input=bool(invocation.details.get("progress")))
+            if has_sources(response.get("args")):
+                response["args"] = transfers.start(response["args"])
         except Exception as error:  # User handler failures become WAMP ERROR replies.
             response = bridge.failure(error)
         finally:
@@ -194,7 +203,12 @@ class Session:
         try:
             self._request("reply", id=event["id"], **response)
         except RuntimeError:
-            pass  # Cancellation or disconnect can finish the invocation first.
+            transfers.close()  # Cancellation or disconnect can finish the invocation first.
+        except (TypeError, ValueError, OverflowError) as error:  # The result has an unsupported value.
+            transfers.close()
+            close_sources(response.get("kwargs"), response.get("args"))
+            with contextlib.suppress(RuntimeError):
+                self._request("reply", id=event["id"], **bridge.failure(error))
 
     def call(self, procedure: str) -> CallRequest:
         return CallRequest(procedure, session=self)
@@ -222,23 +236,49 @@ class Session:
     def _execute_probe(self, req: ProbeRequest):
         return self._request("probe", uri=req.uri, kind=req.kind)
 
+    def offer_stream(self) -> tuple[Any, RPCStream]:
+        """Return a reference to pass as an RPC argument or result, and this end of its byte stream."""
+        response = self._request("rpc_stream_offer")
+        return response["reference"], RPCStream(response, self)
+
+    def _accept_stream(self, reference) -> RPCStream:
+        return RPCStream(self._request("rpc_stream_accept", reference=reference), self)
+
     def _execute_call(self, req: CallRequest):
-        return bridge.result(
-            self._request(
-                "call", uri=req.procedure, args=req.arguments, kwargs=req.keyword_arguments, options=req.request_options
+        transfers, args = Transfers(self), req.arguments
+        try:
+            if has_sources(args):
+                args = transfers.start(args)
+            result = bridge.result(
+                self._request(
+                    "call", uri=req.procedure, args=args, kwargs=req.keyword_arguments, options=req.request_options
+                )
             )
-        )
+        except Exception as error:
+            # Reading the source failed first, so the handler's error may only be a consequence.
+            transfers.raise_error(error)
+            raise
+        finally:
+            transfers.close()
+            close_sources(req.arguments, req.keyword_arguments)
+        # The receiver took the end of a failed source for the end of its data.
+        transfers.raise_error()
+        result._open_stream = self._accept_stream
+        return result
 
     def _execute_register(self, req: RegisterRequest):
         return self._register(req.procedure, req.handler, options=req.request_options)
 
     def _execute_publish(self, req: PublishRequest):
-        return self._publish(
-            req.topic,
-            args=req.arguments,
-            kwargs=req.keyword_arguments,
-            options=req.request_options,
-        )
+        try:
+            return self._publish(
+                req.topic,
+                args=req.arguments,
+                kwargs=req.keyword_arguments,
+                options=req.request_options,
+            )
+        finally:
+            close_sources(req.arguments, req.keyword_arguments)
 
     def _execute_subscribe(self, req: SubscribeRequest):
         return self._subscribe(req.topic, req.handler, options=req.request_options)
