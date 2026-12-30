@@ -7,10 +7,7 @@ use std::{
     pin::Pin,
     task::{Context, Poll},
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    task::JoinHandle,
-};
+use tokio::io::{AsyncRead, AsyncWrite};
 use wampproto::serializers::codec::Codec;
 
 pub const ALPN: &[u8] = b"wamp.2.quic";
@@ -20,23 +17,31 @@ type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connecti
 /// Where a listener gets connections: its own endpoint, or one shared with WebTransport,
 /// which completes the handshake before routing a connection here.
 pub(crate) enum Source {
-    Endpoint,
+    Endpoint(Option<super::udp::Port>),
     #[cfg(feature = "webtransport")]
-    Routed(tokio::sync::mpsc::Receiver<quinn::Connection>),
+    Routed(tokio::sync::mpsc::Receiver<quinn::Connection>, super::udp::Port),
 }
 
 impl Source {
     async fn next(&mut self, endpoint: &quinn::Endpoint) -> Option<Accepting> {
         match self {
-            Self::Endpoint => endpoint
+            Self::Endpoint(_) => endpoint
                 .accept()
                 .await
                 .map(|incoming| Box::pin(incoming.into_future()) as Accepting),
             #[cfg(feature = "webtransport")]
-            Self::Routed(connections) => connections
+            Self::Routed(connections, _) => connections
                 .recv()
                 .await
                 .map(|connection| Box::pin(std::future::ready(Ok(connection))) as Accepting),
+        }
+    }
+
+    fn port(self) -> Option<super::udp::Port> {
+        match self {
+            Self::Endpoint(port) => port,
+            #[cfg(feature = "webtransport")]
+            Self::Routed(_, port) => Some(port),
         }
     }
 }
@@ -96,7 +101,7 @@ fn opener(connection: quinn::Connection, incoming: bool) -> crate::peer::StreamO
 impl Connection {
     pub(crate) async fn connect(addr: SocketAddr, name: &str, config: quinn::ClientConfig) -> Result<Self, Error> {
         let bind = if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-        let mut endpoint = super::udp::endpoint(bind.parse().unwrap(), None).map_err(|e| Error::new(e.to_string()))?;
+        let mut endpoint = super::udp::client(bind.parse().unwrap()).map_err(|e| Error::new(e.to_string()))?;
         endpoint.set_default_client_config(config);
         tracing::debug!("QUIC: connecting to {addr}");
         let connection = endpoint
@@ -219,13 +224,11 @@ pub struct Listener {
     pub certificate: Vec<u8>,
     endpoint: quinn::Endpoint,
     accepting: tokio::sync::watch::Receiver<()>,
-    task: JoinHandle<()>,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        self.endpoint.close(0u32.into(), b"");
-        self.task.abort();
+        self.close();
     }
 }
 
@@ -313,8 +316,8 @@ impl Listener {
         certificate: Vec<u8>,
         serializers: Vec<Codec>,
     ) -> Result<Self, Error> {
-        let endpoint = super::udp::endpoint(addr, Some(config)).map_err(|e| Error::new(e.to_string()))?;
-        Self::with_source(router, endpoint, Source::Endpoint, certificate, serializers)
+        let (endpoint, port) = super::udp::listener(addr, config).map_err(|e| Error::new(e.to_string()))?;
+        Self::with_source(router, endpoint, Source::Endpoint(Some(port)), certificate, serializers)
     }
 
     pub(crate) fn with_source(
@@ -328,7 +331,7 @@ impl Listener {
         let incoming = endpoint.clone();
         let serializers: Arc<[Codec]> = serializers.into();
         let (running, accepting) = tokio::sync::watch::channel(());
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _running = running;
             let mut connections = tokio::task::JoinSet::new();
 
@@ -368,13 +371,17 @@ impl Listener {
                     Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
+
+            // The address is free again once `stopped` resolves.
+            if let Some(port) = source.port() {
+                port.free(&incoming).await;
+            }
         });
         Ok(Self {
             local_addr,
             certificate,
             endpoint,
             accepting,
-            task,
         })
     }
 
@@ -480,7 +487,7 @@ mod tests {
         )
         .unwrap();
         let listener =
-            Listener::with_source(Router::new(), endpoint, Source::Endpoint, Vec::new(), Vec::new()).unwrap();
+            Listener::with_source(Router::new(), endpoint, Source::Endpoint(None), Vec::new(), Vec::new()).unwrap();
         let stopped = listener.stopped();
         tokio::pin!(stopped);
         assert!(

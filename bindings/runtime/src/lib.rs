@@ -162,7 +162,7 @@ async fn dispatch_fields(mut f: HashMap<String, Value>) -> Result<resources::Out
             let handle = handle_field(&f, "handle")?;
             let stopped = resources::listener_stopped(handle);
             close(handle);
-            // A TCP or Unix listener's address can be bound again once this returns.
+            // The listener's address can be bound again once this returns.
             if let Ok(stopped) = stopped {
                 stopped.await;
             }

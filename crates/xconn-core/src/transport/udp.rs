@@ -1,5 +1,14 @@
 //! Large UDP buffers reduce packet loss under load on QUIC connections.
-use std::{io, net::SocketAddr};
+use quinn::{AsyncUdpSocket, UdpPoller, udp};
+use std::{
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{Arc, Mutex, Weak},
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::sync::watch;
 
 pub(crate) const BUFFER: usize = 4 << 20;
 const MIN_BUFFER: usize = 256 << 10;
@@ -49,9 +58,9 @@ fn bind(addr: SocketAddr, dual_stack: bool) -> io::Result<std::net::UdpSocket> {
     Ok(socket.into())
 }
 
-pub(crate) fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) -> io::Result<quinn::Endpoint> {
-    let socket = bind(addr, server.is_none())?;
-    if server.is_some() {
+fn open(addr: SocketAddr, server: bool) -> io::Result<(std::net::UdpSocket, Arc<dyn quinn::Runtime>)> {
+    let socket = bind(addr, !server)?;
+    if server {
         for (name, size, limit) in capped(&socket) {
             tracing::warn!(
                 "UDP {name} buffer is {size} bytes, less than the {BUFFER} requested; raise {limit} to avoid packet loss under load"
@@ -59,7 +68,143 @@ pub(crate) fn endpoint(addr: SocketAddr, server: Option<quinn::ServerConfig>) ->
         }
     }
     let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    quinn::Endpoint::new(quinn::EndpointConfig::default(), server, socket, runtime)
+    Ok((socket, runtime))
+}
+
+#[cfg(feature = "quic")]
+pub(crate) fn client(addr: SocketAddr) -> io::Result<quinn::Endpoint> {
+    let (socket, runtime) = open(addr, false)?;
+    quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)
+}
+
+/// An endpoint whose port the caller can free while closed connections still drain.
+pub(crate) fn listener(addr: SocketAddr, server: quinn::ServerConfig) -> io::Result<(quinn::Endpoint, Port)> {
+    let (socket, runtime) = open(addr, true)?;
+    let (socket, port) = lend(runtime.wrap_udp_socket(socket)?);
+    let endpoint =
+        quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), Some(server), socket, runtime)?;
+    Ok((endpoint, port))
+}
+
+fn lend(socket: Arc<dyn AsyncUdpSocket>) -> (Arc<BorrowedSocket>, Port) {
+    let (in_use, freed) = watch::channel(());
+    let socket = Arc::new(OwnedSocket {
+        socket,
+        in_use,
+        pollers: Mutex::default(),
+    });
+    (
+        Arc::new(BorrowedSocket(Arc::downgrade(&socket))),
+        Port { socket, freed },
+    )
+}
+
+/// How long a closed listener may take to tell its clients. A client that misses the notice after
+/// that notices only at its idle timeout.
+const CLOSE_GRACE: Duration = Duration::from_millis(20);
+
+/// Keeps a listener's port in use. Quinn holds its socket until every closed connection has drained,
+/// which takes several round trips, and until every task that uses a stream has ended, which may
+/// wait for the application. So quinn only borrows the socket. Listeners sharing a port each hold
+/// a clone, and the port is free once all of them have freed it.
+#[derive(Clone)]
+pub(crate) struct Port {
+    socket: Arc<OwnedSocket>,
+    freed: watch::Receiver<()>,
+}
+
+impl Port {
+    /// Free the port of a closed endpoint.
+    pub(crate) async fn free(self, endpoint: &quinn::Endpoint) {
+        let _ = tokio::time::timeout(CLOSE_GRACE, endpoint.wait_idle()).await;
+        drop(self.socket);
+        // Another thread may be sending on the socket.
+        crate::server::ended(self.freed).await;
+    }
+}
+
+#[derive(Debug)]
+struct OwnedSocket {
+    socket: Arc<dyn AsyncUdpSocket>,
+    /// Dropped after the socket, here and in each poller, to report that the port is free.
+    in_use: watch::Sender<()>,
+    pollers: Mutex<Vec<Weak<LentPoller>>>,
+}
+
+impl Drop for OwnedSocket {
+    fn drop(&mut self) {
+        // A connection keeps its poller, which holds the socket, even while it cannot send.
+        for poller in self.pollers.get_mut().unwrap().iter().filter_map(Weak::upgrade) {
+            poller.lock().unwrap().take();
+        }
+    }
+}
+
+type Poller = Pin<Box<dyn UdpPoller>>;
+type LentPoller = Mutex<Option<(Poller, watch::Sender<()>)>>;
+
+/// Discards packets once its socket is gone.
+#[derive(Debug)]
+struct BorrowedSocket(Weak<OwnedSocket>);
+
+impl AsyncUdpSocket for BorrowedSocket {
+    fn create_io_poller(self: Arc<Self>) -> Poller {
+        let lent = Arc::<LentPoller>::default();
+        if let Some(owned) = self.0.upgrade() {
+            *lent.lock().unwrap() = Some((owned.socket.clone().create_io_poller(), owned.in_use.clone()));
+            let mut pollers = owned.pollers.lock().unwrap();
+            if pollers.len() == pollers.capacity() {
+                pollers.retain(|poller| poller.strong_count() > 0);
+            }
+            pollers.push(Arc::downgrade(&lent));
+        }
+        Box::pin(BorrowedPoller(lent))
+    }
+
+    fn try_send(&self, transmit: &udp::Transmit<'_>) -> io::Result<()> {
+        self.0.upgrade().map_or(Ok(()), |owned| owned.socket.try_send(transmit))
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        buffers: &mut [io::IoSliceMut<'_>],
+        meta: &mut [udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.0
+            .upgrade()
+            .map_or(Poll::Pending, |owned| owned.socket.poll_recv(cx, buffers, meta))
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        let owned = self.0.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+        owned.socket.local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        self.0.upgrade().map_or(1, |owned| owned.socket.max_transmit_segments())
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.0.upgrade().map_or(1, |owned| owned.socket.max_receive_segments())
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.0.upgrade().is_none_or(|owned| owned.socket.may_fragment())
+    }
+}
+
+/// Quinn reuses it for every packet of a connection, so polling must not allocate.
+#[derive(Debug)]
+struct BorrowedPoller(Arc<LentPoller>);
+
+impl UdpPoller for BorrowedPoller {
+    fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.0.lock().unwrap().as_mut() {
+            Some((poller, _)) => poller.as_mut().poll_writable(cx),
+            None => Poll::Ready(Ok(())),
+        }
+    }
 }
 
 fn capped(socket: &std::net::UdpSocket) -> Vec<(&'static str, usize, &'static str)> {
@@ -83,6 +228,9 @@ fn capped(socket: &std::net::UdpSocket) -> Vec<(&'static str, usize, &'static st
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn ipv6_client_sockets_also_reach_ipv4() {
@@ -100,5 +248,83 @@ mod tests {
         reference.set_send_buffer_size(4096).unwrap();
         let capped: Vec<_> = super::capped(&socket).into_iter().map(|(name, _, _)| name).collect();
         assert_eq!(capped, ["receive", "send"]);
+    }
+
+    /// A socket that stops being writable on request and counts the pollers made for it.
+    #[derive(Debug)]
+    struct StallingSocket {
+        socket: Arc<dyn AsyncUdpSocket>,
+        stalled: AtomicBool,
+        pollers: AtomicUsize,
+    }
+
+    #[derive(Debug)]
+    struct StallingPoller(Arc<StallingSocket>);
+
+    impl UdpPoller for StallingPoller {
+        fn poll_writable(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if self.0.stalled.load(SeqCst) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
+    impl AsyncUdpSocket for StallingSocket {
+        fn create_io_poller(self: Arc<Self>) -> Poller {
+            self.pollers.fetch_add(1, SeqCst);
+            Box::pin(StallingPoller(self))
+        }
+
+        fn try_send(&self, transmit: &udp::Transmit<'_>) -> io::Result<()> {
+            self.socket.try_send(transmit)
+        }
+
+        fn poll_recv(
+            &self,
+            cx: &mut Context<'_>,
+            buffers: &mut [io::IoSliceMut<'_>],
+            meta: &mut [udp::RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            self.socket.poll_recv(cx, buffers, meta)
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            self.socket.local_addr()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_writer_does_not_keep_the_port() {
+        let (socket, runtime) = open("127.0.0.1:0".parse().unwrap(), true).unwrap();
+        let socket = Arc::new(StallingSocket {
+            socket: runtime.wrap_udp_socket(socket).unwrap(),
+            stalled: AtomicBool::new(false),
+            pollers: AtomicUsize::new(0),
+        });
+        let address = socket.local_addr().unwrap();
+        let stalling = Arc::downgrade(&socket);
+        let (borrowed, port) = lend(socket);
+        let mut poller = borrowed.clone().create_io_poller();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+
+        for _ in 0..100 {
+            assert!(poller.as_mut().poll_writable(&mut cx).is_ready());
+        }
+        let socket = stalling.upgrade().unwrap();
+        assert_eq!(socket.pollers.load(SeqCst), 1, "sending must reuse the poller");
+        socket.stalled.store(true, SeqCst);
+        drop(socket);
+        assert!(poller.as_mut().poll_writable(&mut cx).is_pending());
+
+        let endpoint =
+            quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), None, borrowed, runtime)
+                .unwrap();
+        endpoint.close(0u32.into(), b"");
+        tokio::time::timeout(Duration::from_secs(5), port.free(&endpoint))
+            .await
+            .unwrap();
+        std::net::UdpSocket::bind(address).unwrap();
     }
 }
