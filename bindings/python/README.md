@@ -391,7 +391,7 @@ with Client(alice).connect("ws://127.0.0.1:8080", "realm1") as session:
     session.subscribe("news", lambda event: print(event.args)).send()
     print("subscribed")
     try:
-        session.publish("news").arg("hello").option("acknowledge", True).send()
+        session.publish("news").arg("hello").acknowledge(True).send()
     except RuntimeError as error:
         print(error)
 ```

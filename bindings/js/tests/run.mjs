@@ -14,6 +14,7 @@ import { exerciseDiscovery } from "./discovery.mjs";
 import { exerciseCrypto } from "./crypto.mjs";
 import { exerciseXConnURL } from "./xconn-url.mjs";
 import { exerciseYamux } from "./yamux.mjs";
+import { exerciseRequests } from "./requests.mjs";
 import { exercisePoolFailure, exercisePoolWaiters } from "./pool.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -257,6 +258,7 @@ try {
     result.payload = exercisePayload(module, payloadCases);
     result.streaming = await exerciseStreaming(module, uri);
     result.interop = await exerciseStreamingInterop(module, rustURI, variant);
+    result.requests = await exerciseRequests(module, rustURI);
     if (variant === "full") result.crypto = exerciseCrypto(module, cryptoFixture);
     if (discoveryUri) result.discovery = await exerciseDiscovery(module, discoveryUri);
     console.log("Node:", result);
