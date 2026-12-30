@@ -187,6 +187,13 @@ matches any. The handler finds the event's topic in the `topic` detail:
     session.Subscribe("com.example..alert", handler).Wildcard().Send() // com.example.fan.alert
     ```
 
+=== "Dart"
+
+    ```dart
+    await session.subscribe("com.example.news.", handler).prefix(); // com.example.news.sport
+    await session.subscribe("com.example..alert", handler).wildcard(); // com.example.fan.alert
+    ```
+
 Topics below `wamp.` are reserved for the router. You can subscribe to them, but publishing to one is
 not authorized.
 

@@ -236,10 +236,7 @@ void main() {
 
     // An exact permission does not cover a wider subscription.
     final reader = await _local(router, "member", "exact.subscribe");
-    await expectLater(
-      reader.subscribe("com.example.a", (_) {}).match("prefix").send(),
-      _fails("wamp.error.not_authorized"),
-    );
+    await expectLater(reader.subscribe("com.example.a", (_) {}).prefix().send(), _fails("wamp.error.not_authorized"));
 
     await expectLater(
       router.addRealm(
@@ -336,7 +333,7 @@ void main() {
     final member = await _local(router, "member");
     expect(await _allowed(member, "publish", "role"), isTrue);
     expect(requests, isEmpty);
-    await member.subscribe("allow", (_) {}).match("prefix").send();
+    await member.subscribe("allow", (_) {}).prefix().send();
     expect(requests.single.match, "prefix");
   });
 

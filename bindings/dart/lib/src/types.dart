@@ -244,6 +244,10 @@ class DirectConfig {
 
 enum ConnectionPath { routed, direct, closed }
 
+/// How the router chooses between the sessions that share a procedure.
+/// The default, [single], allows only one session to register it.
+enum InvocationPolicy { single, first, last, roundrobin, random }
+
 class SessionDetails {
   SessionDetails(this.sessionID, this.realm, this.authid, this.authrole);
   final int sessionID;

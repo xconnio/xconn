@@ -159,12 +159,20 @@ class RegisterRequest extends _Request<Registration> {
     return this;
   }
 
-  RegisterRequest match(String value) {
-    return option("match", value);
+  /// Registers for every procedure that starts with the URI.
+  RegisterRequest prefix() {
+    return option("match", "prefix");
   }
 
-  RegisterRequest invoke(String value) {
-    return option("invoke", value);
+  /// Registers for every procedure that matches the URI, in which an empty component matches any.
+  RegisterRequest wildcard() {
+    return option("match", "wildcard");
+  }
+
+  /// Lets several sessions register the procedure and chooses which one gets each call.
+  /// Every session must use the same [policy].
+  RegisterRequest invoke(InvocationPolicy policy) {
+    return option("invoke", policy.name);
   }
 
   @override
@@ -271,8 +279,14 @@ class SubscribeRequest extends _Request<Subscription> {
     return this;
   }
 
-  SubscribeRequest match(String value) {
-    return option("match", value);
+  /// Subscribes to every topic that starts with the URI.
+  SubscribeRequest prefix() {
+    return option("match", "prefix");
+  }
+
+  /// Subscribes to every topic that matches the URI, in which an empty component matches any.
+  SubscribeRequest wildcard() {
+    return option("match", "wildcard");
   }
 
   @override
