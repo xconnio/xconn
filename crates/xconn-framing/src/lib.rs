@@ -26,6 +26,8 @@ impl std::error::Error for Error {}
 pub struct Assembler {
     buffer: Vec<u8>,
     max_message: usize,
+    /// The rest of an oversized message is still to come.
+    skipping: bool,
 }
 
 impl Assembler {
@@ -33,6 +35,7 @@ impl Assembler {
         Self {
             buffer: Vec::new(),
             max_message,
+            skipping: false,
         }
     }
 
@@ -43,11 +46,18 @@ impl Assembler {
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         if chunk.is_empty() || chunk.len() > MTU || chunk[0] > 1 {
             self.buffer.clear();
+            self.skipping = false;
             return Err(Error("invalid WebRTC chunk".into()));
+        }
+
+        if self.skipping {
+            self.skipping = chunk[0] == 0;
+            return Ok(None);
         }
 
         if self.buffer.len().saturating_add(chunk.len() - 1) > self.max_message {
             self.buffer.clear();
+            self.skipping = chunk[0] == 0;
             return Err(Error("message exceeds receive limit".into()));
         }
 
@@ -99,5 +109,14 @@ mod tests {
         assert_eq!(decoder.feed(&[1, 9]).unwrap(), Some(vec![9]));
         assert!(decoder.feed(&[2]).is_err());
         assert!(decoder.feed(&[]).is_err());
+    }
+
+    #[test]
+    fn the_rest_of_an_oversized_message_is_skipped() {
+        let mut decoder = Assembler::new(3);
+        assert!(decoder.feed(&[0, 1, 2, 3, 4]).is_err());
+        assert!(decoder.feed(&[0, 5]).unwrap().is_none());
+        assert!(decoder.feed(&[1, 6]).unwrap().is_none());
+        assert_eq!(decoder.feed(&[1, 7, 8, 9]).unwrap(), Some(vec![7, 8, 9]));
     }
 }

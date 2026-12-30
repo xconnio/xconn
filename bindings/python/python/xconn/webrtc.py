@@ -72,10 +72,14 @@ class DataChannel(_Resource):
             if self._handle:
                 raise
 
-    def close(self):
+    def close(self, *, timeout=2):
+        """Send queued data, then close; raise RuntimeError if some is still queued after timeout seconds.
+
+        The channel is closed either way. A timeout of 0 does not wait, and None means no limit.
+        """
         if self._handle:
             try:
-                self._request("webrtc_channel_close")
+                self._request("webrtc_channel_close", close_timeout=timeout)
             finally:
                 super().close()
 
@@ -125,10 +129,14 @@ class AsyncDataChannel(_AsyncResource):
             if self._handle:
                 raise
 
-    async def close(self):
+    async def close(self, *, timeout=2):
+        """Send queued data, then close; raise RuntimeError if some is still queued after timeout seconds.
+
+        The channel is closed either way. A timeout of 0 does not wait, and None means no limit.
+        """
         if self._handle:
             try:
-                await self._request("webrtc_channel_close")
+                await self._request("webrtc_channel_close", close_timeout=timeout)
             finally:
                 await super().close()
 
@@ -141,16 +149,38 @@ class WebRTCConnection(_Resource):
             session_factory=lambda response, config: WebRTCSession(response, config, connection=self),
         )
 
-    def open_channel(self, label, *, ordered=True, max_retransmits=None, max_packet_life_time=None, timeout=20):
+    def open_channel(
+        self,
+        label,
+        *,
+        ordered=True,
+        max_retransmits=None,
+        max_packet_life_time=None,
+        receive_limit=None,
+        timeout=20,
+    ):
         options = _channel_options(ordered, max_retransmits, max_packet_life_time)
         return DataChannel(
             self._request(
-                "webrtc_channel_open", label=label, options=options, open_timeout=timeout, operation_timeout=timeout
+                "webrtc_channel_open",
+                label=label,
+                options=options,
+                receive_limit=receive_limit,
+                open_timeout=timeout,
+                operation_timeout=timeout,
             )
         )
 
-    def accept_channel(self, *, timeout=20):
-        return DataChannel(self._request("webrtc_channel_accept", open_timeout=timeout, operation_timeout=timeout))
+    def accept_channel(self, *, receive_limit=None, timeout=20):
+        return DataChannel(
+            self._request(
+                "webrtc_channel_accept", receive_limit=receive_limit, open_timeout=timeout, operation_timeout=timeout
+            )
+        )
+
+    def selected_remote_address(self):
+        """Return the address of the peer or its TURN relay, or None if the connection has no route."""
+        return self._request("webrtc_remote_address")
 
     def close(self):
         if self._handle:
@@ -168,18 +198,38 @@ class AsyncWebRTCConnection(_AsyncResource):
             session_factory=lambda response, config: AsyncWebRTCSession(response, config, connection=self),
         )
 
-    async def open_channel(self, label, *, ordered=True, max_retransmits=None, max_packet_life_time=None, timeout=20):
+    async def open_channel(
+        self,
+        label,
+        *,
+        ordered=True,
+        max_retransmits=None,
+        max_packet_life_time=None,
+        receive_limit=None,
+        timeout=20,
+    ):
         options = _channel_options(ordered, max_retransmits, max_packet_life_time)
         return AsyncDataChannel(
             await self._request(
-                "webrtc_channel_open", label=label, options=options, open_timeout=timeout, operation_timeout=timeout
+                "webrtc_channel_open",
+                label=label,
+                options=options,
+                receive_limit=receive_limit,
+                open_timeout=timeout,
+                operation_timeout=timeout,
             )
         )
 
-    async def accept_channel(self, *, timeout=20):
+    async def accept_channel(self, *, receive_limit=None, timeout=20):
         return AsyncDataChannel(
-            await self._request("webrtc_channel_accept", open_timeout=timeout, operation_timeout=timeout)
+            await self._request(
+                "webrtc_channel_accept", receive_limit=receive_limit, open_timeout=timeout, operation_timeout=timeout
+            )
         )
+
+    async def selected_remote_address(self):
+        """Return the address of the peer or its TURN relay, or None if the connection has no route."""
+        return await self._request("webrtc_remote_address")
 
     async def close(self):
         if self._handle:

@@ -586,8 +586,8 @@ This queues at most 256 KiB plus one message. `wait_drained(threshold)` returns 
 `threshold` bytes are queued, immediately if that is already so. It raises `RuntimeError`
 if the channel closes first. `buffered_amount()` returns the current number of queued bytes,
 and 0 after the connection or the peer closed the channel. Without these waits, sends block
-only while 512 KiB or more are queued. `close()` waits at most two seconds for queued data,
-so wait for 0 before closing after a large transfer.
+only while 512 KiB or more are queued. `close()` waits at most two seconds for queued data
+unless you give it [another timeout](#close-a-channel).
 
 Bytes stay queued until the peer's transport acknowledges them, not until its application
 reads them, or until SCTP, the protocol under data channels, abandons them. It abandons packets only
@@ -619,3 +619,60 @@ Both waits take a `timeout` in seconds; `None` (the default) or 0 means no limit
 timeout raises `RuntimeError`. Timeouts and asyncio cancellation leave the channel open. Closing the
 channel or connection releases waits in other threads and tasks. Ctrl+C does not interrupt a
 blocking wait, so pass a `timeout` if your program must react to it.
+
+### Limit received messages
+
+`read_message` accepts messages of up to 16 MiB. Pass `receive_limit`, in bytes, to accept less
+from a peer you do not trust:
+
+```python
+with connection.open_channel("files", receive_limit=64 * 1024) as channel:
+    try:
+        print(len(channel.read_message()))
+    except RuntimeError as error:
+        print(error)  # message exceeds receive limit
+```
+
+`accept_channel(receive_limit=...)` does the same for a channel that the peer opened. The limit
+counts the whole message, however many packets carry it, and applies from the first message. A
+larger message raises `RuntimeError` as soon as the limit is passed, without storing the rest.
+The channel stays open and the next `read_message` returns the message after it. Keep reading, as
+the skipped packets still count towards the 64 that may be unread.
+
+The limit must be from 1 byte to 16 MiB, the most that `write_message` sends. It does not apply
+to `receive`, whose packets are at most 65,535 bytes, and it does not tell the peer what you accept.
+
+### Close a channel
+
+`close()` first sends the queued data, for at most two seconds. Pass a `timeout` in seconds to
+wait for more or less time, for example on a slow network:
+
+```python
+try:
+    channel.close(timeout=30)
+except RuntimeError as error:
+    print(f"some data may not have been sent: {error}")
+```
+
+The channel is closed even if `close` raises or its asyncio task is cancelled. Data still queued
+then may or may not arrive. Unlike in the waits above, 0 does not wait at all. `None` waits until
+the data is sent or the connection is lost. Closing a closed channel does nothing, and other
+channels on the connection stay open.
+
+`close` does not raise if the peer closed the channel first. Call `wait_drained(0)` before it to be
+sure that the peer's transport received everything sent on a reliable channel.
+
+### Find the peer's address
+
+`connection.selected_remote_address()` returns the address that the connection currently sends to:
+
+```python
+address = connection.selected_remote_address()
+print("no route" if address is None else address)
+```
+
+The address has no port and can change while the connection is open. Through a TURN relay it can be
+the address of the relay instead of the peer. A browser that hides its local address can appear as a
+name ending in `.local`. The result is `None` once the connection is known to be lost, about 30
+seconds after a peer disappears without closing. Calling it after `connection.close()` raises
+`RuntimeError`.
