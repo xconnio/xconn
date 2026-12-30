@@ -1,8 +1,10 @@
 import asyncio
 import os
 import signal
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager, contextmanager
+from ipaddress import ip_address
 from threading import Event
 
 import pytest
@@ -267,8 +269,9 @@ def test_peer_shutdown_releases_waits(disposable_peer):
     with ThreadPoolExecutor() as pool, raw_channel(disposable_peer) as (_, channel):
         with paused(disposable_peer):
             channel.write_message(DATA)
-            closed = pool.submit(channel.wait_closed, timeout=20)
-            drained = pool.submit(channel.wait_drained, 0, timeout=20)
+            # A busy machine can lose the peer's last packet. The loss is then noticed after 30 seconds.
+            closed = pool.submit(channel.wait_closed, timeout=60)
+            drained = pool.submit(channel.wait_drained, 0, timeout=60)
             assert not wait([closed, drained], timeout=0.1).done
             disposable_peer["process"].stdin.close()
 
@@ -278,3 +281,179 @@ def test_peer_shutdown_releases_waits(disposable_peer):
         assert error is None or "closed" in str(error)
         with pytest.raises(RuntimeError, match="closed"):
             channel.wait_drained(0, timeout=5)
+
+
+def test_selected_remote_address(transport_peer):
+    with raw_channel(transport_peer) as (connection, _):
+        assert ip_address(connection.selected_remote_address())
+        # End the connection as a network failure does, keeping the handle.
+        connection._request("webrtc_connection_close")
+        assert connection.selected_remote_address() is None
+    with pytest.raises(RuntimeError, match="closed"):
+        connection.selected_remote_address()
+
+
+@pytest.mark.asyncio
+async def test_async_selected_remote_address(transport_peer):
+    async with async_raw_channel(transport_peer) as (connection, _):
+        assert ip_address(await connection.selected_remote_address())
+        await connection._request("webrtc_connection_close")
+        assert await connection.selected_remote_address() is None
+    with pytest.raises(RuntimeError, match="closed"):
+        await connection.selected_remote_address()
+
+
+# One and three fragments.
+@pytest.mark.parametrize("limit", [5, 40_000])
+def test_receive_limit(transport_peer, limit):
+    with raw_channel(transport_peer) as (connection, unlimited):
+        with connection.open_channel("files", receive_limit=limit) as channel:
+            for extra in (1, limit):
+                channel.write_message(b"a" * limit)
+                channel.write_message(b"b" * (limit + extra))
+                channel.write_message(b"next")
+                assert channel.read_message() == b"a" * limit
+                with pytest.raises(RuntimeError, match="receive limit"):
+                    channel.read_message()
+                # Not the rest of the oversized message.
+                assert channel.read_message() == b"next"
+        unlimited.write_message(DATA)
+        assert unlimited.read_message() == DATA
+
+
+def test_receive_limit_on_accepted_channels(transport_peer):
+    with raw_channel(transport_peer, "trigger-remote") as (connection, _):
+        with pytest.raises(RuntimeError, match="receive_limit"):
+            connection.accept_channel(receive_limit=0)
+        with connection.accept_channel(receive_limit=11) as channel:
+            # The peer sends "server first", 12 bytes, before the channel is accepted.
+            with pytest.raises(RuntimeError, match="receive limit"):
+                channel.read_message()
+            channel.write_message(b"b" * 11)
+            assert channel.read_message() == b"b" * 11
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True, "5", 16 * 1024 * 1024 + 1])
+def test_invalid_receive_limits(transport_peer, limit):
+    with raw_channel(transport_peer) as (connection, _):
+        with pytest.raises(RuntimeError, match="receive_limit"):
+            connection.open_channel("files", receive_limit=limit)
+
+
+@pytest.mark.asyncio
+async def test_async_receive_limit(transport_peer):
+    async with async_raw_channel(transport_peer, "trigger-remote") as (connection, _):
+        accepted = await connection.accept_channel(receive_limit=11)
+        opened = await connection.open_channel("files", receive_limit=11)
+        with pytest.raises(RuntimeError, match="receive limit"):
+            await accepted.read_message()
+        await opened.write_message(b"b" * 40_000)
+        with pytest.raises(RuntimeError, match="receive limit"):
+            await opened.read_message()
+        for channel in (accepted, opened):
+            await channel.write_message(b"b" * 11)
+            assert await channel.read_message() == b"b" * 11
+
+
+def test_close_timeout_releases_the_channel(transport_peer):
+    with ThreadPoolExecutor() as pool, raw_channel(transport_peer) as (connection, channel):
+        unsent = connection.open_channel("files")
+        other = connection.open_channel("files")
+        with paused(transport_peer):
+            # More than the send buffer holds, so the write blocks.
+            write = pool.submit(channel.write_message, DATA * 10)
+            assert not wait([write], timeout=0.1).done
+            started = time.monotonic()
+            with pytest.raises(RuntimeError, match="flush timeout"):
+                channel.close(timeout=0.1)
+            # Sooner than the default of two seconds.
+            assert time.monotonic() - started < 1.5
+            with pytest.raises(RuntimeError, match="closed"):
+                write.result(5)
+            assert channel.wait_closed(timeout=5) is None
+            channel.close()
+
+            unsent.write_message(DATA)
+            with pytest.raises(RuntimeError, match="flush timeout"):
+                unsent.close(timeout=0)
+
+        with pytest.raises(RuntimeError, match="closed"):
+            channel.write_message(b"closed")
+        other.write_message(b"still connected")
+        assert other.read_message() == b"still connected"
+
+
+def test_close_waits_longer_than_the_default(transport_peer):
+    with ThreadPoolExecutor() as pool, raw_channel(transport_peer) as (connection, channel):
+        unlimited = connection.open_channel("files")
+        other = connection.open_channel("files")
+        with paused(transport_peer):
+            channel.write_message(DATA)
+            unlimited.write_message(DATA)
+            closed = [pool.submit(channel.close, timeout=20), pool.submit(unlimited.close, timeout=None)]
+            assert not wait(closed, timeout=2.2, return_when="FIRST_COMPLETED").done
+        for result in closed:
+            result.result(10)
+        channel.close(timeout=0)
+        other.write_message(b"still connected")
+        assert other.read_message() == b"still connected"
+
+
+def test_close_stops_waiting_when_the_connection_closes(transport_peer):
+    with ThreadPoolExecutor() as pool, raw_channel(transport_peer) as (connection, channel):
+        with paused(transport_peer):
+            channel.write_message(DATA)
+            closed = pool.submit(channel.close, timeout=20)
+            assert not wait([closed], timeout=0.1).done
+            connection.close()
+            with pytest.raises(RuntimeError, match="before the queued data was sent"):
+                closed.result(5)
+
+
+def test_another_close_does_not_fail_one_whose_data_is_sent(transport_peer):
+    with ThreadPoolExecutor() as pool, raw_channel(transport_peer) as (_, channel):
+        with paused(transport_peer):
+            channel.write_message(DATA)
+            closed = pool.submit(channel.close, timeout=20)
+            assert not wait([closed], timeout=0.1).done
+            with pytest.raises(RuntimeError, match="flush timeout"):
+                channel.close(timeout=0)
+        assert closed.result(10) is None
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan"), float("inf"), "1"])
+def test_invalid_close_timeouts_still_close(transport_peer, timeout):
+    with raw_channel(transport_peer) as (_, channel):
+        with pytest.raises(RuntimeError, match="close_timeout"):
+            channel.close(timeout=timeout)
+        assert channel.wait_closed(timeout=5) is None
+        channel.close()
+
+
+@pytest.mark.asyncio
+async def test_async_close_timeout_and_cancellation(transport_peer):
+    async with async_raw_channel(transport_peer) as (connection, channel):
+        cancelled = await connection.open_channel("files")
+        drained = await connection.open_channel("files")
+        other = await connection.open_channel("files")
+        with paused(transport_peer):
+            for unsent in (channel, cancelled, drained):
+                await unsent.write_message(DATA)
+            started = time.monotonic()
+            with pytest.raises(RuntimeError, match="flush timeout"):
+                await channel.close(timeout=0.1)
+            assert time.monotonic() - started < 1.5
+            await channel.close()
+
+            closed = asyncio.create_task(cancelled.wait_closed(timeout=20))
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(cancelled.close(timeout=20), 0.1)
+            assert await asyncio.wait_for(closed, 5) is None
+            await cancelled.close()
+
+            draining = asyncio.create_task(drained.close(timeout=20))
+            assert not (await asyncio.wait([draining], timeout=0.1))[0]
+
+        await asyncio.wait_for(draining, 10)
+        await other.write_message(b"still connected")
+        assert await other.read_message() == b"still connected"

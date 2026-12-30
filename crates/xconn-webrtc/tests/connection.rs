@@ -167,6 +167,20 @@ async fn drain_waits_fail_while_a_closing_channel_flushes() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_graceful_close_that_times_out_still_closes_the_channel() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (_a, _b, local, remote) = pair().await;
+        local.write_message(&vec![42; 300 * 1024]).await.unwrap();
+        assert!(local.close_gracefully(Duration::ZERO).await.is_err());
+        tokio::time::timeout(Duration::from_secs(5), remote.closed())
+            .await
+            .expect("the peer sees the channel close");
+    })
+    .await
+    .unwrap();
+}
+
 // A channel keeps its connection running after the connection's own handle is dropped.
 #[tokio::test]
 async fn channels_outlive_their_connection_handles() {

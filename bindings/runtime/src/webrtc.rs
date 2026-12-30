@@ -10,9 +10,9 @@ use crate::{
 };
 use peer::ManagedPeer;
 pub(crate) use peer::look_up_servers;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use xconn_webrtc::{
-    Connection, DataChannel,
+    Connection, DEFAULT_MAX_MESSAGE, DataChannel,
     wamp::{Provider, SignalingConfig, Timeouts, WebRTCSession, connect_with_timeouts},
     webrtc::{data_channel::RTCDataChannelInit, peer_connection::RTCIceServer},
 };
@@ -139,6 +139,16 @@ fn bytes(f: &HashMap<String, Value>) -> Result<Vec<u8>> {
         Some(Value::Bytes(data)) => Ok(data.0.clone()),
         _ => Err("expected byte payload".into()),
     }
+}
+
+fn receive_limit(f: &HashMap<String, Value>) -> Result<usize> {
+    if matches!(f.get("receive_limit"), None | Some(Value::Null)) {
+        return Ok(DEFAULT_MAX_MESSAGE);
+    }
+    usize::try_from(handle_field(f, "receive_limit")?)
+        .ok()
+        .filter(|limit| (1..=DEFAULT_MAX_MESSAGE).contains(limit))
+        .ok_or_else(|| format!("receive_limit must be from 1 to {DEFAULT_MAX_MESSAGE} bytes"))
 }
 
 fn channel_output(channel: Arc<DataChannel>, connection: Connection) -> Output {
@@ -289,11 +299,13 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
         }
         "webrtc_channel_open" => {
             let connection = connection(handle_field(&f, "handle")?)?;
+            let limit = receive_limit(&f)?;
             let channel = connection
                 .open_raw_channel(&string_field(&f, "label")?, options(&mut f)?)
                 .await
                 .map_err(|e| e.to_string())?;
             let mut pending = PendingChannel(Some(channel.clone()));
+            channel.set_receive_limit(limit).await;
             channel
                 .wait_open(timeouts(&f)?.open_session)
                 .await
@@ -304,7 +316,9 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
         }
         "webrtc_channel_accept" => {
             let connection = connection(handle_field(&f, "handle")?)?;
+            let limit = receive_limit(&f)?;
             let channel = connection.accept_channel().await.map_err(|e| e.to_string())?;
+            channel.set_receive_limit(limit).await;
             opened_channel(channel, connection, timeouts(&f)?.open_session).await
         }
         "webrtc_channel_connection" => Ok(Output::resource(
@@ -382,10 +396,21 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             plain(Value::Null)
         }
         "webrtc_channel_close" => {
-            channel(handle_field(&f, "handle")?)?
-                .close_gracefully(std::time::Duration::from_secs(2))
-                .await
-                .map_err(|e| e.to_string())?;
+            // Not operation_timeout, which would end the wait without closing the channel.
+            let timeout = duration_field(&f, "close_timeout", Some(Duration::from_secs(2)))?;
+            let connection = connection(handle_field(&f, "handle")?)?;
+            let channel = channel(handle_field(&f, "handle")?)?;
+            tokio::select! {
+                result = channel.close_gracefully(timeout.unwrap_or(Duration::MAX)) => result.map_err(|e| e.to_string())?,
+                // A closed connection keeps unsent bytes queued for good.
+                _ = connection.closed() => {
+                    let unsent = channel.buffered_amount().await > 0;
+                    channel.close().await.map_err(|e| e.to_string())?;
+                    if unsent {
+                        return Err("connection closed before the queued data was sent".into());
+                    }
+                }
+            }
             plain(Value::Null)
         }
         "webrtc_channel_unread" => {
