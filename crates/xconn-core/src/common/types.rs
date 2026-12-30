@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, Weak};
+pub use wampproto::history::HistoricalEvent;
 use wampproto::messages::call::Call;
 use wampproto::messages::payload::Payload;
 use wampproto::messages::publish::Publish;
@@ -198,69 +199,6 @@ impl Result {
             }),
             ..Default::default()
         }
-    }
-}
-
-/// An event kept by the router, as returned by `Session::history`.
-#[derive(Debug, Clone, Default)]
-pub struct HistoricalEvent {
-    pub publication: i64,
-    pub topic: String,
-    /// When the router received the publication, in RFC 3339 UTC with millisecond precision.
-    pub timestamp: String,
-    pub args: Vec<Value>,
-    pub kwargs: HashMap<String, Value>,
-    /// The publisher's session ID, authid and authrole, when the publisher was disclosed.
-    pub publisher: Option<i64>,
-    pub publisher_authid: Option<String>,
-    pub publisher_authrole: Option<String>,
-}
-
-impl HistoricalEvent {
-    /// Read the events of an event history result.
-    pub(crate) fn from_result(result: Result) -> std::result::Result<Vec<Self>, Error> {
-        if let Some(error) = result.error {
-            return Err(Error::application(error));
-        }
-
-        let invalid = || Error::new("invalid event history result");
-        let integer = |value: Option<&Value>| match value {
-            Some(Value::Int(n)) => Some(*n),
-            Some(Value::UInt(n)) => i64::try_from(*n).ok(),
-            _ => None,
-        };
-        let text = |value: Option<Value>| match value {
-            Some(Value::Str(text)) => Some(text),
-            _ => None,
-        };
-        let args = result.args.ok_or_else(invalid)?;
-        let Ok([Value::List(events)]) = <[Value; 1]>::try_from(args) else {
-            return Err(invalid());
-        };
-        events
-            .into_iter()
-            .map(|event| {
-                let Value::Dict(mut event) = event else {
-                    return Err(invalid());
-                };
-                Ok(Self {
-                    publication: integer(event.get("publication")).ok_or_else(invalid)?,
-                    topic: text(event.remove("topic")).ok_or_else(invalid)?,
-                    timestamp: text(event.remove("timestamp")).ok_or_else(invalid)?,
-                    args: match event.remove("args") {
-                        Some(Value::List(args)) => args,
-                        _ => Vec::new(),
-                    },
-                    kwargs: match event.remove("kwargs") {
-                        Some(Value::Dict(kwargs)) => kwargs,
-                        _ => HashMap::new(),
-                    },
-                    publisher: integer(event.get("publisher")),
-                    publisher_authid: text(event.remove("publisher_authid")),
-                    publisher_authrole: text(event.remove("publisher_authrole")),
-                })
-            })
-            .collect()
     }
 }
 

@@ -83,6 +83,11 @@ export function makeMessage(code: number, fields: Dictionary): WireMessage {
     return new WireMessage(rustCall(() => getNative().make_message(code, fields)));
 }
 
+/** Like `inspectMessage`, for the RESULT of a history request. Rust decodes its events into `fields.history`. */
+export function inspectHistory(message: Message): WireMessage {
+    return new WireMessage(rustCall(() => getNative().inspect_history(message.marshal())));
+}
+
 export function inspectMessage(message: Message): WireMessage {
     return new WireMessage(rustCall(() => getNative().inspect_message(message.marshal())));
 }

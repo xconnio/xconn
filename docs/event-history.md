@@ -177,18 +177,44 @@ create a subscription and works even if nobody has subscribed to the topic.
 
     Run it with `dart run bin/history.dart`.
 
-The Go and Dart programs use the router from [Try it locally](#try-it-locally).
+=== "Python"
+
+    ```python title="history.py"
+    from xconn import connect_anonymous
+
+    with connect_anonymous("ws://localhost:8083", "realm1") as session:
+        for event in session.history("device.temperature").limit(10).reverse(True).send():
+            print(event.timestamp, event.args)
+    ```
+
+    Run it with `python history.py`. With `AsyncSession`, await the request instead of calling `send()`.
+
+=== "JavaScript"
+
+    ```js title="history.js"
+    import { connect } from "@xconnio/xconn";
+
+    const session = await connect("ws://localhost:8083", "realm1");
+    for (const event of await session.history("device.temperature").limit(10).reverse()) {
+        console.log(event.timestamp, event.args);
+    }
+    await session.close();
+    ```
+
+The Go, Dart, Python and JavaScript programs use the router from [Try it locally](#try-it-locally).
 They print the newest reading first, `22` and then `21`.
 
 A read returns `HistoricalEvent`s, oldest first unless `reverse`, each with its
 `publication`, `topic`, `timestamp`, `args` and `kwargs`, and `publisher`,
 `publisher_authid` and `publisher_authrole` when the publisher was disclosed.
 Go reads them as it does for a live event, for example with `event.Topic()`. A
-publisher that was not disclosed is zero or empty in Go and null in Dart.
+publisher that was not disclosed is zero or empty in Go, null in
+Dart, `None` in Python and undefined in JavaScript.
 
-The builder sets the filters below. An event must match all of them. Go and
-Dart spell the names their own way, such as `FromTime` and `fromTime`, and take
-a `time.Time` or `DateTime` instead of an RFC 3339 string:
+The builder sets the filters below. An event must match all of them. Go, Dart
+and JavaScript spell the names their own way, such as `FromTime` and `fromTime`.
+All except Rust take their own time type, such as `time.Time`, `DateTime`,
+`datetime` or `Date`, instead of an RFC 3339 string:
 
 | Filter | Meaning |
 | --- | --- |
@@ -269,6 +295,8 @@ permissions the role lacks. Each check retains the original call in
 ## Errors
 
 `Session::history` returns these as an `Error` whose `application` has the URI.
+A malformed reply, such as one with an invalid timestamp, is an error without
+one, or a `ProtocolError` in Python and JavaScript.
 
 | Error | When |
 | --- | --- |

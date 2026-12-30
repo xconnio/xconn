@@ -11,6 +11,8 @@ const RESOLVE = "io.xconn.peer.edge.resolve";
 const OFFER = "io.xconn.peer.edge.offer";
 const OFFERER_CANDIDATES = "io.xconn.peer.edge.offerer_candidates";
 const ANSWERER_CANDIDATES = "io.xconn.peer.edge.answerer_candidates";
+// The router of the hub answers these.
+const HUB_PROCEDURES = ["io.xconn.probe", "io.xconn.history"];
 
 export type ConnectionPath = "routed" | "direct" | "closed";
 
@@ -98,14 +100,19 @@ export class ManagedPeer {
 
     /**
      * The session a new operation should use. Select once, then keep to it for all the operation
-     * does. Meta procedures and signaling stay on the hub, whose identity they are about.
+     * does. Meta procedures and signaling stay on the hub, whose identity they are about,
+     * and so do probes and event history.
      */
     sessionFor(procedure = ""): Session {
         if (this.path === "closed") {
             throw new ProtocolError("Peer is closed");
         }
 
-        if (procedure.startsWith("wamp.") || procedure.startsWith("io.xconn.peer.") || procedure === "io.xconn.probe") {
+        if (
+            procedure.startsWith("wamp.") ||
+            procedure.startsWith("io.xconn.peer.") ||
+            HUB_PROCEDURES.includes(procedure)
+        ) {
             return this.hub;
         }
 

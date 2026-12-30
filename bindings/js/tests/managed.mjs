@@ -63,7 +63,12 @@ async function exerciseFallback(api, server) {
         await until(() => peer.path === "direct", "direct session was not established");
         check(peer.directError === undefined, "a connected peer kept an earlier error");
         check((await path(peer)) === "direct", "new calls did not prefer the direct session");
-        for (const procedure of ["wamp.session.count", "io.xconn.peer.edge.resolve", "io.xconn.probe"]) {
+        for (const procedure of [
+            "wamp.session.count",
+            "io.xconn.peer.edge.resolve",
+            "io.xconn.probe",
+            "io.xconn.history",
+        ]) {
             check(peer.sessionFor(procedure) === hub, `${procedure} left the hub session`);
         }
 

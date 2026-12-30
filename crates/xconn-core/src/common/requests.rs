@@ -154,7 +154,11 @@ macro_rules! session_request_builders {
             }
 
             pub $($asyncness)* fn send(self) -> Result<Vec<crate::HistoricalEvent>, crate::Error> {
-                crate::HistoricalEvent::from_result(self.session.execute_call(self.request)$($wait)*?)
+                let result = self.session.execute_call(self.request)$($wait)*?;
+                match result.error {
+                    Some(error) => Err(crate::Error::application(error)),
+                    None => Ok(crate::HistoricalEvent::from_result(result.args)?),
+                }
             }
         }
 

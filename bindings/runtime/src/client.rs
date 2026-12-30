@@ -344,6 +344,21 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                     let response = request(&s.session, &mut f)?.send().await.map_err(|e| e.to_string())?;
                     plain(call_response(response))
                 }
+                "history" => {
+                    let mut request = s.session.call("io.xconn.history").arg(string_field(&f, "uri")?);
+                    if let Some(filters) = request_kwargs(&mut f)? {
+                        request = request.kwargs(filters);
+                    }
+                    let response = request.send().await.map_err(|e| e.to_string())?;
+                    if response.error.is_some() {
+                        return plain(call_response(response));
+                    }
+                    // Tell a malformed reply from a lost connection.
+                    plain(match xconn::HistoricalEvent::from_result(response.args) {
+                        Ok(events) => Value::List(events.into_iter().map(Value::from).collect()),
+                        Err(error) => object_value([("protocol_error", Value::Str(error.message))]),
+                    })
+                }
                 "probe" | "probe_wait" | "probe_watch" => {
                     let probe = s.session.probe(&string_field(&f, "uri")?);
                     let probe = match string_field(&f, "kind")?.as_str() {
