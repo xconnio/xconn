@@ -106,3 +106,25 @@ func TestCallOptionsKeepTimeout(t *testing.T) {
 	result := caller.Call("wait").CallTimeout(20 * time.Millisecond).Options(map[string]any{"x_test": 1}).Send()
 	require.EqualError(t, result.Err, "wamp.error.timeout")
 }
+
+func TestResponsesExposeIDs(t *testing.T) {
+	session, other := connectedLocalSessions(t, xconn.CBORSerializerSpec.Serializer())
+	defer session.Close()
+	defer other.Close()
+
+	registration := session.Register("test", echo).Send()
+	require.NoError(t, registration.Err)
+	require.NotZero(t, registration.ID())
+	refused := other.Register("test", echo).Send()
+	require.Error(t, refused.Err)
+	require.Zero(t, refused.ID())
+
+	// Sessions that subscribe to the same topic share a subscription.
+	first := session.Subscribe("test", func(*xconn.Event) {}).Send()
+	require.NoError(t, first.Err)
+	require.NotZero(t, first.ID())
+	second := other.Subscribe("test", func(*xconn.Event) {}).Send()
+	require.NoError(t, second.Err)
+	require.Equal(t, first.ID(), second.ID())
+	require.Zero(t, session.Subscribe("test", nil).Send().ID())
+}

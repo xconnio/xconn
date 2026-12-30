@@ -119,9 +119,9 @@ return nil
 TCP/Unix WebSocket and RawSocket listeners. Go realms retain the original trusted
 role default; add anonymous permissions explicitly for anonymous network clients.
 
-Request options, `Session.Details`, `ID`, `Connected`, `GoodBye`, leave listeners and
-`Leave()` are supported. Additive `CallContext`, `RegisterContext`,
-`SubscribeContext`, `PublishContext` and `LeaveContext` methods remain available.
+Request options, `Session.Details`, `ID`, `Connected`, `GoodBye`, leave listeners,
+`Leave()` and `LeaveContext(ctx)` are supported. To send any request with a context, use
+its `SendContext(ctx)`.
 Application failures use `*xconn.Error`, preserving their URI and payloads. Context cancellation returns standard context errors.
 Fluent registration and subscription responses provide `UnregisterContext(ctx)`
 and `UnsubscribeContext(ctx)` for cleanup with a deadline or cancellation.

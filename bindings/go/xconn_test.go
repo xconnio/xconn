@@ -17,6 +17,10 @@ import (
 	"github.com/xconnio/xconn/bindings/go"
 )
 
+func echo(_ context.Context, inv *xconn.Invocation) *xconn.Result {
+	return &xconn.Result{Args: inv.Args(), Kwargs: inv.Kwargs()}
+}
+
 func TestClientRouterMatrix(t *testing.T) {
 	for _, codec := range []string{"json", "cbor", "msgpack"} {
 		for _, transport := range []string{"memory", "websocket", "rawsocket"} {
@@ -52,47 +56,36 @@ func TestClientRouterMatrix(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer caller.Close()
-				registration, err := callee.RegisterContext(
-					ctx,
-					"echo",
-					func(_ context.Context, inv *xconn.Result) (*xconn.Result, error) { return inv, nil },
-					nil,
-				)
-				if err != nil {
-					t.Fatal(err)
+				registration := callee.Register("echo", echo).SendContext(ctx)
+				if registration.Err != nil {
+					t.Fatal(registration.Err)
 				}
-				result, err := caller.CallContext(
-					ctx,
-					"echo",
-					[]any{"hello", uint64(1<<63) + 7},
-					map[string]any{"key": "value"},
-					nil,
-				)
-				if err != nil {
-					t.Fatal(err)
+				result := caller.Call("echo").Args("hello", uint64(1<<63)+7).Kwarg("key", "value").SendContext(ctx)
+				if result.Err != nil {
+					t.Fatal(result.Err)
 				}
 				if result.Args[1] != uint64(1<<63)+7 || result.Kwargs["key"] != "value" {
 					t.Fatalf("bad result: %#v", result)
 				}
 				if codec != "json" {
-					result, err = caller.CallContext(ctx, "echo", []any{[]byte{0, 255}}, nil, nil)
-					if err != nil {
-						t.Fatal(err)
+					result = caller.Call("echo").Arg([]byte{0, 255}).SendContext(ctx)
+					if result.Err != nil {
+						t.Fatal(result.Err)
 					}
 					if string(result.Args[0].([]byte)) != string([]byte{0, 255}) {
 						t.Fatal("binary changed")
 					}
 				}
 				events := make(chan int, 4)
-				first, err := callee.SubscribeContext(ctx, "events", func(*xconn.Result) { events <- 1 }, nil)
-				if err != nil {
-					t.Fatal(err)
+				first := callee.Subscribe("events", func(*xconn.Event) { events <- 1 }).SendContext(ctx)
+				if first.Err != nil {
+					t.Fatal(first.Err)
 				}
-				second, err := callee.SubscribeContext(ctx, "events", func(*xconn.Result) { events <- 2 }, nil)
-				if err != nil {
-					t.Fatal(err)
+				second := callee.Subscribe("events", func(*xconn.Event) { events <- 2 }).SendContext(ctx)
+				if second.Err != nil {
+					t.Fatal(second.Err)
 				}
-				if err = caller.PublishContext(ctx, "events", []any{42}, nil, xconn.Options{"acknowledge": true}); err != nil {
+				if err = caller.Publish("events").Arg(42).Acknowledge(true).SendContext(ctx).Err; err != nil {
 					t.Fatal(err)
 				}
 				labels := map[int]bool{}
@@ -110,7 +103,7 @@ func TestClientRouterMatrix(t *testing.T) {
 				if err = first.UnsubscribeContext(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if err = caller.PublishContext(ctx, "events", nil, nil, xconn.Options{"acknowledge": true}); err != nil {
+				if err = caller.Publish("events").Acknowledge(true).SendContext(ctx).Err; err != nil {
 					t.Fatal(err)
 				}
 				select {
@@ -127,7 +120,7 @@ func TestClientRouterMatrix(t *testing.T) {
 				if err = registration.UnregisterContext(ctx); err != nil {
 					t.Fatal(err)
 				}
-				_, err = caller.CallContext(ctx, "echo", nil, nil, nil)
+				err = caller.Call("echo").SendContext(ctx).Err
 				var app *xconn.Error
 				if !errors.As(err, &app) || app.URI != missingProcedureURI {
 					t.Fatal(err)
@@ -156,20 +149,19 @@ func TestContextCancellationReachesCallee(t *testing.T) {
 	}
 	defer caller.Close()
 	started, interrupted := make(chan struct{}), make(chan struct{})
-	_, err = callee.RegisterContext(ctx, "wait", func(ctx context.Context, _ *xconn.Result) (*xconn.Result, error) {
+	err = callee.Register("wait", func(ctx context.Context, _ *xconn.Invocation) *xconn.Result {
 		close(started)
 		<-ctx.Done()
 		close(interrupted)
-		return nil, ctx.Err()
-	}, nil)
+		return &xconn.Result{Err: ctx.Err()}
+	}).SendContext(ctx).Err
 	if err != nil {
 		t.Fatal(err)
 	}
 	callCtx, stop := context.WithCancel(ctx)
 	response := make(chan error, 1)
 	go func() {
-		_, err := caller.CallContext(callCtx, "wait", nil, nil, nil)
-		response <- err
+		response <- caller.Call("wait").SendContext(callCtx).Err
 	}()
 	select {
 	case <-started:
@@ -185,16 +177,11 @@ func TestContextCancellationReachesCallee(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("remote context not canceled")
 	}
-	_, err = callee.RegisterContext(
-		ctx,
-		"echo",
-		func(_ context.Context, inv *xconn.Result) (*xconn.Result, error) { return inv, nil },
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
+	registration := callee.Register("echo", echo).SendContext(ctx)
+	if registration.Err != nil {
+		t.Fatal(registration.Err)
 	}
-	if _, err = caller.CallContext(ctx, "echo", nil, nil, nil); err != nil {
+	if err = caller.Call("echo").SendContext(ctx).Err; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -217,21 +204,16 @@ func TestConcurrentCallsAndApplicationErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer caller.Close()
-	_, err = callee.RegisterContext(
-		ctx,
-		"echo",
-		func(_ context.Context, inv *xconn.Result) (*xconn.Result, error) { return inv, nil },
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
+	registration := callee.Register("echo", echo).SendContext(ctx)
+	if registration.Err != nil {
+		t.Fatal(registration.Err)
 	}
 	var group sync.WaitGroup
 	for i := range 30 {
 		group.Go(func() {
-			result, err := caller.CallContext(ctx, "echo", []any{i}, nil, nil)
-			if err != nil {
-				t.Error(err)
+			result := caller.Call("echo").Arg(i).SendContext(ctx)
+			if result.Err != nil {
+				t.Error(result.Err)
 				return
 			}
 			if result.Args[0] != int64(i) {
@@ -240,20 +222,20 @@ func TestConcurrentCallsAndApplicationErrors(t *testing.T) {
 		})
 	}
 	group.Wait()
-	_, err = callee.RegisterContext(ctx, "fail", func(context.Context, *xconn.Result) (*xconn.Result, error) {
-		return nil, fmt.Errorf(
+	err = callee.Register("fail", func(context.Context, *xconn.Invocation) *xconn.Result {
+		return &xconn.Result{Err: fmt.Errorf(
 			"wrapped: %w",
 			&xconn.Error{
 				URI:    "example.failure",
 				Args:   []any{"detail"},
 				Kwargs: map[string]any{"reason": "test"},
 			},
-		)
-	}, nil)
+		)}
+	}).SendContext(ctx).Err
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = caller.CallContext(ctx, "fail", nil, nil, nil)
+	err = caller.Call("fail").SendContext(ctx).Err
 	var app *xconn.Error
 	if !errors.As(err, &app) || app.URI != "example.failure" || app.Kwargs["reason"] != "test" {
 		t.Fatal(err)
@@ -276,14 +258,9 @@ func TestOriginalGoClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer callee.Close()
-			_, err = callee.RegisterContext(
-				ctx,
-				"rust.echo",
-				func(_ context.Context, inv *xconn.Result) (*xconn.Result, error) { return inv, nil },
-				nil,
-			)
-			if err != nil {
-				t.Fatal(err)
+			registration := callee.Register("rust.echo", echo).SendContext(ctx)
+			if registration.Err != nil {
+				t.Fatal(registration.Err)
 			}
 			listener, err := router.Listen(ctx, "127.0.0.1:0", transport)
 			if err != nil {
@@ -334,9 +311,9 @@ func TestOriginalGoRouterAuthentication(t *testing.T) {
 				if err != nil {
 					t.Fatal(codec, transport, auth.Method, err)
 				}
-				result, err := session.CallContext(ctx, "echo", []any{"Go binding"}, nil, nil)
-				if err != nil || result.Args[0] != "Go binding" {
-					t.Fatal(result, err)
+				result := session.Call("echo").Arg("Go binding").SendContext(ctx)
+				if result.Err != nil || result.Args[0] != "Go binding" {
+					t.Fatal(result)
 				}
 				if err = session.Close(); err != nil {
 					t.Fatal(err)
@@ -378,19 +355,18 @@ func TestCloseReleasesPendingCallAndRemoteContext(t *testing.T) {
 	}
 	defer caller.Close()
 	started, interrupted := make(chan struct{}), make(chan struct{})
-	_, err = callee.RegisterContext(ctx, "wait", func(ctx context.Context, _ *xconn.Result) (*xconn.Result, error) {
+	err = callee.Register("wait", func(ctx context.Context, _ *xconn.Invocation) *xconn.Result {
 		close(started)
 		<-ctx.Done()
 		close(interrupted)
-		return nil, ctx.Err()
-	}, nil)
+		return &xconn.Result{Err: ctx.Err()}
+	}).SendContext(ctx).Err
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := make(chan error, 1)
 	go func() {
-		_, err := caller.CallContext(context.Background(), "wait", nil, nil, nil)
-		response <- err
+		response <- caller.Call("wait").Send().Err
 	}()
 	select {
 	case <-started:
