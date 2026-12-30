@@ -1,5 +1,5 @@
 // Fluent builders retain the established request chaining API.
-// ignore_for_file: avoid_returning_this
+// ignore_for_file: avoid_positional_boolean_parameters, avoid_returning_this
 
 part of "session.dart";
 
@@ -84,6 +84,16 @@ class CallRequest extends _Request<Result> {
   CallRequest options(Map<String, dynamic> values) {
     (_options ??= {}).addAll(values);
     return this;
+  }
+
+  /// Asks the router to end the call with `wamp.error.timeout` after [limit], rounded up to a millisecond.
+  /// Zero sets no limit. This is separate from [timeout], which limits how long this Future waits.
+  CallRequest callTimeout(Duration limit) {
+    if (limit.isNegative) {
+      throw ArgumentError.value(limit, "limit", "must not be negative");
+    }
+
+    return option("timeout", (limit.inMicroseconds / Duration.microsecondsPerMillisecond).ceil());
   }
 
   Future<Call> stream({
@@ -211,6 +221,21 @@ class PublishRequest extends _Request<void> {
   PublishRequest options(Map<String, dynamic> values) {
     (_options ??= {}).addAll(values);
     return this;
+  }
+
+  /// Asks the router to confirm the event, so that a refused publish throws an error.
+  PublishRequest acknowledge(bool value) {
+    return option("acknowledge", value);
+  }
+
+  /// Whether to leave out this session if it subscribes to the topic, which is the default.
+  PublishRequest excludeMe(bool value) {
+    return option("exclude_me", value);
+  }
+
+  /// Asks the router to tell subscribers who published the event.
+  PublishRequest discloseMe(bool value) {
+    return option("disclose_me", value);
   }
 
   @override
