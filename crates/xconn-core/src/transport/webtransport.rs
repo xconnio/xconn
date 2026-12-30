@@ -43,9 +43,22 @@ const MAX_ENDPOINT_MEMORY: u64 = 64 * 1024 * 1024;
 /// Where a listener gets connections: its own endpoint, or one shared with QUIC,
 /// which passes on the handshake it admitted along with the connection.
 pub(crate) enum Source {
-    Endpoint,
+    Endpoint(Option<super::udp::Port>),
     #[cfg(feature = "quic")]
-    Routed(tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake)>),
+    Routed(
+        tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake)>,
+        super::udp::Port,
+    ),
+}
+
+impl Source {
+    fn port(self) -> Option<super::udp::Port> {
+        match self {
+            Self::Endpoint(port) => port,
+            #[cfg(feature = "quic")]
+            Self::Routed(_, port) => Some(port),
+        }
+    }
 }
 
 pub(crate) struct Stream {
@@ -428,7 +441,6 @@ pub struct Listener {
     connections: Arc<StdMutex<Vec<backend::Connection>>>,
     endpoint: quinn::Endpoint,
     accepting: tokio::sync::watch::Receiver<()>,
-    task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Listener {
@@ -470,12 +482,12 @@ impl Listener {
             .ok_or_else(|| Error::new("empty certificate chain"))?
             .to_vec();
         let served = Arc::new(ServedCertificate::new(certificates, key)?);
-        let endpoint =
-            super::udp::endpoint(addr, Some(served_config(served.clone())?)).map_err(|e| Error::new(e.to_string()))?;
+        let (endpoint, port) =
+            super::udp::listener(addr, served_config(served.clone())?).map_err(|e| Error::new(e.to_string()))?;
         Self::with_source(
             router,
             endpoint,
-            Source::Endpoint,
+            Source::Endpoint(Some(port)),
             certificate,
             Some(served),
             path,
@@ -495,7 +507,15 @@ impl Listener {
         certificate: Vec<u8>,
         path: Option<String>,
     ) -> Result<Self, Error> {
-        Self::with_source(router, endpoint, Source::Endpoint, certificate, None, path, Vec::new())
+        Self::with_source(
+            router,
+            endpoint,
+            Source::Endpoint(None),
+            certificate,
+            None,
+            path,
+            Vec::new(),
+        )
     }
 
     pub(crate) fn with_source(
@@ -513,7 +533,7 @@ impl Listener {
         let serializers: Arc<[Codec]> = serializers.into();
         let incoming = endpoint.clone();
         let (running, accepting) = tokio::sync::watch::channel(());
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _running = running;
             let pending = Arc::new(AtomicUsize::new(0));
             let mut handlers = tokio::task::JoinSet::new();
@@ -536,6 +556,11 @@ impl Listener {
                     Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
                 }
             }
+
+            // The address is free again once `stopped` resolves.
+            if let Some(port) = source.port() {
+                port.free(&incoming).await;
+            }
         });
         Ok(Self {
             local_addr,
@@ -544,7 +569,6 @@ impl Listener {
             connections,
             endpoint,
             accepting,
-            task,
         })
     }
 
@@ -573,7 +597,6 @@ impl Listener {
         }
 
         self.endpoint.close(0u32.into(), b"");
-        self.task.abort();
     }
 
     /// A client configuration that trusts exactly this listener's certificate.
@@ -610,13 +633,13 @@ async fn next_session(
     pending: &Arc<AtomicUsize>,
 ) -> Option<(IncomingSessionFuture, PendingHandshake)> {
     match source {
-        Source::Endpoint => loop {
+        Source::Endpoint(_) => loop {
             if let Some((incoming, handshake)) = admit(endpoint, endpoint.accept().await?, pending) {
                 return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake));
             }
         },
         #[cfg(feature = "quic")]
-        Source::Routed(connections) => {
+        Source::Routed(connections, _) => {
             let (connecting, handshake) = connections.recv().await?;
             Some((IncomingSessionFuture::with_quic_connecting(connecting), handshake))
         }

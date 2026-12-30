@@ -71,21 +71,21 @@ impl Listener {
         let config = webtransport::with_limits(quinn::ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| Error::new(e.to_string()))?,
         )));
-        let endpoint = super::udp::endpoint(addr, Some(config)).map_err(|e| Error::new(e.to_string()))?;
+        let (endpoint, port) = super::udp::listener(addr, config).map_err(|e| Error::new(e.to_string()))?;
 
         let (quic_connections, routed_quic) = mpsc::channel(64);
         let (webtransport_connections, routed_webtransport) = mpsc::channel(64);
         let quic = quic::Listener::with_source(
             router.clone(),
             endpoint.clone(),
-            quic::Source::Routed(routed_quic),
+            quic::Source::Routed(routed_quic, port.clone()),
             quic_certificate,
             quic_serializers,
         )?;
         let webtransport = webtransport::Listener::with_source(
             router,
             endpoint.clone(),
-            webtransport::Source::Routed(routed_webtransport),
+            webtransport::Source::Routed(routed_webtransport, port),
             webtransport_certificate,
             Some(served),
             path,

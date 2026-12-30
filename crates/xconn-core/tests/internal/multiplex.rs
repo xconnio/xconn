@@ -240,3 +240,133 @@ async fn closed_sessions_do_not_retain_retired_quic_connections() {
     .unwrap();
     assert!(!session.connected());
 }
+
+/// Quinn alone keeps the port for as long as closed connections drain.
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+#[tokio::test]
+async fn closed_listeners_free_their_ports_and_disconnect_clients() {
+    let router = Router::new();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let local = "127.0.0.1:0".parse().unwrap();
+    let quic = quic::Listener::bind(router.clone(), local).await.unwrap();
+    let webtransport = webtransport::Listener::bind(router, local).await.unwrap();
+    let quic_url = format!("quic://{}", quic.local_addr);
+    let webtransport_url = format!("https://{}", webtransport.local_addr);
+    let quic_session = Client::default().connect(&quic_url, "realm").await.unwrap();
+    let webtransport_session = Client::default().connect(&webtransport_url, "realm").await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (address, stopped) = (quic.local_addr, quic.stopped());
+        drop(quic);
+        stopped.await;
+        std::net::UdpSocket::bind(address).unwrap();
+        quic_session.wait_disconnect().await;
+
+        let (address, stopped) = (webtransport.local_addr, webtransport.stopped());
+        drop(webtransport);
+        stopped.await;
+        std::net::UdpSocket::bind(address).unwrap();
+        webtransport_session.wait_disconnect().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+#[tokio::test]
+async fn closing_either_shared_listener_frees_the_port() {
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let identity = || quic_webtransport::Identity {
+        certificates: vec![generated.cert.der().clone()],
+        key: rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der()).into(),
+    };
+    for close_quic in [true, false] {
+        let router = Router::new();
+        router.add_realm("realm", RealmConfig::default()).unwrap();
+        let local = "127.0.0.1:0".parse().unwrap();
+        let listener =
+            quic_webtransport::Listener::bind(router, local, (identity(), vec![]), (identity(), vec![]), None)
+                .await
+                .unwrap();
+        let address = listener.local_addr();
+        let url = format!("quic://{address}");
+        let session = Client::default().connect(&url, "realm").await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if close_quic {
+                listener.quic.close();
+                listener.webtransport.stopped().await;
+            } else {
+                listener.webtransport.close();
+                listener.quic.stopped().await;
+            }
+            std::net::UdpSocket::bind(address).unwrap();
+            session.wait_disconnect().await;
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// Holds every login until its channel closes.
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+struct HeldLogin(std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>);
+
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+impl wampproto::authenticators::server::ServerAuthenticator for HeldLogin {
+    fn methods(&self) -> Vec<String> {
+        vec!["anonymous".into()]
+    }
+
+    fn authenticate(
+        &self,
+        _: &wampproto::authenticators::server::AuthRequest,
+    ) -> std::result::Result<wampproto::authenticators::server::AuthResponse, wampproto::messages::types::Error> {
+        let _ = tokio::task::block_in_place(|| self.0.lock().unwrap().recv());
+        Err(wampproto::messages::types::Error::new("login refused"))
+    }
+}
+
+#[cfg(all(feature = "quic", feature = "webtransport"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pending_logins_do_not_keep_the_ports_of_closed_listeners() {
+    let (release, held) = std::sync::mpsc::channel();
+    let (entered, mut logins) = tokio::sync::mpsc::unbounded_channel();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    let router = Router::new();
+    let config = RealmConfig {
+        authentication: std::sync::Arc::new(move || {
+            entered.send(()).unwrap();
+            Box::new(HeldLogin(held.clone()))
+        }),
+        ..Default::default()
+    };
+    router.add_realm("realm", config).unwrap();
+    let local = "127.0.0.1:0".parse().unwrap();
+    let quic = quic::Listener::bind(router.clone(), local).await.unwrap();
+    let webtransport = webtransport::Listener::bind(router, local).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for url in [
+            format!("quic://{}", quic.local_addr),
+            format!("https://{}", webtransport.local_addr),
+        ] {
+            let client = tokio::spawn(async move { Client::default().connect(&url, "realm").await.map(drop) });
+            logins.recv().await.unwrap();
+            client.abort();
+            assert!(client.await.unwrap_err().is_cancelled());
+        }
+        // Let the server drop the connections, whose state the logins still hold.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        quic.close();
+        quic.stopped().await;
+        std::net::UdpSocket::bind(quic.local_addr).unwrap();
+        webtransport.close();
+        webtransport.stopped().await;
+        std::net::UdpSocket::bind(webtransport.local_addr).unwrap();
+    })
+    .await
+    .expect("a pending login kept a port");
+    drop(release);
+}
