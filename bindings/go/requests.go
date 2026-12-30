@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/xconnio/xconn/bindings/go/messages"
 	"github.com/xconnio/xconn/bindings/go/protocol"
@@ -124,6 +125,16 @@ func (c *CallRequest) Options(options map[string]any) *CallRequest {
 	return c
 }
 
+// CallTimeout asks the router to end the call with wamp.error.timeout after the given time, rounded up
+// to a millisecond. Zero or less sets no limit. It does not limit how long SendContext waits for a reply.
+func (c *CallRequest) CallTimeout(timeout time.Duration) *CallRequest {
+	milliseconds := timeout.Milliseconds()
+	if timeout%time.Millisecond > 0 {
+		milliseconds++
+	}
+	return c.Option("timeout", max(milliseconds, 0))
+}
+
 func (c *CallRequest) Arg(arg any) *CallRequest {
 	if c.args == nil {
 		c.args = make([]any, 0)
@@ -242,6 +253,11 @@ func (p *PublishRequest) ExcludeMe(value bool) *PublishRequest {
 
 	p.options["exclude_me"] = value
 	return p
+}
+
+// DiscloseMe asks the router to tell subscribers who published the event.
+func (p *PublishRequest) DiscloseMe(value bool) *PublishRequest {
+	return p.Option("disclose_me", value)
 }
 
 func (p *PublishRequest) Arg(arg any) *PublishRequest {

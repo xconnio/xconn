@@ -78,9 +78,19 @@ A call with the `timeout` option, in milliseconds, ends with
 `wamp.error.timeout` when the timeout expires, and the callee receives
 `INTERRUPT`.
 
-```rust
-session.call("example.slow").option("timeout", 5000).await?;
-```
+=== "Rust"
+
+    ```rust
+    session.call("example.slow").option("timeout", 5000).await?;
+    ```
+
+=== "Go"
+
+    ```go
+    result := session.Call("example.slow").CallTimeout(5 * time.Second).Send()
+    ```
+
+A local limit, such as a Go context's deadline, is separate from this one.
 
 The router's own calls to [subscription guards](subscription-guards.md) time out
 after 5 seconds. A guard whose queue is full is not called, and the subscription
