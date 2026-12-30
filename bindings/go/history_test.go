@@ -183,6 +183,21 @@ func TestHistoryErrors(t *testing.T) {
 	require.Len(t, response.Events, 1)
 }
 
+func TestHistoryRejectsMalformedResults(t *testing.T) {
+	for name, args := range map[string][]any{
+		"no arguments":   {},
+		"extra argument": {[]any{}, 1},
+		"not a list":     {1},
+		"not an event":   {[]any{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events, err := xconn.DecodeHistory(&xconn.Result{Args: args})
+			require.ErrorContains(t, err, "invalid event history result")
+			require.Nil(t, events)
+		})
+	}
+}
+
 func TestHistoryIsReadFromTheHub(t *testing.T) {
 	address, _ := historyRouter(t)
 	signaling := historySession(t, &xconn.Client{}, address, "realm")
