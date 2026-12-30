@@ -135,6 +135,7 @@ class Client {
       final operation = native.NativeOperation(method, {
         ...request,
         ..._identity(_config.authenticator, serializer, callbacks),
+        if (_config.direct case final direct?) "direct": {"ice_servers": ?direct.iceServers},
         if (_config.keepAliveInterval != null)
           "ping_interval": _config.keepAliveInterval!.inMicroseconds / Duration.microsecondsPerSecond,
       });

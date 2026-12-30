@@ -186,6 +186,8 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                     )
                     .await
             } else if method != "connect_local" {
+                #[cfg(feature = "webrtc")]
+                crate::webrtc::look_up_servers(&f);
                 let mut client = Client::new(serializer, auth);
                 if f.contains_key("transport_pool") {
                     let resource = get_resource(handle_field(&f, "transport_pool")?)?;

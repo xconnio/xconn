@@ -315,6 +315,9 @@ Use `expose_with_config` and `connect_peer_with_config` with a final
 `PeerConfig` argument to replace the default Google STUN server or clear
 `ice_servers` for a local connection.
 
+Call `PeerConfig::look_up_servers()` before connecting to the hub to look up the
+ICE servers meanwhile. The Go and Dart clients do this for you.
+
 Keep the `Endpoint` alive while accepting connections. Calling
 `endpoint.close().await` withdraws the name. Dropping the handle starts the
 same cleanup. Local admission stops immediately when withdrawal starts.

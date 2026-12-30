@@ -1,3 +1,5 @@
+#[cfg(feature = "services")]
+use rtc::ice::url::Url;
 use socket2::SockRef;
 use std::{
     future::Future,
@@ -7,13 +9,15 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+#[cfg(feature = "services")]
+use webrtc::peer_connection::RTCIceServer;
 use webrtc::runtime::{
     AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, Runtime, TokioRuntime,
 };
 
 const UDP_RECEIVE_BUFFER: usize = 1024 * 1024;
 
-type Lookups = std::sync::Mutex<std::collections::HashMap<String, Vec<SocketAddr>>>;
+type Lookups = tokio::sync::watch::Sender<std::collections::HashMap<String, Vec<SocketAddr>>>;
 
 /// STUN and TURN server addresses seen so far, shared by every connection.
 fn lookups() -> &'static Lookups {
@@ -38,32 +42,76 @@ where
     let lookup = async move {
         let addresses = lookup.await?;
         if !addresses.is_empty() {
-            lookups.lock().unwrap().insert(key, addresses.clone());
+            lookups.send_modify(|known| {
+                known.insert(key, addresses.clone());
+            });
         }
         Ok(addresses)
     };
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return lookup.await;
     };
-    let mut lookup = runtime.spawn(lookup);
-    let result = loop {
-        match tokio::time::timeout(LOOKUP_TIMEOUT, &mut lookup).await {
-            Ok(Ok(result)) => break result,
-            Ok(Err(error)) => break Err(io::Error::other(error)),
-            // Another connection may have learned the addresses meanwhile.
-            Err(_) => {
-                if let Some(known) = lookups.lock().unwrap().get(&host) {
-                    return Ok(known.clone());
-                }
-            }
+    let known = async {
+        if lookups.borrow().contains_key(&host) {
+            tokio::time::sleep(LOOKUP_TIMEOUT).await;
         }
+        // Another lookup may learn the addresses first.
+        let _ = lookups.subscribe().wait_for(|known| known.contains_key(&host)).await;
+    };
+    let result = tokio::select! {
+        biased;
+        result = runtime.spawn(lookup) => result.unwrap_or_else(|error| Err(io::Error::other(error))),
+        _ = known => Err(io::ErrorKind::TimedOut.into()),
     };
     match result {
         Ok(addresses) if !addresses.is_empty() => Ok(addresses),
-        result => match lookups.lock().unwrap().get(&host) {
+        result => match lookups.borrow().get(&host) {
             Some(known) => Ok(known.clone()),
             None => result,
         },
+    }
+}
+
+/// How long an early lookup waits for an answer before asking again, in case it was lost.
+#[cfg(feature = "services")]
+const EARLY_RETRY: Duration = Duration::from_secs(1);
+
+/// Looks up `servers` in the background, so a later connection finds their addresses known.
+#[cfg(feature = "services")]
+pub(crate) fn look_up_early(servers: &[RTCIceServer]) {
+    for host in server_hosts(servers) {
+        tokio::spawn(learn_early(lookups(), host, |host: String| async move {
+            TokioRuntime.resolve_host(&host).await
+        }));
+    }
+}
+
+/// The `host:port` that webrtc resolves for each server.
+#[cfg(feature = "services")]
+fn server_hosts(servers: &[RTCIceServer]) -> Vec<String> {
+    servers
+        .iter()
+        .flat_map(|server| &server.urls)
+        .filter_map(|url| Url::parse_url(url.split('?').next()?).ok())
+        // An address needs no lookup.
+        .filter(|url| url.host.parse::<std::net::IpAddr>().is_err())
+        .map(|url| format!("{}:{}", url.host, url.port))
+        .collect()
+}
+
+#[cfg(feature = "services")]
+async fn learn_early<R, F>(lookups: &'static Lookups, host: String, resolve: R)
+where
+    R: Fn(String) -> F,
+    F: Future<Output = io::Result<Vec<SocketAddr>>> + Send + 'static,
+{
+    let mut attempts = tokio::time::interval(EARLY_RETRY);
+    for _ in 0..3 {
+        attempts.tick().await;
+        if lookups.borrow().contains_key(&host) {
+            return;
+        }
+        let _ = tokio::time::timeout(EARLY_RETRY, resolve_cached(lookups, host.clone(), &resolve)).await;
     }
 }
 
@@ -158,7 +206,7 @@ mod tests {
         let lookups = fresh_lookups();
         learn(lookups, 1).await;
         learn(lookups, 2).await;
-        assert_eq!(lookups.lock().unwrap()[HOST], vec![address(2)]);
+        assert_eq!(lookups.borrow()[HOST], vec![address(2)]);
     }
 
     // After a network change DNS may hang or fail; a server resolved before answers anyway.
@@ -176,7 +224,7 @@ mod tests {
         let failed = resolve_cached(lookups, HOST.into(), |_| async { Err(io::Error::other("no network")) }).await;
         assert_eq!(failed.unwrap(), vec![address(1)]);
         assert_eq!(
-            lookups.lock().unwrap()[HOST],
+            lookups.borrow()[HOST],
             vec![address(1)],
             "a failure keeps the last answer"
         );
@@ -200,7 +248,7 @@ mod tests {
         assert_eq!(late.unwrap(), vec![address(1)]);
         finished.notified().await;
         tokio::time::timeout(Duration::from_secs(1), async {
-            while lookups.lock().unwrap()[HOST] != vec![address(2)] {
+            while lookups.borrow()[HOST] != vec![address(2)] {
                 tokio::task::yield_now().await;
             }
         })
@@ -217,7 +265,7 @@ mod tests {
             Ok(vec![address(1)])
         });
         assert_eq!(slow.await.unwrap(), vec![address(1)]);
-        assert_eq!(lookups.lock().unwrap()[HOST], vec![address(1)]);
+        assert_eq!(lookups.borrow()[HOST], vec![address(1)]);
     }
 
     #[tokio::test]
@@ -226,8 +274,45 @@ mod tests {
         let hanging = resolve_cached(lookups, HOST.into(), |_| {
             std::future::pending::<io::Result<Vec<SocketAddr>>>()
         });
-        let (answer, ()) = tokio::join!(tokio::time::timeout(LOOKUP_TIMEOUT * 4, hanging), learn(lookups, 1));
+        let (answer, ()) = tokio::join!(tokio::time::timeout(LOOKUP_TIMEOUT / 2, hanging), learn(lookups, 1));
         assert_eq!(answer.expect("ignored the learned address").unwrap(), vec![address(1)]);
+    }
+
+    #[cfg(feature = "services")]
+    #[tokio::test]
+    async fn an_early_lookup_asks_again_when_the_answer_is_lost() {
+        let lookups = fresh_lookups();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        learn_early(lookups, HOST.into(), move |_| {
+            let lost = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            async move {
+                if lost {
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![address(1)])
+            }
+        })
+        .await;
+        assert_eq!(lookups.borrow()[HOST], vec![address(1)]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[cfg(feature = "services")]
+    #[test]
+    fn early_lookups_use_the_names_webrtc_resolves() {
+        let servers = [RTCIceServer {
+            urls: [
+                "stun:stun.example",
+                "turn:turn.example:5000?transport=udp",
+                "stun:192.0.2.1:3478",
+                "nonsense",
+            ]
+            .map(Into::into)
+            .into(),
+            ..Default::default()
+        }];
+        assert_eq!(server_hosts(&servers), ["stun.example:3478", "turn.example:5000"]);
     }
 
     #[tokio::test]
@@ -235,6 +320,6 @@ mod tests {
         let lookups = fresh_lookups();
         let failed = resolve_cached(lookups, HOST.into(), |_| async { Err(io::Error::other("no network")) }).await;
         assert!(failed.is_err());
-        assert!(lookups.lock().unwrap().is_empty());
+        assert!(lookups.borrow().is_empty());
     }
 }

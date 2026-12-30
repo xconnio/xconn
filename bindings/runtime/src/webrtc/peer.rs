@@ -141,6 +141,16 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
     }
 }
 
+/// Prepare for the direct connection that will follow a hub connection. An invalid
+/// configuration is reported when that starts.
+pub(crate) fn look_up_servers(connect: &HashMap<String, Value>) {
+    if let Some(Value::Dict(direct)) = connect.get("direct")
+        && let Ok(config) = peer_config(direct)
+    {
+        config.look_up_servers();
+    }
+}
+
 fn peer_config(fields: &HashMap<String, Value>) -> Result<xconn_webrtc::peer::Config> {
     let mut config = xconn_webrtc::peer::Config::default();
     if fields.contains_key("ice_servers") {

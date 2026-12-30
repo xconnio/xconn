@@ -172,6 +172,12 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Look up the ICE servers in the background. Call it before connecting to the hub, so a slow
+    /// DNS answer does not hold up the first direct connection.
+    pub fn look_up_servers(&self) {
+        crate::runtime::look_up_early(&self.ice_servers);
+    }
+
     fn signaling(&self, prefix: &str, provider: bool) -> SignalingConfig {
         let mut config = SignalingConfig {
             offer_procedure: format!("{prefix}.offer"),
