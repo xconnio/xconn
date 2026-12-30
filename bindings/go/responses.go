@@ -45,8 +45,17 @@ type GoodBye struct {
 }
 
 type RegisterResponse struct {
-	registration *Registration
+	registration *registration
 	Err          error
+}
+
+// ID returns the registration's ID, or 0 if registering failed.
+func (r RegisterResponse) ID() int64 {
+	if r.registration == nil {
+		return 0
+	}
+
+	return r.registration.ID
 }
 
 func (r RegisterResponse) Unregister() error {
@@ -62,8 +71,17 @@ func (r RegisterResponse) UnregisterContext(ctx context.Context) error {
 }
 
 type SubscribeResponse struct {
-	subscription *Subscription
+	subscription *subscription
 	Err          error
+}
+
+// ID returns the subscription's ID, or 0 if subscribing failed.
+func (r SubscribeResponse) ID() int64 {
+	if r.subscription == nil {
+		return 0
+	}
+
+	return r.subscription.ID
 }
 
 func (r SubscribeResponse) Unsubscribe() error {

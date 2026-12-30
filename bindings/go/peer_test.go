@@ -115,9 +115,6 @@ func TestPeerRoutesNewCallsAndStreamsWithoutReplayingInterruptedWork(t *testing.
 	require.Equal(t, "direct", request.SendContext(ctx).ArgStringOr(0, ""), "select at execution, not construction")
 	require.NoError(t, peer.Call("wamp.session.get").Arg(peer.ID()).SendContext(ctx).Err,
 		"meta calls must use the hub's session identity")
-	raw, err := peer.CallContext(ctx, "app.path", nil, nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, "direct", raw.ArgStringOr(0, ""))
 	close(releaseRouted)
 	select {
 	case result := <-pendingRouted:

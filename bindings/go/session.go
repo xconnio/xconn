@@ -3,7 +3,6 @@ package xconn
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 )
@@ -217,20 +216,6 @@ func (s *Session) events(ctx context.Context) {
 	}
 }
 
-func (s *Session) CallContext(
-	ctx context.Context,
-	procedure string,
-	args []any,
-	kwargs map[string]any,
-	options Options,
-) (*Result, error) {
-	selected, err := s.callSession(ctx, procedure)
-	if err != nil {
-		return nil, err
-	}
-	return selected.callContext(ctx, procedure, args, kwargs, options)
-}
-
 func (s *Session) callContext(
 	ctx context.Context, procedure string, args []any, kwargs map[string]any, options Options,
 ) (*Result, error) {
@@ -254,37 +239,18 @@ func (s *Session) callContext(
 	return result, nil
 }
 
-func (s *Session) PublishContext(
-	ctx context.Context,
-	topic string,
-	args []any,
-	kwargs map[string]any,
-	options Options,
-) error {
-	_, err := s.request(
-		ctx,
-		"publish",
-		map[string]any{"uri": topic, "args": args, "kwargs": kwargs, "options": options},
-	)
-	return err
-}
-
-type Registration struct {
+type registration struct {
 	ID      int64
 	session *Session
 	token   uint64
 }
 
-func (s *Session) RegisterContext(
+func (s *Session) registerContext(
 	ctx context.Context,
 	procedure string,
 	callback nativeInvocationHandler,
 	options Options,
-) (*Registration, error) {
-	if callback == nil {
-		return nil, fmt.Errorf("invocation handler is required")
-	}
-
+) (*registration, error) {
 	token := s.tokens.Add(1)
 	s.mu.Lock()
 	s.callbacks[token] = handler{invocation: callback}
@@ -297,10 +263,10 @@ func (s *Session) RegisterContext(
 		return nil, err
 	}
 
-	return &Registration{nativeInt64(nativeFields(value)["id"]), s, token}, nil
+	return &registration{nativeInt64(nativeFields(value)["id"]), s, token}, nil
 }
 
-func (r *Registration) UnregisterContext(ctx context.Context) error {
+func (r *registration) UnregisterContext(ctx context.Context) error {
 	_, err := r.session.request(ctx, "unregister", map[string]any{"id": r.ID})
 	if err == nil {
 		r.session.mu.Lock()
@@ -311,22 +277,18 @@ func (r *Registration) UnregisterContext(ctx context.Context) error {
 	return err
 }
 
-type Subscription struct {
+type subscription struct {
 	ID      int64
 	session *Session
 	token   uint64
 }
 
-func (s *Session) SubscribeContext(
+func (s *Session) subscribeContext(
 	ctx context.Context,
 	topic string,
 	callback nativeEventHandler,
 	options Options,
-) (*Subscription, error) {
-	if callback == nil {
-		return nil, fmt.Errorf("event handler is required")
-	}
-
+) (*subscription, error) {
 	token := s.tokens.Add(1)
 	s.mu.Lock()
 	s.callbacks[token] = handler{event: callback}
@@ -339,10 +301,10 @@ func (s *Session) SubscribeContext(
 		return nil, err
 	}
 
-	return &Subscription{nativeInt64(nativeFields(value)["id"]), s, token}, nil
+	return &subscription{nativeInt64(nativeFields(value)["id"]), s, token}, nil
 }
 
-func (s *Subscription) UnsubscribeContext(ctx context.Context) error {
+func (s *subscription) UnsubscribeContext(ctx context.Context) error {
 	_, err := s.session.request(ctx, "unsubscribe", map[string]any{"id": s.ID, "token": s.token})
 	if err == nil {
 		s.session.mu.Lock()

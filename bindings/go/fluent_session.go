@@ -25,7 +25,7 @@ func (s *Session) register(
 		return RegisterResponse{Err: fmt.Errorf("invocation handler is required")}
 	}
 
-	registration, err := s.RegisterContext(
+	registration, err := s.registerContext(
 		ctx,
 		procedure,
 		func(ctx context.Context, result *Result) (*Result, error) {
@@ -70,7 +70,7 @@ func (s *Session) subscribe(
 		return SubscribeResponse{Err: fmt.Errorf("event handler is required")}
 	}
 
-	subscription, err := s.SubscribeContext(ctx, topic, func(result *Result) {
+	subscription, err := s.subscribeContext(ctx, topic, func(result *Result) {
 		handler(NewEvent(result.Args, result.Kwargs, result.Details))
 	}, options)
 	return SubscribeResponse{subscription: subscription, Err: err}
@@ -86,7 +86,12 @@ func (s *Session) publish(
 	args []any,
 	kwargs, options map[string]any,
 ) PublishResponse {
-	return PublishResponse{Err: s.PublishContext(ctx, topic, args, kwargs, options)}
+	_, err := s.request(
+		ctx,
+		"publish",
+		map[string]any{"uri": topic, "args": args, "kwargs": kwargs, "options": options},
+	)
+	return PublishResponse{Err: err}
 }
 
 func (s *Session) Leave() error { return s.LeaveContext(context.Background()) }
