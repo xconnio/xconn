@@ -554,3 +554,68 @@ Raw `send`/`receive` preserve text versus binary packets. `write_message` and
 `read_message` use the shared chunk framing for larger messages; use the same
 framing mode at both ends. Packet channels may be configured as ordered or
 unreliable; chunked messages require ordered, reliable channels.
+
+### Limit queued data
+
+`write_message` returns once a message is queued, which can be long before it is sent.
+Wait before each message to limit how much of a large transfer is held in memory:
+
+```python
+def send_file(channel, path):
+    with open(path, "rb") as file:
+        while chunk := file.read(16_000):
+            channel.wait_drained(256 * 1024, timeout=30)
+            channel.write_message(chunk)
+
+    channel.wait_drained(0, timeout=30)
+```
+
+With asyncio, the event loop keeps running during each wait:
+
+```python
+async def send_file(channel, path):
+    with open(path, "rb") as file:
+        while chunk := file.read(16_000):
+            await channel.wait_drained(256 * 1024, timeout=30)
+            await channel.write_message(chunk)
+
+    await channel.wait_drained(0, timeout=30)
+```
+
+This queues at most 256 KiB plus one message. `wait_drained(threshold)` returns once at most
+`threshold` bytes are queued, immediately if that is already so. It raises `RuntimeError`
+if the channel closes first. `buffered_amount()` returns the current number of queued bytes,
+and 0 after the connection or the peer closed the channel. Without these waits, sends block
+only while 512 KiB or more are queued. `close()` waits at most two seconds for queued data,
+so wait for 0 before closing after a large transfer.
+
+Bytes stay queued until the peer's transport acknowledges them, not until its application
+reads them, or until SCTP, the protocol under data channels, abandons them. It abandons packets only
+on channels with `max_retransmits` or `max_packet_life_time`, so `wait_drained(0)` can succeed there
+even if some packets were lost. A reliable channel closes when its application falls more than 64 packets behind,
+so have a slow reader confirm its progress with messages of its own.
+
+### Wait for a channel to close
+
+`wait_closed()` returns when either side closes the channel or its connection is lost, also if
+that happened before the call. It does not consume messages:
+
+```python
+reason = channel.wait_closed()
+print("closed" if reason is None else f"failed: {reason}")
+```
+
+Use `await channel.wait_closed()` with asyncio. The reason describes an error on the channel
+itself, such as a full receive queue. It is `None` after a normal close, a lost connection or a
+local `close()`. A peer that disappears without closing is noticed after about 30 seconds.
+
+Unread packets stay readable after the peer closes. On a channel with `max_retransmits` or
+`max_packet_life_time`, several hundred unread packets can hide that the peer closed only that
+channel, so keep reading while you wait. A local `close()` ends the wait before it has sent the
+queued data. Call `wait_drained(0)` first if another thread or task closes the connection after
+`wait_closed()`.
+
+Both waits take a `timeout` in seconds; `None` (the default) or 0 means no limit. An expired
+timeout raises `RuntimeError`. Timeouts and asyncio cancellation leave the channel open. Closing the
+channel or connection releases waits in other threads and tasks. Ctrl+C does not interrupt a
+blocking wait, so pass a `timeout` if your program must react to it.
