@@ -112,22 +112,66 @@ earlier readings intact.
 `Session::history` reads the events kept for a topic in one call. It does not
 create a subscription and works even if nobody has subscribed to the topic.
 
-```rust
-let events = session
-    .history("device.temperature")
-    .limit(10)
-    .reverse(true)
-    .send()
-    .await?;
-for event in events {
-    println!("{} {} {:?}", event.publication, event.timestamp, event.args);
-}
-```
+=== "Rust"
 
-It returns `HistoricalEvent`s, oldest first unless `reverse`, each with its
+    ```rust
+    let events = session
+        .history("device.temperature")
+        .limit(10)
+        .reverse(true)
+        .send()
+        .await?;
+    for event in events {
+        println!("{} {} {:?}", event.publication, event.timestamp, event.args);
+    }
+    ```
+
+=== "Go"
+
+    ```go title="history/main.go"
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+    	"time"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    func main() {
+    	session, err := xconn.ConnectAnonymous(context.Background(), "ws://localhost:8083", "realm1")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	response := session.History("device.temperature").Limit(10).Reverse(true).Send()
+    	if response.Err != nil {
+    		log.Fatal(response.Err)
+    	}
+
+    	for _, event := range response.Events {
+    		fmt.Println(event.Timestamp.Format(time.RFC3339), event.Args())
+    	}
+    }
+    ```
+
+    Run it with `go run ./history`.
+
+The Go program uses the router from [Try it locally](#try-it-locally).
+It prints the newest reading first, `22` and then `21`.
+
+A read returns `HistoricalEvent`s, oldest first unless `reverse`, each with its
 `publication`, `topic`, `timestamp`, `args` and `kwargs`, and `publisher`,
 `publisher_authid` and `publisher_authrole` when the publisher was disclosed.
-The builder sets the filters below. An event must match all of them:
+Go reads them as it does for a live event, for example with `event.Topic()`. A
+publisher that was not disclosed is zero or empty in Go.
+
+The builder sets the filters below. An event must match all of them. Go
+spells the names its own way, such as `FromTime`, and takes a `time.Time`
+instead of an RFC 3339 string:
 
 | Filter | Meaning |
 | --- | --- |

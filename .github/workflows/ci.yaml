@@ -345,7 +345,7 @@ jobs:
     uses: ./.github/workflows/windows-sdk.yaml
 
   go:
-    needs: [changes, native-sdk, go-reference]
+    needs: [changes, native-sdk, test-helpers, go-reference]
     if: needs.changes.outputs.go == 'true'
     uses: ./.github/workflows/go.yaml
 
