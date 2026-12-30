@@ -46,4 +46,5 @@ Windows and Intel Macs aren't supported yet.
 - [Authentication](../authentication/README.md)
 - [Create an embedded router in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#embedded-router)
 - [Restrict who can use a Dart router](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#restrict-access)
+- [Encrypt connections to a Dart router](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#encrypt-connections)
 - [QUIC, WebTransport and WebRTC in Dart](https://github.com/xconnio/xconn/blob/main/bindings/dart/README.md#quic)

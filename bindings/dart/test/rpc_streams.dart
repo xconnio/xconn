@@ -1,7 +1,36 @@
+import "dart:async";
 import "dart:typed_data";
 
 import "package:test/test.dart";
 import "package:xconn/xconn.dart";
+
+/// Register the procedures that [exerciseRPCStreams] calls.
+Future<void> registerRPCStreams(Session session) async {
+  Future<void> echo(RPCStream stream) async {
+    try {
+      while (true) {
+        final chunk = await stream.read();
+        if (chunk.isEmpty) {
+          break;
+        }
+        await stream.writeAll(chunk);
+      }
+      await stream.writeEof();
+    } finally {
+      await stream.close();
+    }
+  }
+
+  await session.register("rpc.stream", (_) async {
+    final offered = await session.offerStream();
+    unawaited(echo(offered.stream));
+    return Result(args: [null, offered.reference]);
+  }).send();
+  await session.register("rpc.upload", (invocation) async {
+    await echo(await invocation.argStream(1));
+    return Result();
+  }).send();
+}
 
 Future<void> exerciseRPCStreams(Session session) async {
   await expectLater(session.openStreamArgument({}), throwsA(isA<ProtocolError>()));
