@@ -1,3 +1,5 @@
+import contextlib
+
 from . import _native
 from .exception import ApplicationError
 from .types import Result
@@ -15,6 +17,11 @@ def execute(method, **fields):
     return checked(_native.execute({"method": method, **fields}))
 
 
+def start(method, **fields):
+    """Start an operation that finishes even if nobody waits for it."""
+    return _native.start({"method": method, **fields})
+
+
 async def execute_async(method, **fields):
     job = _native.submit({"method": method, **fields})
 
@@ -24,6 +31,13 @@ async def execute_async(method, **fields):
     finally:
         # Idempotent after take; otherwise cancels Rust work and unclaimed resources.
         _native.cancel(job)
+
+
+async def finish(job):
+    """Wait for a started operation. Cancelling the caller does not stop it."""
+    # Its job is gone once it has finished.
+    with contextlib.suppress(RuntimeError):
+        await _native.wait_async(job)
 
 
 def result(response):

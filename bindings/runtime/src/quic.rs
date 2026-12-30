@@ -3,7 +3,7 @@ use crate::{
     ByteArray, Result, Value,
     callbacks::server_router,
     resources::{Output, Resource as BridgeResource},
-    values::string_field,
+    router::listen_address,
 };
 use std::{collections::HashMap, sync::Arc};
 use xconn::quic::Listener;
@@ -24,9 +24,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
     match method {
         "quic_listen" => {
             let router = server_router(&f)?;
-            let address = string_field(&f, "address")?
-                .parse()
-                .map_err(|_| "invalid QUIC address")?;
+            let address = listen_address(&f).await?;
             let listener = if let Some(Value::List(chain)) = f.get("certificates") {
                 let certificates = chain
                     .iter()

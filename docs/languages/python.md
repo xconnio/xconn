@@ -43,5 +43,6 @@ Await each request and use `async with` to close the session on exit.
 - [Serializers](../serializers.md)
 - [Authentication](../authentication/README.md)
 - [Create an embedded router in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#embedded-router)
+- [Serve QUIC and WebTransport clients from a Python router](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#accept-quic-and-webtransport-clients)
 - [Restrict who can use a Python router](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#restrict-access)
 - [QUIC, WebTransport and WebRTC in Python](https://github.com/xconnio/xconn/blob/main/bindings/python/README.md#quic-connections)

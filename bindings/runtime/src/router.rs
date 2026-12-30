@@ -97,6 +97,15 @@ fn foreign_authorizer(fields: &HashMap<String, Value>) -> Result<xconn::router::
     }))
 }
 
+/// The address to listen on. Its host may be a name such as `localhost`.
+pub(super) async fn listen_address(fields: &HashMap<String, Value>) -> Result<std::net::SocketAddr> {
+    tokio::net::lookup_host(string_field(fields, "address")?)
+        .await
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("listener address resolved to no addresses".into())
+}
+
 pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<Output> {
     let plain = |value| Ok(Output::plain(value));
 
@@ -276,12 +285,7 @@ pub(super) async fn dispatch(method: &str, f: HashMap<String, Value>) -> Result<
                 return Err("Unix sockets are not available on this platform".into());
             }
 
-            let address_text = string_field(&f, "address")?;
-            let address = tokio::net::lookup_host(address_text)
-                .await
-                .map_err(|e| e.to_string())?
-                .next()
-                .ok_or("listener address resolved to no addresses")?;
+            let address = listen_address(&f).await?;
             let server = match string_field(&f, "transport")?.as_str() {
                 "websocket" => Server::websocket(r, address).await,
                 #[cfg(feature = "yamux")]

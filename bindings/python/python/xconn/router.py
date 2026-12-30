@@ -1,9 +1,11 @@
 """Embedded routers backed by the shared Rust runtime."""
 
 import asyncio
+import base64
 import contextlib
 import inspect
 import logging
+import re
 import threading
 import traceback
 
@@ -121,6 +123,41 @@ def _server_auth(router):
     return {"server_auth": {"methods": router._methods, "callback": router._authenticator._handle}}
 
 
+def _decode_pem(option, value, label):
+    # A strict encoding error would hold the value, which may be a private key.
+    data = value.encode(errors="replace") if isinstance(value, str) else value
+    blocks = re.findall(rb"-----BEGIN (%b)-----(.*?)-----END \1-----" % label, data, re.DOTALL)
+    try:
+        der = [base64.b64decode(b"".join(body.split()), validate=True) for _, body in blocks]
+    except ValueError:
+        der = []
+    if not der or len(der) != len(re.findall(rb"-----BEGIN %b-----" % label, data)):
+        raise ValueError(f"{option} must be PEM data, and a private key must not be encrypted")
+    return der
+
+
+def _listen_request(router, address, transport, certificate, private_key, path):
+    """Choose the native method and its fields. An option that the transport would ignore is an error."""
+    fields = {"address": address, **_server_auth(router)}
+    if transport != "webtransport" and path is not None:
+        raise ValueError("path requires the webtransport transport")
+    if transport not in ("quic", "webtransport"):
+        if certificate is not None or private_key is not None:
+            raise ValueError("certificate and private_key require the quic or webtransport transport")
+        return "listen", {"transport": transport, **fields}
+
+    if (certificate is None) != (private_key is None):
+        raise ValueError("certificate and private_key must be set together")
+    if certificate is not None:
+        fields["certificates"] = _decode_pem("certificate", certificate, b"CERTIFICATE")
+        fields["private_key"] = _decode_pem("private_key", private_key, b"(?:RSA |EC )?PRIVATE KEY")[0]
+    if transport == "webtransport":
+        if certificate is None or path is None:
+            raise ValueError("webtransport requires a certificate, private_key and path")
+        fields["path"] = path
+    return f"{transport}_listen", fields
+
+
 @contextlib.contextmanager
 def _authorizer(router, realm, callback, loop=None):
     if callback is None:
@@ -214,8 +251,15 @@ class AsyncListener(_AsyncResource):
         self._listeners = listeners
         listeners.add(self)
 
+    def _start_close(self):
+        handle, self._handle = self._handle, 0
+        if handle:
+            self._closing = bridge.start("close", handle=handle)
+
     async def close(self):
-        await super().close()
+        # A QUIC or WebTransport listener takes a moment to tell its clients, so do not hold up the event loop.
+        self._start_close()
+        await bridge.finish(self._closing)
         self._listeners.discard(self)
 
 
@@ -257,9 +301,9 @@ class Router(_Resource):
     def connect(self, realm, authid, authrole, serializer=None):
         return _connect_local(Client(serializer=serializer), self, realm, authid, authrole)
 
-    def listen(self, address, transport="websocket"):
-        fields = {"address": address, "transport": transport, **_server_auth(self)}
-        listener = Listener(self._request("listen", **fields), self._listeners)
+    def listen(self, address, transport="websocket", *, certificate=None, private_key=None, path=None):
+        method, fields = _listen_request(self, address, transport, certificate, private_key, path)
+        listener = Listener(self._request(method, **fields), self._listeners)
         if not self._handle:
             listener.close()
             raise RuntimeError("router closed while starting a listener")
@@ -323,11 +367,11 @@ class AsyncRouter(_AsyncResource):
     async def connect(self, realm, authid, authrole, serializer=None):
         return await _connect_local(AsyncClient(serializer=serializer), self, realm, authid, authrole)
 
-    async def listen(self, address, transport="websocket"):
+    async def listen(self, address, transport="websocket", *, certificate=None, private_key=None, path=None):
         if self._authenticator is not None:
             self._authenticator._loop = asyncio.get_running_loop()
-        fields = {"address": address, "transport": transport, **_server_auth(self)}
-        listener = AsyncListener(await self._request("listen", **fields), self._listeners)
+        method, fields = _listen_request(self, address, transport, certificate, private_key, path)
+        listener = AsyncListener(await self._request(method, **fields), self._listeners)
         if not self._handle:
             await listener.close()
             raise RuntimeError("router closed while starting a listener")
@@ -336,5 +380,9 @@ class AsyncRouter(_AsyncResource):
     async def close(self):
         await super().close()
         _close_policies(self)
-        for listener in list(self._listeners):
+        listeners = list(self._listeners)
+        # Start them all first, so that cancelling this call leaves none open.
+        for listener in listeners:
+            listener._start_close()
+        for listener in listeners:
             await listener.close()

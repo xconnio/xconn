@@ -3,6 +3,7 @@ use crate::{
     ByteArray, Result, Value,
     callbacks::server_router,
     resources::{Output, Resource as BridgeResource},
+    router::listen_address,
     values::string_field,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -24,9 +25,7 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
     match method {
         "webtransport_listen" => {
             let router = server_router(&fields)?;
-            let address = string_field(&fields, "address")?
-                .parse()
-                .map_err(|_| "invalid WebTransport address")?;
+            let address = listen_address(&fields).await?;
             let Some(Value::List(chain)) = fields.get("certificates") else {
                 return Err("WebTransport listener requires a certificate chain".into());
             };
@@ -42,8 +41,8 @@ pub(super) async fn dispatch(method: &str, fields: HashMap<String, Value>) -> Re
             };
             let key = rustls::pki_types::PrivateKeyDer::try_from(key.0.clone()).map_err(str::to_string)?;
             let path = string_field(&fields, "path")?;
-            if !path.starts_with('/') {
-                return Err("WebTransport path must start with /".into());
+            if !path.starts_with('/') || path.contains(['?', '#']) {
+                return Err("WebTransport path must start with / and have no query or fragment".into());
             }
             let listener = Listener::with_certificate(router, address, certificates, key, Some(path))
                 .await
