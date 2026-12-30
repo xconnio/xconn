@@ -122,6 +122,14 @@ export class CallRequest extends OutgoingRequest<Result> {
         return this;
     }
 
+    /**
+     * Ask the router to end the call with `wamp.error.timeout` after this time, rounded up to a millisecond.
+     * Zero sets no limit. This is separate from `timeout()`, which limits how long this client waits.
+     */
+    callTimeout(milliseconds: number): this {
+        return this.option("timeout", Math.ceil(timeoutValue(milliseconds, "call timeout")));
+    }
+
     signal(signal: AbortSignal): this {
         this.control.signal = signal;
         return this;
@@ -179,6 +187,11 @@ export class PublishRequest extends OutgoingRequest<void | null> {
 
     excludeMe(value = true): this {
         return this.option("exclude_me", value);
+    }
+
+    /** Ask the router to tell subscribers who published the event. */
+    discloseMe(value = true): this {
+        return this.option("disclose_me", value);
     }
 
     protected run(): Promise<void | null> {

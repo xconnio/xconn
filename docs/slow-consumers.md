@@ -90,13 +90,26 @@ A call with the `timeout` option, in milliseconds, ends with
     result := session.Call("example.slow").CallTimeout(5 * time.Second).Send()
     ```
 
+=== "Python"
+
+    ```python
+    session.call("example.slow").call_timeout(5).send()
+    ```
+
 === "Dart"
 
     ```dart
     await session.call("example.slow").callTimeout(const Duration(seconds: 5));
     ```
 
-A local limit, such as a Go context's deadline or Dart's `timeout()`, is separate from this one.
+=== "JavaScript"
+
+    ```js
+    await session.call("example.slow").callTimeout(5000);
+    ```
+
+A local limit, such as a Go context's deadline or `timeout()` in Dart and JavaScript, is separate from
+this one.
 
 The router's own calls to [subscription guards](subscription-guards.md) time out
 after 5 seconds. A guard whose queue is full is not called, and the subscription

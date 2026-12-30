@@ -287,7 +287,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
 
         async def main() -> None:
             async with await AsyncClient().connect("xconn://localhost:8080", "realm1") as session:
-                await session.publish("com.example.news").arg("XConn is running").option("acknowledge", True)
+                await session.publish("com.example.news").arg("XConn is running").acknowledge(True)
                 print("Published")
 
 
@@ -300,7 +300,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
         from xconn import Client
 
         with Client().connect("xconn://localhost:8080", "realm1") as session:
-            session.publish("com.example.news").arg("XConn is running").option("acknowledge", True).send()
+            session.publish("com.example.news").arg("XConn is running").acknowledge(True).send()
             print("Published")
         ```
 

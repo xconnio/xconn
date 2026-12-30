@@ -37,7 +37,8 @@ session methods. Common connect/authentication helpers retain their names.
 Builders offer `.option(key, value)` / `.options(object)`. Call and publication
 builders also offer `.arg(value)`, `.args(...values)`, `.kwarg(key, value)` and
 `.kwargs(object)`. Register/subscribe offer `.match(value)`, registration adds
-`.invoke(value)`, and publication adds `.acknowledge()` / `.excludeMe(value)`.
+`.invoke(value)`, and publication adds `.acknowledge(value)`, `.excludeMe(value)` and
+`.discloseMe(value)`, whose value defaults to `true`.
 
 ## Reusable client configuration
 
@@ -93,8 +94,8 @@ results concurrently for long producers.
 Connect timeout defaults to 20 seconds and covers WASM initialization, socket
 connection and authentication. Close timeout defaults to 10 seconds. Calls have
 no implicit local timeout; `.timeout(milliseconds)` adds one. Zero disables the
-corresponding local deadline. WAMP `.option("timeout", value)` is a distinct
-router-side option.
+corresponding local deadline. `.callTimeout(milliseconds)` is distinct: the router
+ends the call with `wamp.error.timeout`.
 
 Pending requests reject on disconnect. `session.onDisconnect(callback)` runs once;
 `session.onError(callback)` observes asynchronous handler failures. Close is

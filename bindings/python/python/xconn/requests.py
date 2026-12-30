@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Any
 
 
@@ -100,6 +102,17 @@ class CallRequest(_Request):
     def options(self, **options: Any) -> CallRequest:
         self._options.update(options)
         return self
+
+    def call_timeout(self, seconds: float) -> CallRequest:
+        """Ask the router to end the call with wamp.error.timeout after this time, rounded up to a millisecond.
+
+        Zero sets no limit. This does not limit how long the caller waits for a reply.
+        """
+        if not 0 <= seconds < math.inf:
+            raise ValueError("call timeout must be a finite number of seconds, 0 or more")
+
+        # Exact, because 1.1 * 1000 is slightly more than 1100 and Decimal rounds to the ambient context.
+        return self.option("timeout", math.ceil(Fraction(str(float(seconds))) * 1000))
 
     def stream(self, *, progressive_input=False, progressive_results=True, buffer_size=32, timeout=None):
         """Open an RPC with independently configurable progressive input and results."""
@@ -238,6 +251,18 @@ class PublishRequest(_Request):
     def options(self, **options: Any) -> PublishRequest:
         self._options.update(options)
         return self
+
+    def acknowledge(self, val: bool) -> PublishRequest:
+        """Ask the router to confirm the event, so that a refused publish raises an error."""
+        return self.option("acknowledge", val)
+
+    def exclude_me(self, val: bool) -> PublishRequest:
+        """Set whether to leave out this session if it subscribes to the topic, which is the default."""
+        return self.option("exclude_me", val)
+
+    def disclose_me(self, val: bool) -> PublishRequest:
+        """Ask the router to tell subscribers who published the event."""
+        return self.option("disclose_me", val)
 
 
 class SubscribeRequest(_Request):

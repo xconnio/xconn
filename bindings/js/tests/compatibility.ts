@@ -77,7 +77,7 @@ export async function publicApi(uri: string, base: BaseSession): Promise<void> {
     session.isConnected();
     void session.details.sessionID;
     await session.close();
-    await session.call("procedure").args(1, 2).kwargs({ enabled: true }).timeout(1000).send();
+    await session.call("procedure").args(1, 2).kwargs({ enabled: true }).timeout(1000).callTimeout(500).send();
     await session
         .register("procedure", (inv) => new Result(inv.args))
         .invoke("single")
@@ -86,7 +86,7 @@ export async function publicApi(uri: string, base: BaseSession): Promise<void> {
         .subscribe("topic", (event) => console.log(event.args))
         .match("exact")
         .send();
-    await session.publish("topic").args("hello").acknowledge().send();
+    await session.publish("topic").args("hello").acknowledge().excludeMe(false).discloseMe().send();
     new Session(base);
     new WebSocketBaseSession(
         new WebSocket(uri),
