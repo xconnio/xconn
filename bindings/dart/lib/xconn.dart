@@ -23,6 +23,7 @@ export "package:xconn/src/types.dart"
         DirectConfig,
         Event,
         Invocation,
+        InvocationPolicy,
         Peer,
         PeerBaseSession,
         Registration,

@@ -205,6 +205,14 @@ way, or a wildcard, in which an empty component matches any. The handler finds t
     session.Register("com.example..status", handler).Wildcard().Send() // com.example.fan.status
     ```
 
+=== "Dart"
+
+    ```dart
+    Future<Result> handler(Invocation invocation) async => Result(args: [invocation.details["procedure"]]);
+    await session.register("com.example.lamp.", handler).prefix(); // com.example.lamp.on
+    await session.register("com.example..status", handler).wildcard(); // com.example.fan.status
+    ```
+
 ### Share a procedure
 
 Only one session can register a procedure by default. To run several instances of a service, register
@@ -216,6 +224,12 @@ the instance that gets each call:
     ```go
     // Import "github.com/xconnio/xconn/bindings/go/protocol".
     session.Register("com.example.resize", resize).Invoke(protocol.InvokeRoundRobin).Send()
+    ```
+
+=== "Dart"
+
+    ```dart
+    await session.register("com.example.resize", resize).invoke(InvocationPolicy.roundrobin);
     ```
 
 ## Call it
