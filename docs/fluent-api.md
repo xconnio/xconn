@@ -17,6 +17,11 @@ See the [streaming call reference](streaming.md) for input, results and cancella
 | Rust blocking | `session.call("echo").arg("hello").send()?` |
 | Rust async | `session.call("echo").arg("hello").send().await?` |
 
+In Go, Python, JavaScript and Dart, setters add to what the builder already holds. `args` appends
+to earlier arguments, while `kwargs` and `options` merge with earlier keys. If you set a key twice, the
+last value wins, including when you mix a helper with `option` or `options`. In Rust, `args`, `kwargs`
+and `options` replace what you set before.
+
 Async Rust, Python, JavaScript and Dart clients can also await any of the four
 builders directly. For example, use `session.call("echo").arg("hello").await?`
 in Rust or `await session.call("echo").arg("hello")` in Python, JavaScript and
