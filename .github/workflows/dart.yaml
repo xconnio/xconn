@@ -39,6 +39,7 @@ jobs:
           XCONN_TRANSPORT_PEER: ${{ github.workspace }}/target/debug/examples/transport_peer
           XCONN_REFERENCE_GO_BIN: ${{ github.workspace }}/target/reference/xconn-go-reference
           XCONN_DISCOVERY_BIN: ${{ github.workspace }}/target/debug/examples/discovery
+          XCONN_BIN: ${{ github.workspace }}/target/debug/xconn
       - name: Verify standalone SDK download and bundling
         run: ci/test-dart-sdk-download.sh
       - run: dart build cli --target test/fixtures/native_asset_smoke.dart --output "$RUNNER_TEMP/xconn-dart"
