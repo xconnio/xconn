@@ -108,6 +108,10 @@ func (h *HistoryRequest) UntilPublication(id int64) *HistoryRequest {
 }
 
 func decodeHistory(result *Result) ([]HistoricalEvent, error) {
+	if len(result.Args) != 1 {
+		return nil, fmt.Errorf("invalid event history result: expected 1 argument, got %d", len(result.Args))
+	}
+
 	values, err := result.ArgList(0)
 	if err != nil {
 		return nil, fmt.Errorf("invalid event history result: %w", err)
