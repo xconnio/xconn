@@ -18,8 +18,7 @@ publication is a separate release step.
 Browser networking uses native WebSocket, WebTransport and WebRTC APIs. Its WASM
 adapter contains the sans-I/O protocol engine, not the native networking runtime.
 Rust and Go expose routers and servers. Python and Dart can serve WebSocket, RawSocket and Yamux
-clients from an embedded router. Python also has authentication, roles and authorizers, which Dart
-cannot configure yet.
+clients from an embedded router with authentication, roles and authorizers.
 
 ## Transport support
 
