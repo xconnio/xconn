@@ -247,7 +247,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
     	}
     	defer session.Close()
 
-    	response := session.Publish("com.example.news").Arg("XConn is running").Option("acknowledge", true).Send()
+    	response := session.Publish("com.example.news").Arg("XConn is running").Acknowledge(true).Send()
     	if response.Err != nil {
     		log.Fatal(response.Err)
     	}
