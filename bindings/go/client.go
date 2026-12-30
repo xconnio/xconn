@@ -150,6 +150,18 @@ func (c *Client) connect(ctx context.Context, method string, fields map[string]a
 		f[key] = value
 	}
 
+	// Explicit WebRTC sessions keep their existing transport-specific ownership.
+	direct := !c.RoutedOnly && (method == "connect" || method == "connect_tls")
+	if direct {
+		options := map[string]any{}
+		if c.Direct != nil && c.Direct.ICEServers != nil {
+			if options["ice_servers"], err = webRTCICEFields(c.Direct.ICEServers); err != nil {
+				return nil, err
+			}
+		}
+		f["direct"] = options
+	}
+
 	result, err := invoke(ctx, method, f)
 	if err != nil {
 		if callbacks != nil {
@@ -168,8 +180,7 @@ func (c *Client) connect(ctx context.Context, method string, fields map[string]a
 	} else {
 		session = newSession(ctx, nativeFields(result))
 	}
-	// Explicit WebRTC sessions keep their existing transport-specific ownership.
-	if c.RoutedOnly || (method != "connect" && method != "connect_tls") {
+	if !direct {
 		return session, nil
 	}
 	options := DirectConfig{Authenticator: c.Authenticator, Serializer: c.SerializerSpec}

@@ -9,6 +9,7 @@ use crate::{
     values::{connected_fields, duration_field, handle_field, request_options, string_field},
 };
 use peer::ManagedPeer;
+pub(crate) use peer::look_up_servers;
 use std::{collections::HashMap, sync::Arc};
 use xconn_webrtc::{
     Connection, DataChannel,
