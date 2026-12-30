@@ -6,7 +6,7 @@ from decimal import localcontext
 import pytest
 from test_router import settle
 from xconn import ApplicationError, AsyncRouter, Result, Router
-from xconn.requests import CallRequest, PublishRequest
+from xconn.requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
 
 
 @pytest.fixture(params=[Router, AsyncRouter])
@@ -39,6 +39,45 @@ def test_publish_helpers_keep_explicit_false_values():
         "exclude_me": False,
         "disclose_me": False,
     }
+
+
+@pytest.mark.parametrize(
+    "request_type",
+    [
+        CallRequest,
+        PublishRequest,
+        lambda uri: RegisterRequest(uri, print),
+        lambda uri: SubscribeRequest(uri, print),
+    ],
+    ids=["call", "publish", "register", "subscribe"],
+)
+def test_options_merge_and_the_last_value_of_a_repeated_key_wins(request_type):
+    shared = {"a": 1, "b": 1}
+    request = request_type("test").option("a", 0).options(**shared).option("b", 2).options(c=False)
+    assert request.request_options == {"a": 1, "b": 2, "c": False}
+    assert shared == {"a": 1, "b": 1}
+
+
+def test_helpers_and_options_follow_the_same_rule():
+    publish = PublishRequest("test").acknowledge(True).disclose_me(False)
+    assert publish.options(exclude_me=True, disclose_me=True).exclude_me(False).request_options == {
+        "acknowledge": True,
+        "exclude_me": False,
+        "disclose_me": True,
+    }
+    register = RegisterRequest("test", print).prefix().invoke("last").options(match="wildcard")
+    assert register.request_options == {"match": "wildcard", "invoke": "last"}
+    assert SubscribeRequest("test", print).option("match", "prefix").wildcard().request_options == {"match": "wildcard"}
+    call = CallRequest("test").call_timeout(5).options(x_test=1)
+    assert call.request_options == {"timeout": 5000, "x_test": 1}
+
+
+@pytest.mark.parametrize("request_type", [CallRequest, PublishRequest])
+def test_arguments_keep_their_order_and_the_last_value_of_a_repeated_key_wins(request_type):
+    request = request_type("test").arg("a").args("b", "c").args().arg("d")
+    request.kwarg("x", "0").kwargs(x="1", y="1").kwarg("y", "2").kwargs(z=False)
+    assert request.arguments == ["a", "b", "c", "d"]
+    assert request.keyword_arguments == {"x": "1", "y": "2", "z": False}
 
 
 async def test_a_publisher_controls_self_delivery_and_disclosure(router):
