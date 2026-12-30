@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+- Serve QUIC and WebTransport clients from `Router.listen` and `AsyncRouter.listen`.
+- Free a QUIC or WebTransport listener's port as soon as it closes.
+- Closing an `AsyncListener` no longer blocks the event loop.
+
 ## 0.13.1
 
 ## 0.13.0

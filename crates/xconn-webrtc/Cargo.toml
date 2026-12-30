@@ -1,6 +1,6 @@
 [package]
 name = "xconn-webrtc"
-version = "0.13.1"
+version = "0.14.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,8 +15,8 @@ rpc-streams = ["wamp", "xconn/rpc-streams", "tokio/io-util"]
 services = ["wamp", "xconn/services"]
 
 [dependencies]
-xconn-framing = { version = "0.13.1", path = "../xconn-framing" }
-xconn = { version = "0.13.1", package = "xconn-core", path = "../xconn-core", default-features = false, optional = true }
+xconn-framing = { version = "0.14.0", path = "../xconn-framing" }
+xconn = { version = "0.14.0", package = "xconn-core", path = "../xconn-core", default-features = false, optional = true }
 webrtc = "0.21.5"
 # webrtc takes RTCOfferOptions from rtc but does not re-export it.
 rtc = { version = "0.21.5", default-features = false }
