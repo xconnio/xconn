@@ -11,6 +11,7 @@ import weakref
 
 import pytest
 from test_router import settle
+from test_router_listeners import SCHEMES, listen, url
 from xconn import (
     AnonymousAuthenticator,
     AsyncRouter,
@@ -82,9 +83,9 @@ def router_type(request):
     return request.param
 
 
-async def join(listener, authenticator=None, realm="realm"):
+async def join(listener, authenticator=None, realm="realm", transport="websocket"):
     # Joining waits for the router, whose callbacks may need this event loop.
-    return await asyncio.to_thread(Client(authenticator).connect, f"ws://{listener.address}", realm)
+    return await asyncio.to_thread(Client(authenticator).connect, url(listener, transport), realm)
 
 
 def lookup(request):
@@ -121,17 +122,16 @@ async def test_every_listener_authenticates_clients(make, authenticate):
     router = make(authenticate)
     try:
         await settle(router.add_realm("realm"))
-        for transport, scheme in {"websocket": "ws", "rawsocket": "rs", "yamux": "yamux"}.items():
-            listener = await settle(router.listen("127.0.0.1:0", transport))
-            uri = f"{scheme}://{listener.address}"
+        for transport in SCHEMES:
+            listener = await settle(listen(router, transport))
             for authenticator in ACCEPTED:
-                session = await asyncio.to_thread(Client(authenticator).connect, uri, "realm")
+                session = await join(listener, authenticator, transport=transport)
                 assert (session.details.authid, session.details.authrole) == (authenticator.authid, "reader")
                 session.close()
             messages = set()
             for authenticator in REJECTED:
                 with pytest.raises(RuntimeError) as refused:
-                    await asyncio.to_thread(Client(authenticator).connect, uri, "realm")
+                    await join(listener, authenticator, transport=transport)
                 messages.add(str(refused.value))
             # The same answer for every reason, so it does not tell which authids exist.
             assert len(messages) == 1 and "authentication_failed" in messages.pop()
@@ -236,7 +236,8 @@ def test_permissions_match_uris(action):
                 assert not allowed(member, action, name)
 
 
-async def test_authenticated_roles_are_isolated_end_to_end(router_type):
+@pytest.mark.parametrize("transport", ["websocket", "quic", "webtransport"])
+async def test_authenticated_roles_are_isolated_end_to_end(router_type, transport):
     users = {"writer": Credentials("writer", ticket="w"), "reader": Credentials("reader", ticket="r")}
     router = router_type(lambda request: users.get(request.authid))
     try:
@@ -245,9 +246,9 @@ async def test_authenticated_roles_are_isolated_end_to_end(router_type):
             "reader": [Permission("news", subscribe=True), Permission("add", call=True)],
         }
         await settle(router.add_realm("realm", roles=roles))
-        listener = await settle(router.listen("127.0.0.1:0"))
-        writer = await join(listener, TicketAuthenticator("writer", "w"))
-        reader = await join(listener, TicketAuthenticator("reader", "r"))
+        listener = await settle(listen(router, transport))
+        writer = await join(listener, TicketAuthenticator("writer", "w"), transport=transport)
+        reader = await join(listener, TicketAuthenticator("reader", "r"), transport=transport)
         events = queue.Queue()
         writer.register("add", lambda inv: Result([sum(inv.args)])).send()
         reader.subscribe("news", lambda event: events.put(event.args)).send()
@@ -293,7 +294,8 @@ async def test_invalid_permissions(router_type):
         await settle(router.close())
 
 
-async def test_authorizer_decides_what_roles_do_not_grant(router_type):
+@pytest.mark.parametrize("transport", ["websocket", "quic", "webtransport"])
+async def test_authorizer_decides_what_roles_do_not_grant(router_type, transport):
     requests = []
 
     def authorize(request):
@@ -310,8 +312,8 @@ async def test_authorizer_decides_what_roles_do_not_grant(router_type):
         try:
             roles = {"member": [Permission("role", publish=True)]}
             await settle(router.add_realm("realm", roles=roles, authorizer=authorizer))
-            listener = await settle(router.listen("127.0.0.1:0"))
-            for session in (connect_locally(router, "member"), await join(listener)):
+            listener = await settle(listen(router, transport))
+            for session in (connect_locally(router, "member"), await join(listener, transport=transport)):
                 for action in OPERATIONS:
                     requests.clear()
                     assert await permits(session, action, "allow") is True

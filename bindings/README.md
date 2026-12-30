@@ -7,7 +7,7 @@ routing, cryptography, and lifecycle management to the shared binding runtime.
 | --- | --- | --- |
 | [Browser JS / TypeScript](js) | `@xconnio/xconn` | WebSocket, WebTransport and WebRTC clients through WASM |
 | [Dart](dart) | `xconn` | Future-based clients, embedded router with WebSocket, RawSocket and Yamux listeners, QUIC, WebTransport and WebRTC |
-| [Python](python) | `xconn` | Blocking/asyncio clients, embedded router with WebSocket, RawSocket and Yamux listeners, QUIC, WebTransport and WebRTC |
+| [Python](python) | `xconn` | Blocking/asyncio clients, embedded router with WebSocket, RawSocket, Yamux, QUIC and WebTransport listeners, and WebRTC |
 | [Go](go) | `github.com/xconnio/xconn/bindings/go` | Client, router/server, QUIC, WebTransport and WebRTC |
 
 `runtime` implements shared handle, job, and callback ownership. `ffi` exposes
@@ -18,7 +18,8 @@ publication is a separate release step.
 Browser networking uses native WebSocket, WebTransport and WebRTC APIs. Its WASM
 adapter contains the sans-I/O protocol engine, not the native networking runtime.
 Rust and Go expose routers and servers. Python and Dart can serve WebSocket, RawSocket and Yamux
-clients from an embedded router with authentication, roles and authorizers.
+clients from an embedded router with authentication, roles and authorizers. Python also has QUIC and
+WebTransport listeners, which Dart does not have yet.
 
 ## Transport support
 

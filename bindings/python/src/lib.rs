@@ -103,6 +103,13 @@ fn submit(request: &Bound<'_, PyAny>) -> PyResult<u64> {
     Ok(bridge::submit(from_python(request, 0)?))
 }
 
+/// Submit an operation whose result is not needed. Its job removes itself when it finishes.
+#[pyfunction]
+fn start(request: &Bound<'_, PyAny>) -> PyResult<u64> {
+    let request = from_python(request, 0)?;
+    Ok(bridge::submit_with_completion(request, Some(bridge::cancel)))
+}
+
 #[pyfunction]
 fn take(py: Python<'_>, handle: u64) -> PyResult<Py<PyAny>> {
     to_python(py, &bridge::take(handle).map_err(error)?)
@@ -148,6 +155,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let _ = pyo3_async_runtimes::tokio::init_with_runtime(bridge::runtime());
     m.add_function(wrap_pyfunction!(protocol, m)?)?;
     m.add_function(wrap_pyfunction!(submit, m)?)?;
+    m.add_function(wrap_pyfunction!(start, m)?)?;
     m.add_function(wrap_pyfunction!(take, m)?)?;
     m.add_function(wrap_pyfunction!(cancel, m)?)?;
     m.add_function(wrap_pyfunction!(execute, m)?)?;

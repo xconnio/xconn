@@ -225,8 +225,9 @@ handlers fast or limit how much you publish.
 ### Accept clients
 
 Call `listen(address, transport)` to accept clients over TCP. The transport is `websocket`
-(the default), `rawsocket` or `yamux`. This server accepts WebSocket and RawSocket clients
-until you press Ctrl+C:
+(the default), `rawsocket` or `yamux`. For encrypted connections over UDP, see
+[Accept QUIC and WebTransport clients](#accept-quic-and-webtransport-clients). This server accepts
+WebSocket and RawSocket clients until you press Ctrl+C:
 
 ```python title="server.py"
 import time
@@ -259,14 +260,98 @@ with Client().connect("ws://127.0.0.1:8080", "realm1") as session:
 
 > **Warning:** This realm is open. Every client can join without credentials and call, register,
 > publish and subscribe to anything in it. [Restrict access](#restrict-access) before you let
-> clients you do not trust reach a listener. These listeners do not use TLS, so messages and
-> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1`.
+> clients you do not trust reach a listener. The TCP listeners do not use TLS, so messages and
+> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1` for them.
 
 `listen` raises `RuntimeError` if it cannot use the address, for example because another
 program does. A router can have several listeners. Closing one disconnects its clients and
 frees its port, while the others keep serving. With `AsyncRouter`, await `listen()` and
 `close()`. If you cancel `listen()`, its port may stay in use briefly, so an immediate retry
 on the same port can fail.
+
+### Accept QUIC and WebTransport clients
+
+[QUIC](https://github.com/xconnio/xconn/blob/main/docs/transports/quic.md) and
+[WebTransport](https://github.com/xconnio/xconn/blob/main/docs/transports/webtransport.md) listeners
+always encrypt, so they need a certificate and its private key. For a test on your own computer, make
+a self-signed certificate with OpenSSL:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -keyout key.pem -out cert.pem -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -addext "basicConstraints=critical,CA:FALSE"
+```
+
+Pass the contents of both PEM files, not their names. This server accepts clients over both
+transports:
+
+```python title="secure_server.py"
+import time
+from pathlib import Path
+
+from xconn import Router
+
+certificate = Path("cert.pem").read_bytes()
+private_key = Path("key.pem").read_bytes()
+
+with Router() as router:
+    router.add_realm("realm1")
+    quic = router.listen("127.0.0.1:8443", "quic", certificate=certificate, private_key=private_key)
+    webtransport = router.listen(
+        "127.0.0.1:8444", "webtransport", certificate=certificate, private_key=private_key, path="/wamp"
+    )
+    print(f"quic://{quic.address}", f"https://{webtransport.address}/wamp", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+```
+
+The client registers a procedure over QUIC and calls it over WebTransport:
+
+```python title="secure_client.py"
+from xconn import Client, Result
+
+with (
+    Client().connect("quic://127.0.0.1:8443", "realm1") as backend,
+    Client().connect("https://127.0.0.1:8444/wamp", "realm1") as caller,
+):
+    backend.register("greet", lambda invocation: Result([f"Hello, {invocation.args[0]}"])).send()
+    print(caller.call("greet").arg("Alice").send().args)
+```
+
+Run `python secure_server.py`, which prints:
+
+```text
+quic://127.0.0.1:8443 https://127.0.0.1:8444/wamp
+```
+
+Then run `python secure_client.py` in another terminal:
+
+```text
+['Hello, Alice']
+```
+
+`certificate` may hold a whole chain, with the router's own certificate first. `private_key` must
+match it and must not be encrypted. A QUIC listener without either makes a new self-signed certificate
+for `localhost`, for tests on one computer. WebTransport needs both and a `path`, and turns away
+clients that ask for another path.
+
+**Trust the certificate.** Python clients trust any certificate from a loopback host. For another host,
+the certificate's `subjectAltName` must contain the host name or IP address that clients connect to,
+and its issuer must be one of the client system's certificate authorities. A certificate from a public
+authority needs no setup. To use a self-signed one, copy `cert.pem`, but never `key.pem`, to the client
+and run it with `SSL_CERT_FILE=cert.pem`. That process then trusts only the certificates in the file.
+Clients in other languages can also
+[pin a certificate](https://github.com/xconnio/xconn/blob/main/docs/transports/README.md#connect-to-a-private-router).
+Browsers need a certificate they trust, or
+[its fingerprint](https://github.com/xconnio/xconn/blob/main/docs/transports/webtransport.md#connect-from-a-browser)
+if it is valid for at most 14 days.
+
+An option that is missing, is not PEM data or belongs to another transport raises `ValueError`. An
+invalid path, or a key that does not match its certificate, raises `RuntimeError`. Remember to open the
+port for UDP in your firewall.
 
 ### Restrict access
 
@@ -426,7 +511,8 @@ finally:
 ```
 
 A client trusts any certificate from a loopback host such as `localhost`. For another host,
-Rust checks the certificate against the system's certificate authorities.
+Rust checks the certificate against the system's certificate authorities. To serve these clients from
+Python, see [Accept QUIC and WebTransport clients](#accept-quic-and-webtransport-clients).
 
 ## WebRTC
 
