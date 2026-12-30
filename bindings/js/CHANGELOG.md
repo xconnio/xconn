@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.14.0
+
 ## 0.13.1
 
 - Connect directly faster: WebRTC signaling and the first handshake take fewer round trips.

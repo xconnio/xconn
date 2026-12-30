@@ -1,3 +1,11 @@
+## 0.14.0
+
+- Look up STUN servers while connecting to the hub, so a slow or lost DNS answer no longer
+  makes the first direct connection fail.
+- Add authentication, roles and authorizers to embedded routers.
+- Keep a connected session open while it has a registration or subscription. A session with
+  handlers that is never closed now keeps the program running.
+
 ## 0.13.1
 
 ## 0.13.0
