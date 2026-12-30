@@ -2,6 +2,7 @@ import { check, deferred, rejects } from "./helpers.mjs";
 
 /** Exercise the request helpers against a Rust router. */
 export async function exerciseRequests(api, uri) {
+    exerciseMerging(api);
     if (!uri) return undefined;
     const client = new api.Client();
     const caller = await client.connect(uri, "realm");
@@ -15,6 +16,60 @@ export async function exerciseRequests(api, uri) {
         await Promise.all([caller.close(), callee.close()]);
     }
     return true;
+}
+
+function exerciseMerging({ CallRequest, PublishRequest, RegisterRequest, SubscribeRequest }) {
+    let sent;
+    const send = (...values) => {
+        sent = values;
+        return Promise.resolve();
+    };
+    const operations = { call: send, publish: send, register: send, subscribe: send };
+    const handler = () => undefined;
+    const call = () => new CallRequest(operations, "test");
+    const publish = () => new PublishRequest(operations, "test");
+    const register = () => new RegisterRequest(operations, "test", handler);
+    const subscribe = () => new SubscribeRequest(operations, "test", handler);
+    const sends = (request, index, expected) => {
+        void request.send();
+        const actual = JSON.stringify(sent[index]);
+        check(actual === JSON.stringify(expected), `request sent ${actual}`);
+    };
+
+    // Calls and publications pass the URI, args, kwargs and options; the others the URI, handler and options.
+    const shared = { a: 1, b: 1 };
+    for (const [create, options] of [
+        [call, 3],
+        [publish, 3],
+        [register, 2],
+        [subscribe, 2],
+    ]) {
+        const request = create().option("a", 0).options(shared).option("b", 2).options({ c: false });
+        sends(request, options, { a: 1, b: 2, c: false });
+    }
+    check(shared.b === 1, "a builder changed the caller's object");
+
+    // Helpers and options follow the same rule.
+    const publication = publish().acknowledge().discloseMe(false).options({ exclude_me: true, disclose_me: true });
+    sends(publication.excludeMe(false), 3, { acknowledge: true, disclose_me: true, exclude_me: false });
+    sends(register().prefix().invoke("last").options({ match: "wildcard" }), 2, { match: "wildcard", invoke: "last" });
+    sends(subscribe().option("match", "prefix").wildcard(), 2, { match: "wildcard" });
+    sends(call().callTimeout(5000).options({ x_test: 1 }), 3, { timeout: 5000, x_test: 1 });
+
+    for (const create of [call, publish]) {
+        const request = () =>
+            create()
+                .arg("a")
+                .args("b", "c")
+                .args()
+                .arg("d")
+                .kwarg("x", "0")
+                .kwargs({ x: "1", y: "1" })
+                .kwarg("y", "2")
+                .kwargs({ z: false });
+        sends(request(), 1, ["a", "b", "c", "d"]);
+        sends(request(), 2, { x: "1", y: "2", z: false });
+    }
 }
 
 async function exerciseCallTimeout({ ApplicationError, Result }, caller, callee) {
