@@ -91,6 +91,17 @@ class Session {
     cleanup.close().ignore();
   });
 
+  // The reader holds its session weakly, so keep connected sessions with handlers from being collected.
+  static final _serving = <Session>{};
+
+  void _updateServing() {
+    if (_connected && (_registrations.isNotEmpty || _eventsByToken.isNotEmpty)) {
+      _serving.add(this);
+    } else {
+      _serving.remove(this);
+    }
+  }
+
   late final _SessionCleanup _cleanup;
   final int _handle;
   final int _id;
@@ -332,7 +343,8 @@ class Session {
     }
     session
       .._connected = false
-      .._finishDirectSetup();
+      .._finishDirectSetup()
+      .._updateServing();
     for (final invocation in session._invocations.values) {
       invocation.markCancelled();
     }
@@ -515,9 +527,11 @@ class Session {
       final response = fields(await _request("register", {"uri": procedure, "options": options, "token": token}));
       final id = response["id"] as int;
       _registrationTokens[id] = token;
+      _updateServing();
       return Registration(id, this);
     } on Object {
       _registrations.remove(token);
+      _updateServing();
       rethrow;
     }
   }
@@ -525,6 +539,7 @@ class Session {
   Future<void> unregister(Registration registration) async {
     await _request("unregister", {"id": registration.registrationID});
     _registrations.remove(_registrationTokens.remove(registration.registrationID));
+    _updateServing();
   }
 
   Future<Subscription> _subscribe(
@@ -539,9 +554,11 @@ class Session {
       final response = fields(await _request("subscribe", {"uri": topic, "options": options, "token": token}));
       final subscription = Subscription(response["id"] as int, eventHandler, this);
       _subscriptions[subscription] = token;
+      _updateServing();
       return subscription;
     } on Object {
       _eventsByToken.remove(token);
+      _updateServing();
       rethrow;
     }
   }
@@ -556,6 +573,7 @@ class Session {
     await _request("unsubscribe", {"id": subscription.subscriptionID, "token": tokens});
     _subscriptions.remove(subscription);
     _eventsByToken.remove(tokens);
+    _updateServing();
   }
 
   Future<void> _publish(
