@@ -189,6 +189,35 @@ pattern can have empty components; anything else fails with `wamp.error.invalid_
 URIs below `wamp.` are reserved for the router. Registering one fails with
 `wamp.error.not_authorized`, and a prefix or wildcard registration never receives calls to them.
 
+### Handle several procedures
+
+A registration covers one exact URI by default. Use a prefix to cover every URI that starts the same
+way, or a wildcard, in which an empty component matches any. The handler finds the called URI in the
+`procedure` detail:
+
+=== "Go"
+
+    ```go
+    handler := func(_ context.Context, invocation *xconn.Invocation) *xconn.Result {
+    	return xconn.NewResult(invocation.Details()["procedure"])
+    }
+    session.Register("com.example.lamp.", handler).Prefix().Send()     // com.example.lamp.on
+    session.Register("com.example..status", handler).Wildcard().Send() // com.example.fan.status
+    ```
+
+### Share a procedure
+
+Only one session can register a procedure by default. To run several instances of a service, register
+each one with the same invocation policy: `first`, `last`, `roundrobin` or `random`. The policy chooses
+the instance that gets each call:
+
+=== "Go"
+
+    ```go
+    // Import "github.com/xconnio/xconn/bindings/go/protocol".
+    session.Register("com.example.resize", resize).Invoke(protocol.InvokeRoundRobin).Send()
+    ```
+
 ## Call it
 
 Run this in another terminal. It prints `Hello, Alice!`:

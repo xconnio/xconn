@@ -177,6 +177,16 @@ Start this first. It keeps running and prints each event:
 
     Run it with `node --import ./setup.mjs subscriber.mjs`.
 
+To receive several topics with one subscription, use a prefix or a wildcard, in which an empty component
+matches any. The handler finds the event's topic in the `topic` detail:
+
+=== "Go"
+
+    ```go
+    session.Subscribe("com.example.news.", handler).Prefix().Send()    // com.example.news.sport
+    session.Subscribe("com.example..alert", handler).Wildcard().Send() // com.example.fan.alert
+    ```
+
 Topics below `wamp.` are reserved for the router. You can subscribe to them, but publishing to one is
 not authorized.
 

@@ -40,15 +40,18 @@ func (r *RegisterRequest) Options(options map[string]any) *RegisterRequest {
 	return r
 }
 
-func (r *RegisterRequest) Match(value string) *RegisterRequest {
-	if r.options == nil {
-		r.options = make(map[string]any)
-	}
-
-	r.options[protocol.OptionMatch] = value
-	return r
+// Prefix registers for every procedure that starts with the URI.
+func (r *RegisterRequest) Prefix() *RegisterRequest {
+	return r.Option(protocol.OptionMatch, protocol.MatchPrefix)
 }
 
+// Wildcard registers for every procedure that matches the URI, in which an empty component matches any.
+func (r *RegisterRequest) Wildcard() *RegisterRequest {
+	return r.Option(protocol.OptionMatch, protocol.MatchWildcard)
+}
+
+// Invoke lets several sessions register the procedure and chooses which one gets each call. The value is one
+// of the protocol.Invoke constants. Every session must use the same one. The default, InvokeSingle, allows one.
 func (r *RegisterRequest) Invoke(value string) *RegisterRequest {
 	if r.options == nil {
 		r.options = make(map[string]any)
@@ -193,13 +196,14 @@ func (r *SubscribeRequest) Options(options map[string]any) *SubscribeRequest {
 	return r
 }
 
-func (r *SubscribeRequest) Match(value string) *SubscribeRequest {
-	if r.options == nil {
-		r.options = make(map[string]any)
-	}
+// Prefix subscribes to every topic that starts with the URI.
+func (r *SubscribeRequest) Prefix() *SubscribeRequest {
+	return r.Option(protocol.OptionMatch, protocol.MatchPrefix)
+}
 
-	r.options[protocol.OptionMatch] = value
-	return r
+// Wildcard subscribes to every topic that matches the URI, in which an empty component matches any.
+func (r *SubscribeRequest) Wildcard() *SubscribeRequest {
+	return r.Option(protocol.OptionMatch, protocol.MatchWildcard)
 }
 
 func (r *SubscribeRequest) ToSubscribe(requestID uint64) *messages.Subscribe {
