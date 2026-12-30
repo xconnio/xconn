@@ -21,12 +21,13 @@ fn lookups() -> &'static Lookups {
     LOOKUPS.get_or_init(Default::default)
 }
 
-/// The connection driver waits for this lookup and handles nothing else meanwhile, so DNS that
-/// hangs after a network change would stall an ICE restart.
+/// How long a lookup may take when there are earlier addresses to use instead, so DNS that hangs
+/// after a network change does not hold up an ICE restart.
 const LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Resolves `host`, waiting at most [`LOOKUP_TIMEOUT`]. A lookup that fails or runs late answers
-/// with the last good addresses instead; one that runs late still updates them when it finishes.
+/// Resolves `host`. A lookup that fails or outlasts [`LOOKUP_TIMEOUT`] answers with the last good
+/// addresses instead; one that runs late still updates them when it finishes. Without earlier
+/// addresses there is nothing to fall back on, so only webrtc's own timeout limits the wait.
 async fn resolve_cached<R, F>(lookups: &'static Lookups, host: String, resolve: R) -> io::Result<Vec<SocketAddr>>
 where
     R: Fn(String) -> F,
@@ -44,13 +45,18 @@ where
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return lookup.await;
     };
-    let result = match tokio::time::timeout(LOOKUP_TIMEOUT, runtime.spawn(lookup)).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(error)) => Err(io::Error::other(error)),
-        Err(_) => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("looking up {host} timed out"),
-        )),
+    let mut lookup = runtime.spawn(lookup);
+    let result = loop {
+        match tokio::time::timeout(LOOKUP_TIMEOUT, &mut lookup).await {
+            Ok(Ok(result)) => break result,
+            Ok(Err(error)) => break Err(io::Error::other(error)),
+            // Another connection may have learned the addresses meanwhile.
+            Err(_) => {
+                if let Some(known) = lookups.lock().unwrap().get(&host) {
+                    return Ok(known.clone());
+                }
+            }
+        }
     };
     match result {
         Ok(addresses) if !addresses.is_empty() => Ok(addresses),
@@ -202,16 +208,33 @@ mod tests {
         .expect("late answer not stored");
     }
 
+    // Giving up on the first lookup would leave the connection without a public candidate.
     #[tokio::test]
-    async fn unknown_servers_report_dns_errors_and_timeouts() {
+    async fn a_slow_first_lookup_still_answers() {
+        let lookups = fresh_lookups();
+        let slow = resolve_cached(lookups, HOST.into(), |_| async {
+            tokio::time::sleep(LOOKUP_TIMEOUT * 2).await;
+            Ok(vec![address(1)])
+        });
+        assert_eq!(slow.await.unwrap(), vec![address(1)]);
+        assert_eq!(lookups.lock().unwrap()[HOST], vec![address(1)]);
+    }
+
+    #[tokio::test]
+    async fn a_hanging_first_lookup_uses_addresses_learned_meanwhile() {
+        let lookups = fresh_lookups();
+        let hanging = resolve_cached(lookups, HOST.into(), |_| {
+            std::future::pending::<io::Result<Vec<SocketAddr>>>()
+        });
+        let (answer, ()) = tokio::join!(tokio::time::timeout(LOOKUP_TIMEOUT * 4, hanging), learn(lookups, 1));
+        assert_eq!(answer.expect("ignored the learned address").unwrap(), vec![address(1)]);
+    }
+
+    #[tokio::test]
+    async fn unknown_servers_report_dns_errors() {
         let lookups = fresh_lookups();
         let failed = resolve_cached(lookups, HOST.into(), |_| async { Err(io::Error::other("no network")) }).await;
         assert!(failed.is_err());
-        let hanging = resolve_cached(lookups, HOST.into(), |_| {
-            std::future::pending::<io::Result<Vec<SocketAddr>>>()
-        })
-        .await;
-        assert_eq!(hanging.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(lookups.lock().unwrap().is_empty());
     }
 }
