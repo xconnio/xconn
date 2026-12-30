@@ -298,7 +298,7 @@ Run this in another terminal. The subscriber prints `News: XConn is running`:
       final session = await connectAnonymous("xconn://localhost:8080", "realm1");
 
       try {
-        await session.publish("com.example.news").arg("XConn is running").option("acknowledge", true);
+        await session.publish("com.example.news").arg("XConn is running").acknowledge(true);
         print("Published");
       } finally {
         await session.close();

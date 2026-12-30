@@ -173,7 +173,7 @@ Future<void> main() async {
     print((await client.call("greet").arg("Alice").send()).args); // [Hello, Alice]
 
     await backend.subscribe("news", (event) => print(event.args)).send(); // [It works]
-    await client.publish("news").arg("It works").option("acknowledge", true).send();
+    await client.publish("news").arg("It works").acknowledge(true).send();
 
     await client.close();
     await backend.close();
@@ -375,7 +375,7 @@ Future<void> main() async {
   try {
     await session.subscribe("news", (event) => print(event.args)).send();
     print("subscribed");
-    await session.publish("news").arg("hello").option("acknowledge", true).send();
+    await session.publish("news").arg("hello").acknowledge(true).send();
   } on ApplicationError catch (error) {
     print(error);
   } finally {
