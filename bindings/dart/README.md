@@ -34,9 +34,10 @@ Dart package or separate protocol native library is needed.
 Rust owns handshakes, WebSocket/RawSocket networking, codecs and crypto. Operations
 run on Tokio; Dart completion ports wake the owning isolate. Custom application
 callbacks run in Dart. Sessions require explicit closure: always use `try/finally`
-and `await session.close()`, including before disposing isolates. Idle sessions
-also have a GC cleanup fallback; active handlers and application references can
-keep them alive, and finalizer timing is not guaranteed.
+and `await session.close()`, including before disposing isolates. A session with a
+registration or subscription stays open until you remove its handlers or close it,
+even if you keep no reference to it. Idle sessions without handlers also have a GC
+cleanup fallback, but its timing is not guaranteed.
 
 A direct `Client.connect(...).timeout(duration)` cancels ownership of the native
 connection attempt. If Rust finishes connecting afterwards, the unclaimed session
@@ -192,8 +193,7 @@ options from unverified input either.
 
 Pass `serializer` to replace MessagePack. Connecting to an unknown realm throws
 `ProtocolError`. Closing one session leaves the others connected, and closing the router
-disconnects them all and ends their pending calls. Keep a reference to each session until you
-close it, because Dart can collect an unreferenced session that still has handlers.
+disconnects them all and ends their pending calls.
 
 Local sessions have no [queue limits](https://github.com/xconnio/xconn/blob/main/docs/slow-consumers.md).
 Messages for a session whose handlers fall behind stay in memory until they catch up, so keep

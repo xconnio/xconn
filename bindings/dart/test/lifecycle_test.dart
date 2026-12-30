@@ -54,7 +54,7 @@ void main() {
     await disconnected.future.timeout(const Duration(seconds: 3));
   });
 
-  test("an idle abandoned session is collected and closes its transport", () async {
+  test("abandoned sessions are collected unless they have handlers", () async {
     final process = await Process.start(Platform.resolvedExecutable, [
       "--enable-vm-service=0",
       "run",
@@ -71,5 +71,8 @@ void main() {
     );
     expect(status, 0, reason: "${await output}\n${await errors}");
     expect(await output, contains("Idle session collected and transport closed"));
+    expect(await output, contains("Sessions with failed requests collected"));
+    expect(await output, contains("Sessions with handlers kept serving"));
+    expect(await output, contains("Sessions without handlers or a connection collected"));
   });
 }
