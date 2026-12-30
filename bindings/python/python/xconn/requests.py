@@ -7,6 +7,8 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
+from .types import InvokeOptions
+
 
 class _Request:
     _execute_method: str
@@ -187,11 +189,20 @@ class RegisterRequest(_Request):
         self._options.update(options)
         return self
 
-    def match(self, val: str) -> RegisterRequest:
-        return self.option("match", val)
+    def prefix(self) -> RegisterRequest:
+        """Register for every procedure that starts with the URI."""
+        return self.option("match", "prefix")
 
-    def invoke(self, val: str) -> RegisterRequest:
-        return self.option("invoke", val)
+    def wildcard(self) -> RegisterRequest:
+        """Register for every procedure that matches the URI, in which an empty component matches any."""
+        return self.option("match", "wildcard")
+
+    def invoke(self, policy: InvokeOptions | str) -> RegisterRequest:
+        """Let several sessions register the procedure and choose which one gets each call.
+
+        Every session must use the same policy. The default, InvokeOptions.SINGLE, allows one session.
+        """
+        return self.option("invoke", InvokeOptions(policy).value)
 
 
 class PublishRequest(_Request):
@@ -286,5 +297,10 @@ class SubscribeRequest(_Request):
         self._options.update(options)
         return self
 
-    def match(self, val: str) -> SubscribeRequest:
-        return self.option("match", val)
+    def prefix(self) -> SubscribeRequest:
+        """Subscribe to every topic that starts with the URI."""
+        return self.option("match", "prefix")
+
+    def wildcard(self) -> SubscribeRequest:
+        """Subscribe to every topic that matches the URI, in which an empty component matches any."""
+        return self.option("match", "wildcard")

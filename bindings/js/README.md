@@ -36,8 +36,8 @@ session methods. Common connect/authentication helpers retain their names.
 
 Builders offer `.option(key, value)` / `.options(object)`. Call and publication
 builders also offer `.arg(value)`, `.args(...values)`, `.kwarg(key, value)` and
-`.kwargs(object)`. Register/subscribe offer `.match(value)`, registration adds
-`.invoke(value)`, and publication adds `.acknowledge(value)`, `.excludeMe(value)` and
+`.kwargs(object)`. Register/subscribe offer `.prefix()` and `.wildcard()`, registration adds
+`.invoke(policy)`, and publication adds `.acknowledge(value)`, `.excludeMe(value)` and
 `.discloseMe(value)`, whose value defaults to `true`.
 
 ## Reusable client configuration

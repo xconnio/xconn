@@ -9,6 +9,8 @@ export async function exerciseRequests(api, uri) {
     try {
         await exerciseCallTimeout(api, caller, callee);
         await exercisePublishHelpers(caller, callee);
+        await exerciseMatching(api, callee, caller);
+        await exerciseInvocationPolicies(api, callee, caller);
     } finally {
         await Promise.all([caller.close(), callee.close()]);
     }
@@ -69,4 +71,69 @@ async function exercisePublishHelpers(publisher, other) {
     ];
     check(JSON.stringify(others) === JSON.stringify(expected), `discloseMe changed: ${JSON.stringify(others)}`);
     for (const subscription of subscriptions) await subscription.unsubscribe();
+}
+
+async function exerciseMatching({ ApplicationError, Result }, session, other) {
+    for (const [name, uri, configure, matching, others] of [
+        ["exact", "app.lamp", (r) => r, ["app.lamp"], ["app.lamp.on", "app.lamps", "app"]],
+        ["prefix", "app.lamp.", (r) => r.prefix(), ["app.lamp.on", "app.lamp.on.now"], ["app.lamp", "app.fan.on"]],
+        [
+            "wildcard",
+            "app..on",
+            (r) => r.wildcard(),
+            ["app.lamp.on", "app.fan.on"],
+            ["app.lamp.off", "app.on", "app.lamp.on.now"],
+        ],
+    ]) {
+        const events = [];
+        const received = deferred();
+        const registration = await configure(session.register(uri, () => new Result(["done"])));
+        const subscription = await configure(
+            session.subscribe(uri, (event) => {
+                events.push(event.args[0]);
+                if (events.length === matching.length) received.resolve();
+            }),
+        );
+        for (const uri of others) {
+            await rejects(
+                () => other.call(uri),
+                (error) => error instanceof ApplicationError && error.message === "wamp.error.no_such_procedure",
+                `${name} registration received ${uri}`,
+            );
+            await other.publish(uri).arg(uri).acknowledge();
+        }
+        for (const uri of matching) {
+            check((await other.call(uri)).args[0] === "done", `${name} registration missed ${uri}`);
+            await other.publish(uri).arg(uri).acknowledge();
+        }
+        // Events arrive in order, so the others were not delivered.
+        await received.promise;
+        check(events.join() === matching.join(), `${name} subscription received ${events}`);
+        await registration.unregister();
+        await subscription.unsubscribe();
+    }
+}
+
+async function exerciseInvocationPolicies({ ApplicationError, Result }, session, other) {
+    for (const [policy, expected] of [
+        ["first", /^aaaa$/],
+        ["last", /^bbbb$/],
+        ["roundrobin", /^abab$/],
+        ["random", /^[ab]{4}$/],
+    ]) {
+        const first = await session.register("work", () => new Result(["a"])).invoke(policy);
+        const second = await other.register("work", () => new Result(["b"])).invoke(policy);
+        let callees = "";
+        for (let i = 0; i < 4; i++) callees += (await session.call("work")).args[0];
+        check(expected.test(callees), `${policy} chose ${callees}`);
+        await first.unregister();
+        await second.unregister();
+    }
+    const single = await session.register("work", () => new Result()).invoke("single");
+    await rejects(
+        () => other.register("work", () => new Result()).invoke("single"),
+        (error) => error instanceof ApplicationError && error.message === "wamp.error.procedure_already_exists",
+        "single allowed two sessions",
+    );
+    await single.unregister();
 }

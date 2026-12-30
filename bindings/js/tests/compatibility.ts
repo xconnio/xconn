@@ -80,11 +80,12 @@ export async function publicApi(uri: string, base: BaseSession): Promise<void> {
     await session.call("procedure").args(1, 2).kwargs({ enabled: true }).timeout(1000).callTimeout(500).send();
     await session
         .register("procedure", (inv) => new Result(inv.args))
-        .invoke("single")
+        .prefix()
+        .invoke("roundrobin")
         .send();
     await session
         .subscribe("topic", (event) => console.log(event.args))
-        .match("exact")
+        .wildcard()
         .send();
     await session.publish("topic").args("hello").acknowledge().excludeMe(false).discloseMe().send();
     new Session(base);

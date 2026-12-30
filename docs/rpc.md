@@ -205,10 +205,28 @@ way, or a wildcard, in which an empty component matches any. The handler finds t
     session.Register("com.example..status", handler).Wildcard().Send() // com.example.fan.status
     ```
 
+=== "Python"
+
+    ```python
+    def handler(invocation):
+        return Result([invocation.details["procedure"]])
+
+    session.register("com.example.lamp.", handler).prefix().send()  # com.example.lamp.on
+    session.register("com.example..status", handler).wildcard().send()  # com.example.fan.status
+    ```
+
 === "Dart"
 
     ```dart
     Future<Result> handler(Invocation invocation) async => Result(args: [invocation.details["procedure"]]);
+    await session.register("com.example.lamp.", handler).prefix(); // com.example.lamp.on
+    await session.register("com.example..status", handler).wildcard(); // com.example.fan.status
+    ```
+
+=== "JavaScript"
+
+    ```js
+    const handler = (invocation) => new Result([invocation.details.procedure]);
     await session.register("com.example.lamp.", handler).prefix(); // com.example.lamp.on
     await session.register("com.example..status", handler).wildcard(); // com.example.fan.status
     ```
@@ -226,10 +244,24 @@ the instance that gets each call:
     session.Register("com.example.resize", resize).Invoke(protocol.InvokeRoundRobin).Send()
     ```
 
+=== "Python"
+
+    ```python
+    from xconn.types import InvokeOptions
+
+    session.register("com.example.resize", resize).invoke(InvokeOptions.ROUNDROBIN).send()
+    ```
+
 === "Dart"
 
     ```dart
     await session.register("com.example.resize", resize).invoke(InvocationPolicy.roundrobin);
+    ```
+
+=== "JavaScript"
+
+    ```js
+    await session.register("com.example.resize", resize).invoke("roundrobin");
     ```
 
 ## Call it

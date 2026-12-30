@@ -142,7 +142,7 @@ export async function exercise(api, variant, uri) {
                 "fluent call lost payload",
             );
             const fluentEvent = deferred();
-            const fluentSubscription = await callee.subscribe(`${topic}.fluent`, fluentEvent.resolve).match("exact");
+            const fluentSubscription = await callee.subscribe(`${topic}.fluent`, fluentEvent.resolve);
             const publication = caller.publish(`${topic}.fluent`).args("event").acknowledge();
             await publication;
             check((await fluentEvent.promise).args[0] === "event", "fluent publication lost event");
