@@ -25,7 +25,7 @@ def test_blocking_fluent_requests_route_and_await_does_not_execute_them():
         request.send()
         assert len(invoked) == 2
         events = queue.Queue()
-        subscription = session.subscribe("fluent.events", events.put).match("exact").send()
+        subscription = session.subscribe("fluent.events", events.put).send()
         session.publish("fluent.events").arg(42).options(exclude_me=False, acknowledge=True).send()
         assert events.get(timeout=3).args == [42]
         subscription.unsubscribe()

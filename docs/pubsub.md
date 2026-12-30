@@ -187,9 +187,23 @@ matches any. The handler finds the event's topic in the `topic` detail:
     session.Subscribe("com.example..alert", handler).Wildcard().Send() // com.example.fan.alert
     ```
 
+=== "Python"
+
+    ```python
+    session.subscribe("com.example.news.", handler).prefix().send()  # com.example.news.sport
+    session.subscribe("com.example..alert", handler).wildcard().send()  # com.example.fan.alert
+    ```
+
 === "Dart"
 
     ```dart
+    await session.subscribe("com.example.news.", handler).prefix(); // com.example.news.sport
+    await session.subscribe("com.example..alert", handler).wildcard(); // com.example.fan.alert
+    ```
+
+=== "JavaScript"
+
+    ```js
     await session.subscribe("com.example.news.", handler).prefix(); // com.example.news.sport
     await session.subscribe("com.example..alert", handler).wildcard(); // com.example.fan.alert
     ```

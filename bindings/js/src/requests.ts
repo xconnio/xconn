@@ -199,6 +199,12 @@ export class PublishRequest extends OutgoingRequest<void | null> {
     }
 }
 
+/**
+ * How the router chooses between the sessions that share a procedure.
+ * The default, `single`, allows only one session to register it.
+ */
+export type InvocationPolicy = "single" | "first" | "last" | "roundrobin" | "random";
+
 export class RegisterRequest extends Request<Registration> {
     constructor(
         private readonly operations: Pick<RequestOperations, "register">,
@@ -208,12 +214,22 @@ export class RegisterRequest extends Request<Registration> {
         super();
     }
 
-    match(value: string): this {
-        return this.option("match", value);
+    /** Register for every procedure that starts with the URI. */
+    prefix(): this {
+        return this.option("match", "prefix");
     }
 
-    invoke(value: string): this {
-        return this.option("invoke", value);
+    /** Register for every procedure that matches the URI, in which an empty component matches any. */
+    wildcard(): this {
+        return this.option("match", "wildcard");
+    }
+
+    /**
+     * Let several sessions register the procedure and choose which one gets each call.
+     * Every session must use the same policy.
+     */
+    invoke(policy: InvocationPolicy): this {
+        return this.option("invoke", policy);
     }
 
     protected run(): Promise<Registration> {
@@ -232,8 +248,14 @@ export class SubscribeRequest extends Request<Subscription> {
         super();
     }
 
-    match(value: string): this {
-        return this.option("match", value);
+    /** Subscribe to every topic that starts with the URI. */
+    prefix(): this {
+        return this.option("match", "prefix");
+    }
+
+    /** Subscribe to every topic that matches the URI, in which an empty component matches any. */
+    wildcard(): this {
+        return this.option("match", "wildcard");
     }
 
     /** @internal Reports that the request left, before its reply: a later request stays behind it. */

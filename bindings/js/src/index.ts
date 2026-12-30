@@ -21,6 +21,7 @@ export type { ClientAuthenticator, Challenge, Authenticate } from "./auth.js";
 export type { Message } from "./message.js";
 export { initializeWasm } from "./native.js";
 export { CallRequest, RegisterRequest, PublishRequest, SubscribeRequest } from "./requests.js";
+export type { InvocationPolicy } from "./requests.js";
 export { PayloadError } from "./payload.js";
 
 export { Discovery } from "./discovery.js";
