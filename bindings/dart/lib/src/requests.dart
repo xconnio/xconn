@@ -300,3 +300,61 @@ class SubscribeRequest extends _Request<Subscription> {
     return sess._executeSubscribe(this);
   }
 }
+
+/// Reads the events the router kept for a topic. An event must match every filter set.
+class HistoryRequest extends _Request<List<HistoricalEvent>> {
+  HistoryRequest(this.topic, {this.session});
+
+  final String topic;
+  Session? session;
+
+  final _filters = <String, Object>{};
+
+  HistoryRequest _filter(String key, Object value) {
+    _filters[key] = value;
+    return this;
+  }
+
+  HistoryRequest _timeFilter(String key, DateTime value) => _filter(key, value.toUtc().toIso8601String());
+
+  /// Returns at most this many events.
+  HistoryRequest limit(int value) => _filter("limit", value);
+
+  /// Whether to return the newest events first.
+  HistoryRequest reverse(bool value) => _filter("reverse", value);
+
+  /// Returns events published at or after [time].
+  HistoryRequest fromTime(DateTime time) => _timeFilter("from_time", time);
+
+  /// Returns events published after [time].
+  HistoryRequest afterTime(DateTime time) => _timeFilter("after_time", time);
+
+  /// Returns events published before [time].
+  HistoryRequest beforeTime(DateTime time) => _timeFilter("before_time", time);
+
+  /// Returns events published at or before [time].
+  HistoryRequest untilTime(DateTime time) => _timeFilter("until_time", time);
+
+  /// Returns the event with this publication ID and later ones.
+  HistoryRequest fromPublication(int id) => _filter("from_publication", id);
+
+  /// Returns events later than this publication ID.
+  HistoryRequest afterPublication(int id) => _filter("after_publication", id);
+
+  /// Returns events earlier than this publication ID.
+  HistoryRequest beforePublication(int id) => _filter("before_publication", id);
+
+  /// Returns the event with this publication ID and earlier ones.
+  HistoryRequest untilPublication(int id) => _filter("until_publication", id);
+
+  @override
+  Future<List<HistoricalEvent>> _run() {
+    final sess = session;
+
+    if (sess == null) {
+      throw StateError("HistoryRequest is not attached to a session");
+    }
+
+    return sess._executeHistory(this);
+  }
+}

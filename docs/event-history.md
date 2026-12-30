@@ -160,18 +160,35 @@ create a subscription and works even if nobody has subscribed to the topic.
 
     Run it with `go run ./history`.
 
-The Go program uses the router from [Try it locally](#try-it-locally).
-It prints the newest reading first, `22` and then `21`.
+=== "Dart"
+
+    ```dart title="bin/history.dart"
+    import "package:xconn/xconn.dart";
+
+    Future<void> main() async {
+      final session = await connectAnonymous("ws://localhost:8083", "realm1");
+      final events = await session.history("device.temperature").limit(10).reverse(true);
+      for (final event in events) {
+        print("${event.timestamp} ${event.args}");
+      }
+      await session.close();
+    }
+    ```
+
+    Run it with `dart run bin/history.dart`.
+
+The Go and Dart programs use the router from [Try it locally](#try-it-locally).
+They print the newest reading first, `22` and then `21`.
 
 A read returns `HistoricalEvent`s, oldest first unless `reverse`, each with its
 `publication`, `topic`, `timestamp`, `args` and `kwargs`, and `publisher`,
 `publisher_authid` and `publisher_authrole` when the publisher was disclosed.
 Go reads them as it does for a live event, for example with `event.Topic()`. A
-publisher that was not disclosed is zero or empty in Go.
+publisher that was not disclosed is zero or empty in Go and null in Dart.
 
-The builder sets the filters below. An event must match all of them. Go
-spells the names its own way, such as `FromTime`, and takes a `time.Time`
-instead of an RFC 3339 string:
+The builder sets the filters below. An event must match all of them. Go and
+Dart spell the names their own way, such as `FromTime` and `fromTime`, and take
+a `time.Time` or `DateTime` instead of an RFC 3339 string:
 
 | Filter | Meaning |
 | --- | --- |

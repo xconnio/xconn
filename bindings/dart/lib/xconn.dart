@@ -9,12 +9,14 @@ export "package:xconn/src/client.dart"
     show Client, TransportPool, connectAnonymous, connectCRA, connectCryptosign, connectTicket;
 export "package:xconn/src/discovery.dart" show Discovery, Endpoint;
 export "package:xconn/src/exception.dart" show ApplicationError, ProtocolError;
+export "package:xconn/src/history.dart" show HistoricalEvent;
 export "package:xconn/src/payload.dart" show PayloadError;
 export "package:xconn/src/router.dart" show Router, RouterListener;
 export "package:xconn/src/router_auth.dart"
     show AuthRequest, AuthorizationRequest, Credentials, Permission, deriveCRAKey;
 export "package:xconn/src/rpc_streams.dart" show RPCStream;
-export "package:xconn/src/session.dart" show CallRequest, PublishRequest, RegisterRequest, Session, SubscribeRequest;
+export "package:xconn/src/session.dart"
+    show CallRequest, HistoryRequest, PublishRequest, RegisterRequest, Session, SubscribeRequest;
 export "package:xconn/src/types.dart"
     show
         BaseSession,

@@ -8,6 +8,7 @@ import "package:xconn/src/callbacks.dart";
 import "package:xconn/src/client.dart";
 import "package:xconn/src/discovery.dart";
 import "package:xconn/src/exception.dart";
+import "package:xconn/src/history.dart";
 import "package:xconn/src/native.dart" as native;
 import "package:xconn/src/rpc_streams.dart";
 import "package:xconn/src/types.dart";
@@ -467,6 +468,9 @@ class Session {
   SubscribeRequest subscribe(String topic, void Function(Event) eventHandler) =>
       SubscribeRequest(topic, eventHandler, session: this);
 
+  /// Prepares a read of a topic's event history. It needs no subscription.
+  HistoryRequest history(String topic) => HistoryRequest(topic, session: this);
+
   Future<Call> _openStream(
     CallRequest request, {
     bool progressiveInput = false,
@@ -513,6 +517,21 @@ class Session {
       session: this,
       path: path,
     );
+  }
+
+  Future<List<HistoricalEvent>> _executeHistory(HistoryRequest request) async {
+    // Publications stay on the hub, so its router has the history even while a direct path is active.
+    final result = resultFromNative(
+      await _request("call", {
+        "uri": "io.xconn.history",
+        "args": [request.topic],
+        "kwargs": request._filters,
+      }),
+    );
+    if (result.args case [final List<Object?> events]) {
+      return events.map(HistoricalEvent.fromNative).toList();
+    }
+    throw ProtocolError("invalid event history result");
   }
 
   Future<Registration> _register(
