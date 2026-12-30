@@ -283,6 +283,44 @@ optional AbortSignal. Do not mix packet and chunk framing on the same channel.
 Incoming and outgoing queues are bounded; large producers should receive
 concurrently and handle explicit queue-limit errors. Close resources explicitly.
 
+### Limit received messages
+
+`readMessage` accepts messages of up to 16 MiB. Pass `receiveLimit`, in bytes, to accept less from a
+peer you do not trust:
+
+```js
+const channel = await connection.openChannel("files", { receiveLimit: 64 * 1024 });
+```
+
+`acceptChannel({ receiveLimit })` does the same for a channel that the peer opened. The limit counts the
+whole message, however many packets carry it. `readMessage` rejects a larger message and closes the
+channel; other channels stay open. The limit does not apply to `receive`, whose packets are at most
+65,535 bytes.
+
+### Close a channel
+
+`channel.close()` first sends the queued data, for at most two seconds. Pass a `timeout` in milliseconds to
+wait for more or less time, and to learn whether everything was sent:
+
+```js
+try {
+    await channel.close({ timeout: 30_000 });
+} catch (error) {
+    console.log("some data may not have been sent:", error);
+}
+```
+
+The channel is closed either way. A `timeout` of 0 does not wait. Without a `timeout`, `close` does not
+report a failed write, or data that is still queued after the two seconds. Both forms reject if the channel is
+lost while the browser still holds queued data. Calling `close` again returns the outcome of the first call
+and ignores the new `timeout`.
+
+### Find the peer's address
+
+`await connection.selectedRemoteAddress()` returns the address that the connection currently sends to,
+without the port. Through a TURN relay, it can be the address of the relay. The result is `undefined` while
+the connection has no route, after it closes, and when the browser hides the address.
+
 ## Managed direct connections
 
 `ManagedPeer` keeps a hub session in use while it negotiates a direct WebRTC session to

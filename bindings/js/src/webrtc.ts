@@ -2,6 +2,7 @@ import { IncomingStream, MultiplexedStreams, type RPCStream } from "./rpc-stream
 import type { ClientOptions } from "./client.js";
 import { ProtocolError } from "./exception.js";
 import { Inbox } from "./inbox.js";
+import type { Dictionary } from "./message.js";
 import { getNative, initializeWasm, rustCall } from "./native.js";
 import { connectPeer, payloadBytes } from "./peer.js";
 import type { MessagePeer } from "./peer.js";
@@ -26,6 +27,9 @@ function asError(error: unknown): Error {
     return error instanceof Error ? error : new ProtocolError(String(error));
 }
 
+/** Limits chosen for channels, read when the first chunked message arrives. */
+const receiveLimits = new WeakMap<DataChannel, number>();
+
 /** Browser-owned RTCDataChannel with Rust-owned chunk framing. */
 export class DataChannel {
     readonly opened: Promise<void>;
@@ -34,6 +38,7 @@ export class DataChannel {
     private decoder?: ChannelFraming;
     private encoder?: ChannelFraming;
     private writes = Promise.resolve();
+    private writeError?: Error;
     private closing?: Promise<void>;
     private closed = false;
     private reading = false;
@@ -43,10 +48,12 @@ export class DataChannel {
     private resolveOpen!: () => void;
     private rejectOpen!: (error: Error) => void;
 
+    /** `receiveLimit` is the most bytes `readMessage` accepts in one message. */
     constructor(
         private readonly channel: RTCDataChannel,
-        private readonly receiveLimit?: number,
+        receiveLimit?: number,
     ) {
+        setReceiveLimit(this, receiveLimit);
         this.opened = new Promise((resolve, reject) => {
             this.resolveOpen = resolve;
             this.rejectOpen = reject;
@@ -251,7 +258,8 @@ export class DataChannel {
                 this.queuedWrites--;
             });
         this.writes = result.catch((error) => {
-            this.stop(asError(error));
+            this.writeError ??= asError(error);
+            this.stop(this.writeError);
             this.channel.close();
         });
         return result;
@@ -307,7 +315,7 @@ export class DataChannel {
 
         this.reading = true;
         try {
-            this.decoder ??= new (getNative().ChannelFraming)(this.receiveLimit);
+            this.decoder ??= new (getNative().ChannelFraming)(receiveLimits.get(this));
             for (;;) {
                 const packet = await this.inbox.receive(signal);
                 if (this.closed) {
@@ -335,14 +343,31 @@ export class DataChannel {
         }
     }
 
-    close(): Promise<void> {
+    /**
+     * Send queued data, then close. Waits at most two seconds by default. With `timeout`, in
+     * milliseconds, rejects if a write failed or some data is still queued after it; 0 does not wait.
+     * The channel is closed either way.
+     */
+    close({ timeout }: { timeout?: number } = {}): Promise<void> {
+        const milliseconds = timeoutValue(timeout ?? 2000, "close timeout");
         return (this.closing ??= (async () => {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
                 await Promise.race([
-                    this.writes.then(() => this.bufferedBelow(0)),
-                    new Promise<void>((resolve) => {
-                        timer = setTimeout(resolve, 2000);
+                    this.writes.then(() => {
+                        if (timeout !== undefined && this.writeError) {
+                            throw this.writeError;
+                        }
+                        return this.bufferedBelow(0);
+                    }),
+                    new Promise<void>((resolve, reject) => {
+                        timer = setTimeout(() => {
+                            if (timeout === undefined) {
+                                resolve();
+                            } else {
+                                reject(new ProtocolError("Data channel closed before its queued data was sent"));
+                            }
+                        }, milliseconds);
                     }),
                 ]);
             } finally {
@@ -433,6 +458,24 @@ export interface WebRTCOptions extends ClientOptions {
 export interface ChannelOptions extends RTCDataChannelInit {
     openTimeout?: number;
     signal?: AbortSignal;
+    /** The most bytes `readMessage` accepts in one message: 1 to 16 MiB, the default. */
+    receiveLimit?: number;
+}
+
+function setReceiveLimit(channel: DataChannel, limit?: number): void {
+    if (limit !== undefined) {
+        receiveLimits.set(channel, limit);
+    }
+}
+
+function receiveLimitValue(limit?: number): number | undefined {
+    if (
+        limit !== undefined &&
+        !(Number.isInteger(limit) && limit >= 1 && limit <= getNative().channel_message_limit())
+    ) {
+        throw new RangeError("receiveLimit must be between 1 byte and 16 MiB");
+    }
+    return limit;
 }
 
 export class WebRTCSession extends Session {
@@ -523,8 +566,8 @@ export class WebRTCConnection {
         });
     }
 
-    private track(channel: RTCDataChannel): DataChannel {
-        const wrapped = new DataChannel(channel);
+    private track(channel: RTCDataChannel, receiveLimit?: number): DataChannel {
+        const wrapped = new DataChannel(channel, receiveLimit);
         this.channels.add(wrapped);
         wrapped.onDisconnect(() => this.channels.delete(wrapped));
         return wrapped;
@@ -840,9 +883,11 @@ export class WebRTCConnection {
             throw new ProtocolError("WebRTC connection closed");
         }
 
-        const { signal, openTimeout, ...config } = options;
+        const { signal, openTimeout, receiveLimit, ...config } = options;
+        const limit = receiveLimitValue(receiveLimit);
         const channel = this.track(
             this.peer.createDataChannel(label, { ...config, protocol: getNative().raw_channel_protocol() }),
+            limit,
         );
         try {
             await this.waitChannel(channel, openTimeout, signal);
@@ -853,8 +898,12 @@ export class WebRTCConnection {
         }
     }
 
-    async acceptChannel(options: { openTimeout?: number; signal?: AbortSignal } = {}): Promise<DataChannel> {
+    async acceptChannel(
+        options: Pick<ChannelOptions, "openTimeout" | "signal" | "receiveLimit"> = {},
+    ): Promise<DataChannel> {
+        const limit = receiveLimitValue(options.receiveLimit);
         const channel = await this.incoming.receive(options.signal);
+        setReceiveLimit(channel, limit);
         try {
             await this.waitChannel(channel, options.openTimeout, options.signal);
             return channel;
@@ -891,6 +940,25 @@ export class WebRTCConnection {
      */
     get interrupted(): boolean {
         return this.closed || this.peer.connectionState !== "connected";
+    }
+
+    /**
+     * The address of the peer, or of its TURN relay, that the connection currently sends to.
+     * Undefined if the connection has no route or the browser hides the address.
+     */
+    async selectedRemoteAddress(): Promise<string | undefined> {
+        if (this.interrupted) {
+            return undefined;
+        }
+
+        const stats = (await this.peer.getStats()) as unknown as Map<string, Dictionary>;
+        const reports = [...stats.values()];
+        const transport = reports.find((report) => report.type === "transport" && report.selectedCandidatePairId);
+        // Older Firefox versions mark the pair instead.
+        const pair = transport
+            ? stats.get(transport.selectedCandidatePairId)
+            : reports.find((report) => report.type === "candidate-pair" && report.selected);
+        return stats.get(pair?.remoteCandidateId)?.address || undefined;
     }
 
     /** Observe changes that can affect `interrupted`. */
