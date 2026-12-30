@@ -3,12 +3,32 @@ package xconn
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync/atomic"
 	"time"
 
 	"github.com/xconnio/xconn/bindings/go/messages"
 	"github.com/xconnio/xconn/bindings/go/protocol"
 )
+
+// merge copies values into target, which it creates if needed. The last value of a repeated key wins.
+func merge(target, values map[string]any) map[string]any {
+	if target == nil && values != nil {
+		target = make(map[string]any, len(values))
+	}
+
+	maps.Copy(target, values)
+	return target
+}
+
+// appendArgs adds values to target. An explicitly empty list stays distinct from omitted arguments.
+func appendArgs(target, values []any) []any {
+	if target == nil && values != nil {
+		target = make([]any, 0, len(values))
+	}
+
+	return append(target, values...)
+}
 
 type RegisterRequest struct {
 	session *Session
@@ -36,7 +56,7 @@ func (r *RegisterRequest) Option(key string, value any) *RegisterRequest {
 }
 
 func (r *RegisterRequest) Options(options map[string]any) *RegisterRequest {
-	r.options = options
+	r.options = merge(r.options, options)
 	return r
 }
 
@@ -124,7 +144,7 @@ func (c *CallRequest) Option(key string, value any) *CallRequest {
 }
 
 func (c *CallRequest) Options(options map[string]any) *CallRequest {
-	c.options = options
+	c.options = merge(c.options, options)
 	return c
 }
 
@@ -148,7 +168,7 @@ func (c *CallRequest) Arg(arg any) *CallRequest {
 }
 
 func (c *CallRequest) Args(args ...any) *CallRequest {
-	c.args = args
+	c.args = appendArgs(c.args, args)
 	return c
 }
 
@@ -162,7 +182,7 @@ func (c *CallRequest) Kwarg(key string, value any) *CallRequest {
 }
 
 func (c *CallRequest) Kwargs(kwargs map[string]any) *CallRequest {
-	c.kwargs = kwargs
+	c.kwargs = merge(c.kwargs, kwargs)
 	return c
 }
 
@@ -192,7 +212,7 @@ func (r *SubscribeRequest) Option(key string, value any) *SubscribeRequest {
 }
 
 func (r *SubscribeRequest) Options(options map[string]any) *SubscribeRequest {
-	r.options = options
+	r.options = merge(r.options, options)
 	return r
 }
 
@@ -237,7 +257,7 @@ func (p *PublishRequest) Option(key string, value any) *PublishRequest {
 }
 
 func (p *PublishRequest) Options(options map[string]any) *PublishRequest {
-	p.options = options
+	p.options = merge(p.options, options)
 	return p
 }
 
@@ -274,7 +294,7 @@ func (p *PublishRequest) Arg(arg any) *PublishRequest {
 }
 
 func (p *PublishRequest) Args(args ...any) *PublishRequest {
-	p.args = args
+	p.args = appendArgs(p.args, args)
 	return p
 }
 
@@ -288,7 +308,7 @@ func (p *PublishRequest) Kwarg(key string, value any) *PublishRequest {
 }
 
 func (p *PublishRequest) Kwargs(kwArgs map[string]any) *PublishRequest {
-	p.kwargs = kwArgs
+	p.kwargs = merge(p.kwargs, kwArgs)
 	return p
 }
 

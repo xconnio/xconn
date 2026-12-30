@@ -16,3 +16,6 @@ func CachedPeerSessions(s *Session) int {
 	defer s.peer.mu.Unlock()
 	return len(s.peer.sessions)
 }
+
+// CallArgs exposes a call's arguments, which are nil if omitted.
+func CallArgs(c *CallRequest) []any { return c.args }
