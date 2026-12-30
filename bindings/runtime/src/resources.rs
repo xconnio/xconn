@@ -64,6 +64,7 @@ pub(super) enum Resource {
     UnixListener(xconn::server::UnixServer),
     Callbacks(Arc<ForeignCallbacks>),
     Stream(xconn::call::Call),
+    ProbeWatch(ProbeWatch),
     Base(Arc<ForeignBase>),
 }
 
@@ -109,6 +110,7 @@ impl Resource {
             Self::UnixListener(listener) => listener.close(),
             Self::Callbacks(callbacks) => callbacks.close(),
             Self::Stream(call) => call.cancel(),
+            Self::ProbeWatch(watch) => drop(watch.watcher.lock().unwrap().take()),
             Self::Base(base) => {
                 if !base.transferred.load(Ordering::Acquire) {
                     let peer = base.peer.clone();
@@ -234,6 +236,38 @@ impl ForeignSession {
         });
         *self.heartbeat.lock().unwrap() = Some(task.abort_handle());
         Ok(())
+    }
+}
+
+/// Holds the latest state for a host that reads slowly.
+pub(super) struct ProbeWatch {
+    watcher: Mutex<Option<xconn::session::ProbeWatcher>>,
+    /// The state last returned to the host, and the channel with later ones.
+    states: tokio::sync::Mutex<(Option<bool>, tokio::sync::watch::Receiver<Option<bool>>)>,
+}
+
+impl ProbeWatch {
+    pub(super) async fn open(probe: xconn::requests::ProbeRequest<'_>) -> std::result::Result<Self, xconn::Error> {
+        let (latest, states) = tokio::sync::watch::channel(None);
+        let watcher = probe
+            .watch(move |available| {
+                latest.send_replace(Some(available));
+                async {}
+            })
+            .await?;
+        Ok(Self {
+            watcher: Mutex::new(Some(watcher)),
+            states: tokio::sync::Mutex::new((None, states)),
+        })
+    }
+
+    /// Wait for a state other than the last one returned. Returns None once the watch has ended.
+    pub(super) async fn next(&self) -> Option<bool> {
+        let mut states = self.states.lock().await;
+        let (last, latest) = &mut *states;
+        let state = *latest.wait_for(|state| state != last).await.ok()?;
+        *last = state;
+        state
     }
 }
 

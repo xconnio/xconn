@@ -10,6 +10,7 @@ from xconn import serializers
 
 from . import _bridge as bridge
 from .discovery import Discovery
+from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
 from .types import Event, Invocation, SessionDetails, TransportConfig
 
@@ -205,6 +206,13 @@ class Session:
 
     def subscribe(self, topic: str, event_handler) -> SubscribeRequest:
         return SubscribeRequest(topic, event_handler, session=self)
+
+    def probe(self, uri: str) -> Probe:
+        """Check, wait for or watch the callees of a procedure or the subscribers of a topic."""
+        return Probe(uri, session=self)
+
+    def _execute_probe(self, req: ProbeRequest):
+        return self._request("probe", uri=req.uri, kind=req.kind)
 
     def _execute_call(self, req: CallRequest):
         return bridge.result(

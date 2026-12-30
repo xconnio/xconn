@@ -28,7 +28,8 @@ xconn subscribe --url ws://127.0.0.1:8083 device.temperature
 
 The following fragments use a connected session with [probe permission](#permissions)
 on `com.foo.bar`. Use `callees()` for a procedure or `subscribers()` for a topic.
-In Rust, the blocking API requires an explicit `send()`.
+The blocking Rust and Python APIs require an explicit `send()`. Python also has an asyncio API, in which
+you can await the probe, `wait()` and `watch()`.
 
 === "Rust"
 
@@ -55,6 +56,21 @@ In Rust, the blocking API requires an explicit `send()`.
     ```dart
     if (await session.probe("com.foo.bar").callees()) {
       print("Service available");
+    }
+    ```
+
+=== "Python"
+
+    ```python
+    if session.probe("com.foo.bar").callees().send():
+        print("Service available")
+    ```
+
+=== "JavaScript"
+
+    ```js
+    if (await session.probe("com.foo.bar").callees()) {
+        console.log("Service available");
     }
     ```
 
@@ -108,9 +124,29 @@ a callee or subscriber, immediately if there already is:
     await session.probe("com.foo.bar").callees().wait(timeout: const Duration(seconds: 30));
     ```
 
-It fails if the timeout expires or the session disconnects first. In Go,
-canceling the context also ends the wait. In Dart, to stop waiting earlier,
-[watch](#watching-for-changes) instead and cancel the subscription.
+=== "Python"
+
+    ```python
+    session.probe("com.foo.bar").callees().wait(timeout=30)
+    ```
+
+=== "JavaScript"
+
+    ```js
+    await session.probe("com.foo.bar").callees().wait({ timeout: 30_000 });
+    ```
+
+It fails if the timeout expires or the session disconnects first. A timeout
+raises `TimeoutError` in Python and rejects with a `TimeoutError` in JavaScript.
+The timeout is optional in both. Pass one to a blocking wait in Python, which
+Ctrl+C does not interrupt.
+
+To stop waiting earlier:
+
+- In Go, cancel the context.
+- In Dart, [watch](#watching-for-changes) instead and cancel the subscription.
+- In Python, cancel the asyncio task.
+- In JavaScript, pass an abort `signal`.
 
 To call a procedure as soon as it is registered, wait for its callee and then
 send the call once:
@@ -138,8 +174,22 @@ send the call once:
     final result = await session.call("com.foo.bar");
     ```
 
-Waiting needs [probe permission](#permissions) as well as permission to call. In
-Rust and Dart, the timeout covers only the wait, not the call. The callee can
+=== "Python"
+
+    ```python
+    session.probe("com.foo.bar").callees().wait(timeout=30)
+    result = session.call("com.foo.bar").send()
+    ```
+
+=== "JavaScript"
+
+    ```js
+    await session.probe("com.foo.bar").callees().wait({ timeout: 30_000 });
+    const result = await session.call("com.foo.bar");
+    ```
+
+Waiting needs [probe permission](#permissions) as well as permission to call. Except
+in Go, the timeout covers only the wait, not the call. The callee can
 disconnect before the call arrives, so still handle errors from the call. In Rust,
 check `result.error` for an error from the router or callee.
 
@@ -210,6 +260,24 @@ a callee can return the same error after doing some of the work.
 
     Run it with `dart run bin/watch.dart`.
 
+=== "Python"
+
+    ```python
+    def handler(available):
+        print("Subscribed:", available)
+
+    watcher = session.probe("com.foo.bar").subscribers().watch(handler)
+    ```
+
+=== "JavaScript"
+
+    ```js
+    const watcher = await session
+        .probe("com.foo.bar")
+        .subscribers()
+        .watch((available) => console.log("Subscribed:", available));
+    ```
+
 The Go and Dart programs use the router from [Try it locally](#try-it-locally),
 with `subscribe` added to the demo role. They print `Subscribed: false`, then
 `Subscribed: true` once the `xconn subscribe` command runs.
@@ -230,6 +298,8 @@ handler, and must be started again on a new session. To end it earlier:
   subscription. Changes are skipped while the subscription is paused, which
   includes the time an `await for` spends in its body. The stream closes when
   the session disconnects.
+- In Python and JavaScript, call `watcher.cancel()`. The watch stays open if you
+  drop the watcher.
 
 To skip expensive work when nobody is listening, watch the topic and keep the
 last state in the application. A probe before each publication costs a round
@@ -252,12 +322,13 @@ In Rust, grant `Action::Probe`; `Permission::all()` includes it. If no role
 permission grants access, the authorizer receives `Action::Probe` with the
 probed URI. Permission is checked when a watch starts, not for each update.
 
-Go and Dart do not have a `probe` permission for embedded routers. There, probes
-are allowed to the default `trusted` role and to an authorizer that accepts them.
+Go, Dart and Python do not have a `probe` permission for embedded routers. There,
+probes are allowed to the default `trusted` role and to an authorizer that accepts
+them.
 
 ## Protocol
 
-`Session::probe` calls the router procedure `io.xconn.probe` with the URI and
+The `probe` method of a session calls the router procedure `io.xconn.probe` with the URI and
 either `"callees"` or `"subscribers"` as arguments. The result has one boolean
 argument.
 

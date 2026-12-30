@@ -1,5 +1,6 @@
 import type { MultiplexedStreams } from "./rpc-streams.js";
 import { Discovery } from "./discovery.js";
+import { Probe } from "./probe.js";
 import { Call } from "./call.js";
 import type { StreamOptions } from "./call.js";
 import { CallRequest, PublishRequest, RegisterRequest, SubscribeRequest, type RequestOperations } from "./requests.js";
@@ -71,6 +72,8 @@ export class Session {
         call: this.#executeCall.bind(this),
         stream: this.#openStream.bind(this),
         publish: this.#executePublish.bind(this),
+        watchProbe: this.#watchProbe.bind(this),
+        report: this.report.bind(this),
         register: this.#executeRegister.bind(this),
         subscribe: this.#executeSubscribe.bind(this),
     };
@@ -117,6 +120,11 @@ export class Session {
 
     subscribe(topic: string, handler: EventHandler): SubscribeRequest {
         return new SubscribeRequest(this.#requestOperations, topic, handler);
+    }
+
+    /** Check, wait for or watch the callees of a procedure or the subscribers of a topic. */
+    probe(uri: string): Probe {
+        return new Probe(this.#requestOperations, uri);
     }
 
     get details() {
@@ -333,6 +341,18 @@ export class Session {
                     this.openStreamArgument(reference),
                 ),
             control,
+        );
+    }
+
+    async #watchProbe(args: unknown[], onResult: (result: Result) => void, control: CallControl): Promise<never> {
+        return this.request(
+            Code.CALL,
+            Code.RESULT,
+            { procedure: "io.xconn.probe", args, kwargs: { watch: true }, options: { receive_progress: true } },
+            () => {
+                throw new ProtocolError("The router ended the probe");
+            },
+            { ...control, offerProgress: onResult },
         );
     }
 
