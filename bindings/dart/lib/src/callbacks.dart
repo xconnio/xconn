@@ -1,12 +1,15 @@
 import "dart:async";
 
 import "package:xconn/src/native.dart" as native;
+import "package:xconn/src/native_transport.dart" show seconds;
 
 Map<String, dynamic> fields(Object? value) => Map<String, Object?>.from(value! as Map);
 
 /// Own a Rust callback queue; application callbacks execute in their Dart isolate.
 class HostCallbacks {
-  HostCallbacks(this._handler) : handle = fields(native.execute("callbacks_new"))["handle"] as int {
+  HostCallbacks(this._handler, {Duration? timeout})
+    : handle =
+          fields(native.execute("callbacks_new", {if (timeout != null) "timeout": seconds(timeout)}))["handle"] as int {
     _reader = _read();
   }
 

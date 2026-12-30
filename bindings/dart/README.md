@@ -185,11 +185,11 @@ Future<void> main() async {
 
 Your application chooses the `authid` and `authrole`, and the router trusts them without any
 authentication, so never take them from unverified input. The role decides what the session
-may do. A new realm has the roles `trusted` and `anonymous`, which both allow everything. A
-session with any other role is refused every operation. A refused publish throws an error only
-if you set its `acknowledge` option. Whatever its role, a local session can set the
-`forward_for` call option, which tells the callee whom it calls for, so do not pass on call
-options from unverified input either.
+may do. Unless you [restrict access](#restrict-access), a realm has the roles `trusted` and
+`anonymous`, which both allow everything. A session with any other role is refused every
+operation. A refused publish throws an error only if you set its `acknowledge` option. Whatever
+its role, a local session can set the `forward_for` call option, which tells the callee whom it
+calls for, so do not pass on call options from unverified input either.
 
 Pass `serializer` to replace MessagePack. Connecting to an unknown realm throws
 `ProtocolError`. Closing one session leaves the others connected, and closing the router
@@ -244,9 +244,10 @@ Future<void> main() async {
 }
 ```
 
-> **Warning:** Every client can join without credentials and call, register, publish and
-> subscribe to anything in the realm. The Dart API cannot restrict this yet, and these
-> listeners do not use TLS. Listen on a loopback address such as `127.0.0.1`.
+> **Warning:** This realm is open. Every client can join without credentials and call, register,
+> publish and subscribe to anything in it. [Restrict access](#restrict-access) before you let
+> clients you do not trust reach a listener. These listeners do not use TLS, so messages and
+> tickets cross the network in clear text. Prefer a loopback address such as `127.0.0.1`.
 
 `listen` throws `ProtocolError` if it cannot use the address, for example because another
 program does. A router can have several listeners. Closing one disconnects its clients and
@@ -256,6 +257,132 @@ so wait for something else, as the server above does.
 
 Flutter also has a class named `Router`. If a file uses both, import XConn with a prefix,
 such as `import "package:xconn/xconn.dart" as xconn;`, and create an `xconn.Router()`.
+
+### Restrict access
+
+Give the router an authenticator to decide who may join, and give the realm roles to decide what
+they may do. Here `alice` may subscribe to `news` but not publish to it. Save the server as
+`bin/restricted_server.dart`:
+
+```dart
+import "dart:io";
+
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final users = {"alice": Credentials("reader", secret: Platform.environment["ALICE_SECRET"])};
+  final router = Router(authenticator: (request) => users[request.authid]);
+
+  try {
+    await router.addRealm(
+      "realm1",
+      roles: const {
+        "reader": [Permission("news", subscribe: true)],
+      },
+    );
+    final listener = await router.listen("127.0.0.1:8080");
+    print("ws://${listener.address}");
+    await ProcessSignal.sigint.watch().first;
+  } finally {
+    await router.close();
+  }
+}
+```
+
+Save the client as `bin/restricted_client.dart`:
+
+```dart
+import "dart:io";
+
+import "package:xconn/xconn.dart";
+
+Future<void> main() async {
+  final session = await connectCRA("ws://127.0.0.1:8080", "realm1", "alice", Platform.environment["ALICE_SECRET"]!);
+
+  try {
+    await session.subscribe("news", (event) => print(event.args)).send();
+    print("subscribed");
+    await session.publish("news").arg("hello").option("acknowledge", true).send();
+  } on ApplicationError catch (error) {
+    print(error);
+  } finally {
+    await session.close();
+  }
+}
+```
+
+Set `ALICE_SECRET` to the same value in two terminals. Run `dart run bin/restricted_server.dart`
+in one and `dart run bin/restricted_client.dart` in the other. The client prints:
+
+```text
+subscribed
+wamp.error.not_authorized
+```
+
+A refused operation throws `ApplicationError`, except a subscription, which throws `ProtocolError`.
+
+**Authentication.** The authenticator runs for every client of every listener on the router.
+`request` has the `method`, `realm`, `authid` and `extra` the client sent. Return the
+`Credentials` that `authid` must prove, or `null` to reject the client. The client joins under
+the `authid` it asked for, so look users up by `authid`, not by key or ticket. Set one field for
+each [method](https://github.com/xconnio/xconn/blob/main/docs/authentication/README.md) the user
+may log in with:
+
+| Method | `Credentials` |
+| --- | --- |
+| Ticket | `ticket: "..."` |
+| WAMP-CRA | `secret: "..."` |
+| Salted WAMP-CRA | `secret: deriveCRAKey(password, salt), salt: salt`. Store the derived key instead of the password, and protect it: it is enough to log in here. |
+| Cryptosign | `publicKey: "..."`, in hex |
+| Anonymous | `anonymous: true`. The client gets the authid `anonymous`. |
+
+A client that offers several methods uses the first one the router accepts, even if its user has no
+credential for it, and is then rejected. Clients should offer only the methods their user has. If your
+users share the same methods, accept only those by also passing `methods: ["wampcra"]` to `Router`. The
+names are `ticket`, `wampcra`, `cryptosign` and `anonymous`.
+
+XConn checks the proof. To accept tickets you do not store, such as signed tokens, verify
+`request.ticket` yourself and return it as `ticket`. Every rejected client gets
+`wamp.error.authentication_failed`. With WAMP-CRA, a client can still tell that an authid exists,
+because only then does it receive a challenge, which also names the role. Sessions from `connect`
+do not go through the authenticator.
+
+**Roles.** Passing `roles` replaces the default roles, so clients can do only what you list, and
+`roles: {}` allows nothing. A `Permission` names a URI, a `match` of `exact` (the default),
+`prefix` or `wildcard`, and any of `call`, `register`, `publish` and `subscribe`.
+[Match rules](https://github.com/xconnio/xconn/blob/main/docs/permissions.md#choose-a-match-rule)
+explains the patterns. Change roles later with `addRole(realm, name, permissions)`,
+`hasRole(realm, name)` and `removeRole(realm, name)`. Removing a role refuses new operations,
+but its sessions keep the subscriptions and registrations they already have.
+
+**Authorizer.** For decisions that depend on more than the role, pass a function to `addRealm`:
+
+```dart
+await router.addRealm(
+  "realm2",
+  roles: {},
+  authorizer: (request) => request.action == "call" && request.uri == "inbox.${request.session.authid}",
+);
+```
+
+The router asks it only about operations that the role does not permit, so it can grant access but
+never take away what a role grants. `request` has the `session` details, `action`, `uri` and
+`match`. Return `true` to allow the operation. Without `roles`, a realm with an authorizer has no
+roles, and the authorizer decides everything.
+
+`action` is `call`, `register`, `publish` or `subscribe`. It is `probe` when a client
+[probes](https://github.com/xconnio/xconn/blob/main/docs/probe.md) for callees or subscribers of
+`uri`, and `history` when it asks for past events. Do not use the session a decision is about inside
+the authorizer. That session waits for the decision, so the operation times out and is denied.
+
+Both functions may return a `Future`, and run in the isolate that created the router or added the
+realm. A client waits while its decision is pending, but other clients carry on unless the function
+blocks the isolate. All routers in the process share a limit of 128 pending logins and another of
+128 pending authorizer decisions, and further requests are denied until one finishes. Keep both
+functions fast, because a flood of logins to a slow authenticator can lock out new clients. An
+exception or no answer within 10 seconds denies access, and so does closing the router. XConn logs
+the type and stack trace of an exception with `dart:developer`, but not its message, which may
+contain a secret. A router with either function keeps the program running until you close it.
 
 ## Progressive results
 

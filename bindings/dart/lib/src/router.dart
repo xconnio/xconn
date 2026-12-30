@@ -1,10 +1,11 @@
 import "dart:async";
 
 import "package:xconn/serializers.dart";
-import "package:xconn/src/callbacks.dart" show fields;
+import "package:xconn/src/callbacks.dart";
 import "package:xconn/src/client.dart";
 import "package:xconn/src/native.dart" as native;
 import "package:xconn/src/native_transport.dart";
+import "package:xconn/src/router_auth.dart";
 import "package:xconn/src/session.dart";
 import "package:xconn/src/types.dart";
 
@@ -42,37 +43,125 @@ class RouterListener extends NativeTransportResource {
 
 /// An embedded router and its realms, backed by the shared Rust runtime.
 class Router extends NativeTransportResource {
-  factory Router() => Router._(fields(native.execute("router_new"))["handle"] as int);
+  /// The [authenticator] returns what a client of a listener must prove, or null to reject it.
+  /// Without one, every client joins as `anonymous`. The [methods] are those to offer clients:
+  /// `ticket`, `wampcra`, `cryptosign` and `anonymous` by default.
+  factory Router({FutureOr<Credentials?> Function(AuthRequest)? authenticator, List<String>? methods}) {
+    if (methods != null) {
+      if (authenticator == null) {
+        throw ArgumentError("methods require an authenticator");
+      }
+      if (methods.isEmpty || !methods.every(authMethods.contains)) {
+        throw ArgumentError.value(methods, "methods", "must be some of ${authMethods.join(", ")}");
+      }
+    }
+    return Router._(
+      fields(native.execute("router_new"))["handle"] as int,
+      authenticator == null ? null : authenticatorCallbacks(authenticator),
+      methods == null ? authMethods : List.unmodifiable(methods),
+    );
+  }
 
-  Router._(super.handle);
+  Router._(super.handle, this._authenticator, this._methods);
+
+  final HostCallbacks? _authenticator;
+  final List<String> _methods;
+
+  /// The authorizer of each realm name. Aliases share it.
+  final _authorizers = <String, HostCallbacks>{};
+
+  /// The latest unfinished change to each realm name.
+  final _changes = <String, Future<void>>{};
+
+  /// Runs [change] after earlier changes to [names], so that [_authorizers] matches the native realms.
+  Future<void> _change(List<String> names, Future<void> Function() change) {
+    final earlier = [for (final name in names) ?_changes[name]];
+    final result = earlier.isEmpty ? change() : Future.wait(earlier).then((_) => change());
+    late final Future<void> finished;
+    void finish() => _changes.removeWhere((_, latest) => identical(latest, finished));
+    finished = result.then((_) => finish(), onError: (_) => finish());
+    for (final name in names) {
+      _changes[name] = finished;
+    }
+    return result;
+  }
 
   /// Calls to [listen] that may have bound a port without a [RouterListener] to close yet.
   final _starting = <Future<void>>{};
   Future<void>? _closing;
 
   /// Adds a realm. [meta] enables its session meta procedures and events.
+  ///
+  /// The roles `trusted` and `anonymous` may do everything unless you pass [roles] or an
+  /// [authorizer]. The authorizer decides about operations that the roles do not permit.
   Future<void> addRealm(
     String name, {
     bool meta = false,
     bool discloseCaller = false,
     bool disclosePublisher = false,
-  }) async {
-    await request("realm_add", {
-      "realm": name,
-      "config": {"meta": meta, "disclose_caller": discloseCaller, "disclose_publisher": disclosePublisher},
-    });
-  }
+    Map<String, List<Permission>>? roles,
+    FutureOr<bool> Function(AuthorizationRequest)? authorizer,
+  }) => _change([name], () async {
+    final callbacks = authorizer == null ? null : authorizerCallbacks(authorizer);
+    try {
+      await request("realm_add", {
+        "realm": name,
+        "config": {
+          "meta": meta,
+          "disclose_caller": discloseCaller,
+          "disclose_publisher": disclosePublisher,
+          if (roles != null || callbacks != null) "default_roles": false,
+          if (roles != null)
+            "roles": [
+              for (final MapEntry(key: role, value: permissions) in roles.entries)
+                {"name": role, "permissions": permissionFields(permissions)},
+            ],
+          if (callbacks != null) ...{"callback": callbacks.handle, "message": false},
+        },
+      });
+    } on Object {
+      await callbacks?.close();
+      rethrow;
+    }
+    if (callbacks != null) {
+      _authorizers[name] = callbacks;
+      if (_closing != null) {
+        await callbacks.close();
+      }
+    }
+  });
 
   Future<bool> hasRealm(String name) async => (await request("realm_has", {"realm": name}))! as bool;
 
   /// Removes one name of a realm and disconnects the realm's sessions.
-  Future<void> removeRealm(String name) async {
+  Future<void> removeRealm(String name) => _change([name], () async {
     await request("realm_remove", {"realm": name});
-  }
+    final authorizer = _authorizers.remove(name);
+    // An alias may still use it.
+    if (authorizer != null && !_authorizers.containsValue(authorizer)) {
+      await authorizer.close();
+    }
+  });
 
   /// Makes [alias] another name for [realm].
-  Future<void> addAlias(String realm, String alias) async {
+  Future<void> addAlias(String realm, String alias) => _change([realm, alias], () async {
     await request("realm_alias", {"realm": realm, "alias": alias});
+    if (_authorizers[realm] case final authorizer?) {
+      _authorizers[alias] = authorizer;
+    }
+  });
+
+  /// Adds a role to [realm] that may do only what [permissions] list.
+  Future<void> addRole(String realm, String name, List<Permission> permissions) async {
+    await request("role_add", {"realm": realm, "name": name, "permissions": permissionFields(permissions)});
+  }
+
+  Future<bool> hasRole(String realm, String name) async =>
+      (await request("role_has", {"realm": realm, "name": name}))! as bool;
+
+  /// Removes a role. Its sessions keep the subscriptions and registrations they already have.
+  Future<void> removeRole(String realm, String name) async {
+    await request("role_remove", {"realm": realm, "name": name});
   }
 
   /// Connects a session in this process, without opening a port.
@@ -100,7 +189,13 @@ class Router extends NativeTransportResource {
     final started = Completer<void>();
     _starting.add(started.future);
     try {
-      final response = fields(await request("listen", {"address": address, "transport": transport}));
+      final response = fields(
+        await request("listen", {
+          "address": address,
+          "transport": transport,
+          if (_authenticator != null) "server_auth": {"methods": _methods, "callback": _authenticator.handle},
+        }),
+      );
       final listener = RouterListener._(response, this);
       if (_closing != null) {
         await listener.close();
@@ -118,6 +213,8 @@ class Router extends NativeTransportResource {
   Future<void> close() => _closing ??= () async {
     await super.close();
     await Future.wait([
+      if (_authenticator != null) _authenticator.close(),
+      for (final authorizer in _authorizers.values) authorizer.close(),
       ..._starting,
       for (final listener in _openListeners)
         if (listener._router == this) listener.close(),
