@@ -135,24 +135,24 @@ class Transfers:
         self._sources: list[ReadStream] = []
         self._streams: list[RPCStream] = []
 
-    def start(self, args):
+    def start(self, args, path):
         """Start sending each source in args, and return args with the references that replace them."""
         offers = []
         try:
             self._claim(args)
             for _ in self._sources:
-                offers.append(bridge.execute("rpc_stream_offer", handle=self._session._handle))
+                offers.append(bridge.execute("rpc_stream_offer", handle=path))
             return self._send(args, offers)
         except BaseException:
             _close_all(self._abandon(offers, args))
             raise
 
-    async def start_async(self, args):
+    async def start_async(self, args, path):
         offers = []
         try:
             self._claim(args)
             for _ in self._sources:
-                offers.append(await bridge.execute_async("rpc_stream_offer", handle=self._session._handle))
+                offers.append(await bridge.execute_async("rpc_stream_offer", handle=path))
             return self._send(args, offers)
         except BaseException:
             await _close_all_async(self._abandon(offers, args))

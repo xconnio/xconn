@@ -298,6 +298,11 @@ async with stream:
     await call
 ```
 
+If the session uses [direct connections](direct-edge-connections.md#python), name the
+procedure: `offer_stream("app.shell")` offers the stream on the path that the call would
+use. Without it, the stream and its call stay on the hub connection, which fails if that
+is a plain WebSocket.
+
 ## Ownership
 
 - `ReadStream` takes an `io.ReadCloser`; `DuplexStream` takes an

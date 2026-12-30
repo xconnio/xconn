@@ -150,6 +150,85 @@ running, each call first asks it for a path, which is one more native round trip
 and a call carrying a pinned reference skips that step. Do not rely on submission
 order between calls made without awaiting each other.
 
+## Python
+
+Direct paths are opt-in. Without `direct`, every call goes through the hub. Pass a
+`DirectConfig` in the client's `TransportConfig`:
+
+=== "Python"
+
+    ```python title="direct.py"
+    import time
+
+    from xconn import Client, DirectConfig, TransportConfig
+
+    config = TransportConfig(direct=DirectConfig())
+    with Client(config=config).connect("xconn://localhost:8080", "realm1") as session:
+        for _ in range(3):
+            result = session.call("com.example.echo").arg("hello").send()
+            print(session.path.value, result.args)
+            if session.direct_error:
+                print("no direct connection:", session.direct_error)
+            time.sleep(1)
+    ```
+
+=== "Python (asyncio)"
+
+    ```python title="direct.py"
+    import asyncio
+
+    from xconn import AsyncClient, DirectConfig, TransportConfig
+
+
+    async def main():
+        config = TransportConfig(direct=DirectConfig())
+        async with await AsyncClient(config=config).connect("xconn://localhost:8080", "realm1") as session:
+            for _ in range(3):
+                result = await session.call("com.example.echo").arg("hello")
+                print(session.path.value, result.args)
+                if session.direct_error:
+                    print("no direct connection:", session.direct_error)
+                await asyncio.sleep(1)
+
+
+    asyncio.run(main())
+    ```
+
+To try it, start the [local router and its echo procedure](router.md), then run
+`python direct.py`. It prints `routed ['hello']` three times, and after the first attempt
+also why there is no direct connection, because no edge router is exposed there. With an
+edge that serves the same procedure, such as the [Go edge](#go), `routed` changes to
+`direct`. Python programs cannot expose an edge themselves.
+
+`DirectConfig` accepts:
+
+| Setting | Default |
+| --- | --- |
+| `authenticator` | The client's authenticator. The edge router authenticates separately. |
+| `serializer` | The client's serializer. |
+| `ice_servers` | Google's public STUN server. Pass `[]` for none, or a list such as `[{"urls": ["stun:stun.example.com:3478"]}]`. |
+| `connect_timeout` | 20 seconds for each attempt. |
+| `retry_interval` | 1 second before the first retry, doubled after each failure up to 30 seconds. The highest value is 30. |
+
+`session.path` is `ConnectionPath.ROUTED`, `DIRECT` or `CLOSED`. `session.direct_error`
+is the reason the last attempt failed, or `None` once one succeeds. If the settings are
+invalid, the session stays routed and `direct_error` says why.
+
+Each call and `stream()` call selects a path once, when it starts, and fails if that path
+is lost. A [byte stream](byte-streams.md#python) passed with `ReadStream` uses the path of its
+call. For a two-way stream, name the procedure: `session.offer_stream("app.shell")` offers it
+on the path that a call to `app.shell` would use, and the call that passes the reference
+follows it, also from a keyword argument or a nested list or dict. Pass the reference
+itself, as a copy of it loses its path. A reference works
+only on the session that offered it, and all references in one call must have been offered on
+the same path.
+
+If the hub connection is lost first, calls continue on the direct connection, but
+publications and other hub operations fail. The session ends once both are lost.
+
+`direct` applies to `Client.connect` and `AsyncClient.connect`. Sessions from
+`xconn.webrtc` and `Router.connect` ignore it.
+
 ## JavaScript
 
 In browsers, `ManagedPeer` borrows an open hub session, and `sessionFor(procedure)`
@@ -180,7 +259,7 @@ selects the session for each new operation. See the
   direct session's disconnection resets the backoff.
 - Existing hub operations continue during an upgrade. Interrupted direct calls and
   streams fail; they are never replayed or resumed through the hub.
-- `Session.History` in Go and `Session.history` in Dart read from the hub, which has
+- `Session.History` in Go and `Session.history` in Dart and Python read from the hub, which has
   the published events. In JavaScript, use `peer.hub.history`.
 - Subscriptions, registrations and publications stay on the original hub session.
   Calls under `wamp.` and `io.xconn.peer.` also stay there, preserving meta-session
@@ -195,7 +274,7 @@ selects the session for each new operation. See the
 ## Realm-scoped signaling
 
 Each name has its own signaling procedures and topics in the hub realm.
-The managed Go, Dart and JavaScript clients use the name `edge`. For a Rust
+The managed Go, Dart, Python and JavaScript clients use the name `edge`. For a Rust
 peer named `alice`, the hub routes these procedures.
 
 ```text

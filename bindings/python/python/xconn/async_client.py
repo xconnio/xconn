@@ -10,6 +10,7 @@ from typing import Any
 from xconn import serializers
 
 from . import _bridge as bridge
+from .direct import DirectPaths, DirectPeer, StreamReference
 from .discovery import AsyncDiscovery
 from .guard import GuardRequest, SubscriptionGuard
 from .history import HistoryRequest, historical_events
@@ -45,7 +46,7 @@ class Subscription:
         self._session._callbacks.pop(self._token, None)
 
 
-class AsyncSession:
+class AsyncSession(DirectPaths):
     def discovery(self, prefix):
         return AsyncDiscovery(self, prefix)
 
@@ -94,6 +95,8 @@ class AsyncSession:
         finally:
             close_all(self)
             self._callbacks.clear()
+            if self._direct is not None:
+                self._direct.close()
             for task in self._tasks:
                 task.cancel()
 
@@ -153,8 +156,10 @@ class AsyncSession:
                 return
 
             response = bridge.reply(response, progressive_input=bool(value.details.get("progress")))
+            if self._offered_path(response.get("args"), response.get("kwargs")) not in (None, self._handle):
+                raise ValueError("a result cannot carry a stream that was offered for a direct call")
             if has_sources(response.get("args")):
-                response["args"] = await transfers.start_async(response["args"])
+                response["args"] = await transfers.start_async(response["args"], self._handle)
         except asyncio.CancelledError:
             transfers.close()
             raise
@@ -213,22 +218,33 @@ class AsyncSession:
     async def _execute_probe(self, req: ProbeRequest):
         return await self._request("probe", uri=req.uri, kind=req.kind)
 
-    async def offer_stream(self) -> tuple[Any, AsyncRPCStream]:
-        """Return a reference to pass as an RPC argument or result, and this end of its byte stream."""
-        response = await self._request("rpc_stream_offer")
-        return response["reference"], AsyncRPCStream(response, self)
+    async def offer_stream(self, procedure: str | None = None) -> tuple[Any, AsyncRPCStream]:
+        """Return a reference to pass as an RPC argument or result, and this end of its byte stream.
 
-    async def _accept_stream(self, reference) -> AsyncRPCStream:
-        return AsyncRPCStream(await self._request("rpc_stream_accept", reference=reference), self)
+        With a procedure, the stream uses a direct connection if a call to it would.
+        """
+        path = self._handle if procedure is None else self._path_for(procedure)
+        response = await bridge.execute_async("rpc_stream_offer", handle=path)
+        return StreamReference(response["reference"], self._handle, path), AsyncRPCStream(response, self)
+
+    async def _accept_stream(self, reference, path=None) -> AsyncRPCStream:
+        response = await bridge.execute_async("rpc_stream_accept", handle=path or self._handle, reference=reference)
+        return AsyncRPCStream(response, self)
 
     async def _execute_call(self, req: CallRequest):
         transfers, args = Transfers(self), req.arguments
         try:
+            path = self._path_for(req.procedure, args, req.keyword_arguments)
             if has_sources(args):
-                args = await transfers.start_async(args)
+                args = await transfers.start_async(args, path)
             result = bridge.result(
-                await self._request(
-                    "call", uri=req.procedure, args=args, kwargs=req.keyword_arguments, options=req.request_options
+                await bridge.execute_async(
+                    "call",
+                    handle=path,
+                    uri=req.procedure,
+                    args=args,
+                    kwargs=req.keyword_arguments,
+                    options=req.request_options,
                 )
             )
         except Exception as error:
@@ -240,7 +256,7 @@ class AsyncSession:
             await close_sources_async(req.arguments, req.keyword_arguments)
         # The receiver took the end of a failed source for the end of its data.
         transfers.raise_error()
-        result._open_stream = self._accept_stream
+        result._open_stream = lambda reference: self._accept_stream(reference, path)
         return result
 
     async def _execute_register(self, req: RegisterRequest):
@@ -306,6 +322,9 @@ class AsyncSession:
         if self._host_callbacks is not None and self._base_session is not None and self._host_callbacks.claim_close():
             await self._base_session.close()
 
+        if self._direct is not None:
+            self._direct.close()
+
         await self._request("close")
 
         if self._reader is not asyncio.current_task():
@@ -323,6 +342,9 @@ class AsyncSession:
             return await self._base_session.transport.ping(timeout)
 
         return await self._request("ping", timeout=timeout)
+
+    def _connected(self):
+        return not self._reader.done()
 
     def _on_disconnect(self, callback):
         if callback is not None:
@@ -361,6 +383,9 @@ class AsyncClient:
             "ping_timeout": self.config.ping_timeout,
             **fields,
         }
+        direct = self.config.direct if method == "connect" else None
+        if direct is not None and direct.ice_servers is None:
+            fields["direct"] = {}  # Looks up the default server while the hub connection opens.
         callbacks = None
 
         try:
@@ -380,6 +405,9 @@ class AsyncClient:
                 callbacks = None
 
             session._on_disconnect(disconnect_callback)
+
+            if direct is not None:
+                session._direct = DirectPeer(session, direct, self.authenticator, self.serializer)
 
             if connect_callback is not None:
                 try:

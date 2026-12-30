@@ -17,6 +17,7 @@ from .app import App, Component, register, subscribe
 from .async_client import AsyncClient, AsyncSession
 from .call import AsyncCall, Call
 from .client import Client, Session, TransportPool, connect_anonymous
+from .direct import ConnectionPath
 from .discovery import AsyncDiscovery, Discovery, Endpoint
 from .exception import ApplicationError
 from .guard import SubscriptionGuard, SubscriptionGuardRequest
@@ -24,7 +25,7 @@ from .history import HistoricalEvent
 from .payload import PayloadError
 from .router import AsyncListener, AsyncRouter, Listener, Router
 from .rpc_streams import AsyncRPCStream, ReadStream, RPCStream
-from .types import Event, Invocation, Result
+from .types import DirectConfig, Event, Invocation, Result, TransportConfig
 from .utils import run
 
 __all__ = [
@@ -70,5 +71,8 @@ __all__ = [
     "RPCStream",
     "AsyncRPCStream",
     "Session",
+    "TransportConfig",
+    "DirectConfig",
+    "ConnectionPath",
     "connect_anonymous",
 ]
