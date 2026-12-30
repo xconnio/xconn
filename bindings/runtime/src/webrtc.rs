@@ -361,6 +361,15 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 .map_err(|e| e.to_string())?;
             plain(Value::UInt(event))
         }
+        "webrtc_buffered_wait" => {
+            let threshold =
+                usize::try_from(handle_field(&f, "threshold")?).map_err(|_| "invalid buffered threshold")?;
+            channel(handle_field(&f, "handle")?)?
+                .wait_drained(threshold)
+                .await
+                .map_err(|e| e.to_string())?;
+            plain(Value::Null)
+        }
         "webrtc_channel_failure" => plain(
             channel(handle_field(&f, "handle")?)?
                 .failure()

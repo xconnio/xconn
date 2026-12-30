@@ -49,6 +49,29 @@ class DataChannel(_Resource):
     def read_message(self):
         return self._request("webrtc_read_message")
 
+    def buffered_amount(self):
+        """Return how many sent bytes the peer has not acknowledged and SCTP has not abandoned yet."""
+        return self._request("webrtc_buffered_amount")
+
+    def wait_drained(self, threshold, *, timeout=None):
+        """Wait until at most threshold bytes are queued; raise RuntimeError if the channel closes first.
+
+        A timeout of None or 0 means no limit.
+        """
+        self._request("webrtc_buffered_wait", threshold=threshold, operation_timeout=timeout)
+
+    def wait_closed(self, *, timeout=None):
+        """Wait until either side closes the channel or it fails; return the failure reason if one is known.
+
+        A timeout of None or 0 means no limit.
+        """
+        try:
+            return self._request("webrtc_channel_failure", operation_timeout=timeout)
+        except RuntimeError:
+            # close() releases the handle, possibly while this call starts.
+            if self._handle:
+                raise
+
     def close(self):
         if self._handle:
             try:
@@ -78,6 +101,29 @@ class AsyncDataChannel(_AsyncResource):
 
     async def read_message(self):
         return await self._request("webrtc_read_message")
+
+    async def buffered_amount(self):
+        """Return how many sent bytes the peer has not acknowledged and SCTP has not abandoned yet."""
+        return await self._request("webrtc_buffered_amount")
+
+    async def wait_drained(self, threshold, *, timeout=None):
+        """Wait until at most threshold bytes are queued; raise RuntimeError if the channel closes first.
+
+        A timeout of None or 0 means no limit.
+        """
+        await self._request("webrtc_buffered_wait", threshold=threshold, operation_timeout=timeout)
+
+    async def wait_closed(self, *, timeout=None):
+        """Wait until either side closes the channel or it fails; return the failure reason if one is known.
+
+        A timeout of None or 0 means no limit.
+        """
+        try:
+            return await self._request("webrtc_channel_failure", operation_timeout=timeout)
+        except RuntimeError:
+            # close() releases the handle, possibly while this call starts.
+            if self._handle:
+                raise
 
     async def close(self):
         if self._handle:

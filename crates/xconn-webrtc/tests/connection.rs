@@ -74,6 +74,51 @@ async fn partially_reliable_channel_survives_a_slow_reader() {
     .unwrap();
 }
 
+// More packets than the receive queue holds must neither hide a close nor be lost to it.
+#[tokio::test]
+async fn a_close_is_seen_behind_unread_packets() {
+    for close_connection in [false, true] {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let sender = Connection::new(vec![]).await.unwrap();
+            let receiver = Connection::new(vec![]).await.unwrap();
+            let options = RTCDataChannelInit {
+                ordered: true,
+                max_retransmits: Some(10),
+                ..Default::default()
+            };
+            let local = sender.open_raw_channel("data", options).await.unwrap();
+            let answer = receiver.answer(sender.offer().await.unwrap()).await.unwrap();
+            sender.set_remote(answer).await.unwrap();
+            let remote = receiver.accept_channel().await.unwrap();
+            local.wait_open(Duration::from_secs(5)).await.unwrap();
+
+            for index in 0..200 {
+                local.send_packet(Bytes::from(vec![index])).await.unwrap();
+            }
+            local.wait_drained(0).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), remote.closed())
+                    .await
+                    .is_err()
+            );
+            if close_connection {
+                sender.close().await.unwrap();
+            } else {
+                local.close().await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(5), remote.closed())
+                .await
+                .expect("unread packets hid the close");
+            for index in 0..200 {
+                assert_eq!(remote.read_packet().await.unwrap(), vec![index]);
+            }
+            assert!(remote.read_packet().await.is_err());
+        })
+        .await
+        .unwrap();
+    }
+}
+
 // Dropping a channel without closing it closes it for the peer too.
 #[tokio::test]
 async fn dropping_a_channel_closes_it() {
@@ -83,6 +128,40 @@ async fn dropping_a_channel_closes_it() {
         tokio::time::timeout(Duration::from_secs(5), remote.closed())
             .await
             .expect("the peer sees the dropped channel close");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn drain_waits_finish_when_data_is_sent_and_fail_on_close() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (_a, b, local, remote) = pair().await;
+        let data = vec![42; 300 * 1024];
+        local.write_message(&data).await.unwrap();
+        local.wait_drained(0).await.unwrap();
+        assert_eq!(local.buffered_amount().await, 0);
+        assert_eq!(remote.read_message().await.unwrap(), data);
+        b.close().await.unwrap();
+        local.closed().await;
+        assert!(local.wait_drained(0).await.is_err());
+    })
+    .await
+    .unwrap();
+}
+
+// Any amount satisfies this threshold, so only the closed check can fail the wait.
+#[tokio::test]
+async fn drain_waits_fail_while_a_closing_channel_flushes() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (_a, _b, local, _remote) = pair().await;
+        local.write_message(&vec![42; 300 * 1024]).await.unwrap();
+        let (closed, drained) = tokio::join!(
+            local.close_gracefully(Duration::from_secs(10)),
+            local.wait_drained(usize::MAX)
+        );
+        closed.unwrap();
+        assert!(drained.is_err());
     })
     .await
     .unwrap();

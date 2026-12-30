@@ -5,7 +5,9 @@ use std::{fmt, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, watch};
 pub use webrtc;
 use webrtc::{
-    data_channel::{DataChannel as NativeChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState},
+    data_channel::{
+        DataChannel as NativeChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelMessage, RTCDataChannelState,
+    },
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
         RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
@@ -56,6 +58,26 @@ impl Assembler {
 pub struct Packet {
     pub data: Bytes,
     pub is_string: bool,
+}
+
+impl From<RTCDataChannelMessage> for Packet {
+    fn from(message: RTCDataChannelMessage) -> Self {
+        Self {
+            data: message.data.freeze(),
+            is_string: message.is_string,
+        }
+    }
+}
+
+/// Wait until the transport has closed a channel whose events are not being read.
+async fn native_closed(channel: &dyn NativeChannel) {
+    loop {
+        // Sleep first, so that a reader that keeps up costs nothing.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
+            return;
+        }
+    }
 }
 
 /// Owns all data-channel callbacks once, so negotiation cannot lose messages
@@ -159,6 +181,8 @@ impl DataChannel {
         runtime.spawn(async move {
             // Set when the loop ends with the channel still open, so it must be closed here.
             let mut close = false;
+            // The first packet that a full queue held back when the peer closed the channel.
+            let mut held = None;
             loop {
                 let event = tokio::select! {
                     _ = tx.closed() => {
@@ -173,14 +197,18 @@ impl DataChannel {
                         opened.send_replace(true);
                     }
                     Some(DataChannelEvent::OnMessage(message)) => {
-                        let packet = Packet {
-                            data: message.data.freeze(),
-                            is_string: message.is_string,
-                        };
+                        let packet = Packet::from(message);
                         if backpressure || partial_reliability {
                             tokio::select! {
                                 _ = closing.wait_for(|closed| *closed) => break,
-                                result = tx.send(packet) => if result.is_err() { break; },
+                                permit = tx.reserve() => match permit {
+                                    Ok(permit) => permit.send(packet),
+                                    Err(_) => break,
+                                },
+                                _ = native_closed(&*native) => {
+                                    held = Some(packet);
+                                    break;
+                                }
                             }
                         } else if tx.try_send(packet).is_err() {
                             errors.send_replace(Some("WebRTC receive queue overflow".into()));
@@ -207,10 +235,24 @@ impl DataChannel {
                 });
             }
             // The driver holds back every channel's events while one channel's go unread, so keep
-            // reading until this channel closes.
+            // reading until this channel closes. Readers still get what the peer sent before closing.
+            let mut unread = held.map(|packet| (tx, vec![packet]));
             while let Some(event) = native.poll().await {
-                if matches!(event, DataChannelEvent::OnClose) {
-                    break;
+                match event {
+                    DataChannelEvent::OnClose => break,
+                    DataChannelEvent::OnMessage(message) => {
+                        if let Some((_, packets)) = &mut unread {
+                            packets.push(message.into());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((tx, packets)) = unread {
+                for packet in packets {
+                    if tx.send(packet).await.is_err() {
+                        break;
+                    }
                 }
             }
         });
@@ -286,13 +328,9 @@ impl DataChannel {
             return Ok(packet);
         }
 
-        let mut incoming = self.incoming.lock().await;
-        let mut closed = self.closed.subscribe();
-        tokio::select! {
-            biased;
-            packet = incoming.recv() => packet.ok_or_else(|| self.read_error()),
-            _ = closed.wait_for(|v| *v) => Err(self.read_error()),
-        }
+        // Ends once the channel is closed and its last packet has been read.
+        let packet = self.incoming.lock().await.recv().await;
+        packet.ok_or_else(|| self.read_error())
     }
 
     fn read_error(&self) -> Error {
@@ -363,6 +401,33 @@ impl DataChannel {
         tokio::select! {
             value = events.wait_for(|value| *value != previous) => value.map(|value| *value).map_err(|_| Error("channel closed".into())),
             _ = closed.wait_for(|value| *value) => Err(Error("channel closed".into())),
+        }
+    }
+
+    /// Wait until at most `threshold` outgoing bytes are queued. Unlike the low-buffer
+    /// notification, each call has its own threshold. Closing the channel is an error.
+    pub async fn wait_drained(&self, threshold: usize) -> std::result::Result<(), Error> {
+        let mut closed = self.closed.subscribe();
+        let mut delay = Duration::from_millis(1);
+        loop {
+            let amount = self.channel.outstanding_bytes().await;
+            // Closing discards queued bytes, so check it before trusting the amount.
+            if *closed.borrow() {
+                return Err(self.read_error());
+            }
+            match amount {
+                Ok(amount) if amount <= threshold => return Ok(()),
+                Ok(_) => {}
+                Err(_) => return Err(self.read_error()),
+            }
+            // OnBufferedAmountLow does not fit: it has one threshold per channel, counts only
+            // packetized bytes and waits behind unread messages. Check soon, so that a fast link
+            // stays busy, then only as often as the low-buffer monitor.
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {},
+                _ = closed.wait_for(|value| *value) => {},
+            }
+            delay = (delay * 2).min(Duration::from_millis(10));
         }
     }
 
