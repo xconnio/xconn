@@ -40,6 +40,78 @@ void main() {
     });
   });
 
+  test("setters merge, and the last value of a repeated key wins", () async {
+    const shared = {"a": 1, "b": 1};
+    const expected = {"a": 1, "b": 2, "c": false};
+    Future<Result?> handler(Invocation _) async => null;
+
+    for (final options in [
+      CallRequest("test").option("a", 0).options(shared).option("b", 2).options({"c": false}).requestOptions,
+      PublishRequest("test").option("a", 0).options(shared).option("b", 2).options({"c": false}).requestOptions,
+      RegisterRequest(
+        "test",
+        handler,
+      ).option("a", 0).options(shared).option("b", 2).options({"c": false}).requestOptions,
+      SubscribeRequest(
+        "test",
+        (_) {},
+      ).option("a", 0).options(shared).option("b", 2).options({"c": false}).requestOptions,
+    ]) {
+      expect(options, expected);
+    }
+
+    // Helpers and options follow the same rule.
+    expect(
+      PublishRequest("test")
+          .acknowledge(true)
+          .discloseMe(false)
+          .options({"exclude_me": true, "disclose_me": true})
+          .excludeMe(false)
+          .requestOptions,
+      {"acknowledge": true, "exclude_me": false, "disclose_me": true},
+    );
+    expect(RegisterRequest("test", handler).prefix().options({"match": "wildcard"}).requestOptions, {
+      "match": "wildcard",
+    });
+  });
+
+  test("arguments keep their order", () async {
+    final session = await connect();
+    final event = Completer<Event>();
+    await session.register("echo", (inv) async => Result(args: inv.args, kwargs: inv.kwargs)).send();
+    await session.subscribe("events", event.complete).send();
+
+    final result = await session
+        .call("echo")
+        .arg("a")
+        .args(["b", "c"])
+        .args([])
+        .arg("d")
+        .kwarg("x", "0")
+        .kwargs({"x": "1", "y": "1"})
+        .kwarg("y", "2")
+        .kwargs({"z": false})
+        .send();
+    expect(result.args, ["a", "b", "c", "d"]);
+    expect(result.kwargs, {"x": "1", "y": "2", "z": false});
+
+    await session
+        .publish("events")
+        .arg("a")
+        .args(["b", "c"])
+        .args([])
+        .arg("d")
+        .kwarg("x", "0")
+        .kwargs({"x": "1", "y": "1"})
+        .kwarg("y", "2")
+        .kwargs({"z": false})
+        .excludeMe(false)
+        .send();
+    final received = await event.future.timeout(const Duration(seconds: 5));
+    expect(received.args, ["a", "b", "c", "d"]);
+    expect(received.kwargs, {"x": "1", "y": "2", "z": false});
+  });
+
   test("a publisher controls self-delivery and disclosure", () async {
     final session = await connect();
     final other = await connect();
