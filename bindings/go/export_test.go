@@ -20,6 +20,18 @@ func DeliverProbes(ctx context.Context, latest <-chan bool, handler func(bool)) 
 	deliverProbes(ctx, latest, handler)
 }
 
+// DecodeGuardRequest reads the subscription that a guard is asked about.
+func DecodeGuardRequest(invocation *Invocation) (SubscriptionGuardRequest, error) {
+	return decodeGuardRequest(invocation)
+}
+
+// Handlers counts the handlers a session keeps.
+func Handlers(s *Session) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.callbacks)
+}
+
 // CachedPeerSessions observes adapter allocation without opening a direct view.
 func CachedPeerSessions(s *Session) int {
 	if s.peer == nil {

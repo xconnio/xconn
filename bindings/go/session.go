@@ -105,6 +105,7 @@ func (s *Session) events(ctx context.Context) {
 		for _, pending := range s.invocations {
 			pending.cancel()
 		}
+		clear(s.callbacks)
 	}()
 
 	for {
