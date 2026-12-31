@@ -98,7 +98,7 @@ struct Addresses {
 }
 
 /// Whether `MIN_INTERVAL` has passed since `last`. Records `now` if so.
-fn due(last: &mut Option<Instant>, now: Instant) -> bool {
+pub(super) fn due(last: &mut Option<Instant>, now: Instant) -> bool {
     let due = last.is_none_or(|last| now.saturating_duration_since(last) >= MIN_INTERVAL);
     if due {
         *last = Some(now);
@@ -106,8 +106,8 @@ fn due(last: &mut Option<Instant>, now: Instant) -> bool {
     due
 }
 
-/// A client usually controls a whole IPv6 /64 network, so its addresses share a bucket.
-fn client_network(ip: IpAddr) -> IpAddr {
+/// A client usually controls a whole IPv6 /64 network, so its addresses count as one.
+pub(super) fn client_network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64)).into(),
         ip => ip,

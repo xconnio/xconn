@@ -94,6 +94,8 @@ impl ClusterFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClientsFile {
+    max_connections: Option<usize>,
+    max_connections_per_ip: Option<usize>,
     max_pending_handshakes: Option<usize>,
     max_queued_bytes: Option<usize>,
     write_deadline_secs: Option<u64>,
@@ -114,6 +116,9 @@ const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 /// Limits for listener handshakes and established clients.
 #[derive(Debug, PartialEq)]
 struct ClientLimits {
+    /// Open connections, in total and for each IP address.
+    max_connections: Option<usize>,
+    max_connections_per_ip: Option<usize>,
     max_pending_handshakes: usize,
     max_queued_bytes: usize,
     write_deadline: Duration,
@@ -130,6 +135,8 @@ struct ClientLimits {
 impl ClientLimits {
     fn from_file(file: Option<ClientsFile>) -> Result<Self> {
         let file = file.unwrap_or(ClientsFile {
+            max_connections: None,
+            max_connections_per_ip: None,
             max_pending_handshakes: None,
             max_queued_bytes: None,
             write_deadline_secs: None,
@@ -154,6 +161,8 @@ impl ClientLimits {
             }
         };
         let limits = Self {
+            max_connections: file.max_connections,
+            max_connections_per_ip: file.max_connections_per_ip,
             max_pending_handshakes: file
                 .max_pending_handshakes
                 .unwrap_or(xconn::server::MAX_PENDING_HANDSHAKES),
@@ -181,7 +190,12 @@ impl ClientLimits {
             )
             .into());
         }
-        if limits.max_queued_bytes == 0 || limits.write_deadline.is_zero() || limits.ping_timeout.is_zero() {
+        if limits.max_connections == Some(0)
+            || limits.max_connections_per_ip == Some(0)
+            || limits.max_queued_bytes == 0
+            || limits.write_deadline.is_zero()
+            || limits.ping_timeout.is_zero()
+        {
             return Err("clients: every limit but ping_interval_secs must be positive".into());
         }
         Ok(limits)
@@ -991,6 +1005,12 @@ impl Config {
         if !limits.ping_interval.is_zero() {
             router = router.with_keepalive(limits.ping_interval, limits.ping_timeout)?;
         }
+        if let Some(limit) = limits.max_connections {
+            router = router.with_max_connections(limit)?;
+        }
+        if let Some(limit) = limits.max_connections_per_ip {
+            router = router.with_max_connections_per_ip(limit)?;
+        }
         if let Some((per_second, burst)) = limits.message_rate {
             router = router.with_message_rate_limit(per_second, burst)?;
         }
@@ -1563,6 +1583,8 @@ mod tests {
         assert_eq!(
             defaults,
             ClientLimits {
+                max_connections: None,
+                max_connections_per_ip: None,
                 max_pending_handshakes: 1024,
                 max_queued_bytes: 16 * 1024 * 1024,
                 write_deadline: Duration::from_secs(10),
@@ -1576,13 +1598,15 @@ mod tests {
 
         let set = sample.replace(
             "# clients:\n#   max_queued_bytes: 16777216\n#   write_deadline_secs: 10\n#   ping_interval_secs: 30\n#   ping_timeout_secs: 10",
-            "clients:\n  max_pending_handshakes: 32\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
+            "clients:\n  max_connections: 100\n  max_connections_per_ip: 5\n  max_pending_handshakes: 32\n  max_queued_bytes: 1024\n  write_deadline_secs: 3\n  ping_interval_secs: 5\n  ping_timeout_secs: 2",
         );
         let config = parse(&set).unwrap();
         assert_eq!(config.router(Router::new()).unwrap().0.max_pending_handshakes(), 32);
         assert_eq!(
             config.client_limits,
             ClientLimits {
+                max_connections: Some(100),
+                max_connections_per_ip: Some(5),
                 max_pending_handshakes: 32,
                 max_queued_bytes: 1024,
                 write_deadline: Duration::from_secs(3),
@@ -1600,6 +1624,10 @@ mod tests {
                 &format!("max_pending_handshakes: {limit}"),
             );
             assert!(parse(&invalid).is_err());
+        }
+        for limit in ["max_connections: 100", "max_connections_per_ip: 5"] {
+            let zero = format!("{}: 0", limit.split(':').next().unwrap());
+            assert!(parse(&set.replace(limit, &zero)).is_err());
         }
         let off = sample
             .replace("#   ping_interval_secs: 30", "  ping_interval_secs: 0")

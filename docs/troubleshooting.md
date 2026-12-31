@@ -116,7 +116,8 @@ missed keepalive reply can also close a connection. Compare the [client limits](
 with the [router's behavior](slow-consumers.md) before raising a limit.
 
 If new connections are refused while others keep working, look for a warning
-that an address exceeded the [connection rate](router-settings.md#connection-rate).
+that an address exceeded the [connection rate](router-settings.md#connection-rate),
+or that it or the router has too many [open connections](router-settings.md#open-connections).
 Clients behind one NAT or proxy share an allowance.
 
 If joining fails with `io.xconn.error.authentication_rate_limit_exceeded`, the

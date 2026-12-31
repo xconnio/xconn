@@ -1,5 +1,5 @@
 //! Large UDP buffers reduce packet loss under load on QUIC connections.
-use crate::router::Router;
+use crate::router::{ConnectionSlot, Router};
 use quinn::{AsyncUdpSocket, UdpPoller, udp};
 use std::{
     io,
@@ -108,19 +108,16 @@ pub(crate) fn listener(addr: SocketAddr, server: quinn::ServerConfig) -> io::Res
     Ok((endpoint, port))
 }
 
-/// The next connection within the router's connection rate limit. While there is one, clients first
+/// The next connection within the router's connection limits. While there are any, clients first
 /// prove that they own their address, so a forged one cannot use up the allowance of another client.
-pub(crate) async fn accept(endpoint: &quinn::Endpoint, router: &Router) -> Option<quinn::Incoming> {
+pub(crate) async fn accept(endpoint: &quinn::Endpoint, router: &Router) -> Option<(quinn::Incoming, ConnectionSlot)> {
     loop {
         let incoming = endpoint.accept().await?;
-        if !router.limits_connections() {
-            return Some(incoming);
-        }
-        if !incoming.remote_address_validated() {
+        if router.limits_connections() && !incoming.remote_address_validated() {
             // The client connects again with proof, and is charged then.
             let _ = incoming.retry();
-        } else if router.allow_connection(incoming.remote_address().ip()) {
-            return Some(incoming);
+        } else if let Some(slot) = router.admit_connection(Some(incoming.remote_address().ip())) {
+            return Some((incoming, slot));
         } else {
             incoming.refuse();
         }

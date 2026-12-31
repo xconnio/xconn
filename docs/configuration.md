@@ -67,8 +67,9 @@ authentication and realm resolution. For Yamux it covers connection setup,
 including TLS when enabled. Individual Yamux streams use their own handshake
 path. The CLI applies the same handshake limit to Unix sockets.
 
-Established connections do not consume handshake slots. The CLI imposes
-no fixed limit on live connections, so size the process file descriptor limit
+Established connections do not consume handshake slots. To limit them as well,
+set [`max_connections` or `max_connections_per_ip`](router-settings.md#open-connections).
+Both are unlimited by default, so size the process file descriptor limit
 and available memory for the expected number of clients.
 
 For established clients, see [queue limits and timeouts](slow-consumers.md).

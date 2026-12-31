@@ -100,6 +100,8 @@ All fields under `clients` are optional positive integers. Only
 
 | Field | Default | Effect |
 | --- | ---: | --- |
+| `max_connections` | unlimited | [Open connections](#open-connections) on the whole router. |
+| `max_connections_per_ip` | unlimited | [Open connections](#open-connections) from each IP address. |
 | `max_pending_handshakes` | 1024 | Concurrent [handshakes per TCP or Unix listener](configuration.md#connection-bursts). |
 | `max_queued_bytes` | 16777216 | Outgoing queue budget in bytes per network client. A separate 65,536-message limit also applies. |
 | `write_deadline_secs` | 10 | Disconnect a client if a write blocks longer than this. |
@@ -145,6 +147,61 @@ user. Reconnecting starts a full one. In-process sessions are exempt. Set the
 burst above the largest group of messages a client sends together, such as the
 subscriptions and registrations it makes on connecting.
 
+### Open connections
+
+Limit how many connections are open at once, so clients cannot use up the
+router's memory and file descriptors by opening connections slowly and keeping
+them:
+
+```yaml
+clients:
+  max_connections: 10000
+  max_connections_per_ip: 100
+```
+
+Set `max_connections_per_ip` whenever you set `max_connections`. Otherwise a
+single client can take every connection and lock everyone else out. In Rust, use
+`Router::new().with_max_connections(10000)?.with_max_connections_per_ip(100)?`.
+A custom listener calls `Router::admit_connection` and keeps the returned slot
+until the connection closes.
+
+A connection counts from the moment the router accepts it until it closes, so
+[pending handshakes](configuration.md#connection-bursts) count too. All
+listeners of the router share both limits. A connection that carries several
+sessions counts once, and still counts after some of them end.
+
+| Transport | `max_connections` | `max_connections_per_ip` |
+| --- | --- | --- |
+| WebSocket, RawSocket and Yamux over TCP | Counts | Counts |
+| QUIC and WebTransport | Counts | Counts |
+| Unix sockets | Counts | Exempt |
+| In-process sessions and WebRTC | Exempt | Exempt |
+
+Links between cluster nodes and the `cert_hash_address` server do not count.
+
+At a limit, the router refuses new connections as it does for the
+[connection rate](#connection-rate), and open ones are not affected. Refused
+connections still use up the connection rate. QUIC and WebTransport clients
+first prove that they own their address, which usually adds one round trip.
+Refusals are logged as warnings, at most one per second.
+
+A client that disappears without closing its connection keeps counting until
+the router notices. For WebSocket and RawSocket, this takes up to
+`ping_interval_secs` plus `ping_timeout_secs`. If pings are disabled, it can
+take much longer. QUIC and WebTransport connections time out after about 30
+seconds. The router closes a Yamux connection 30 seconds after its last session
+ends, or 30 seconds after connecting if the client opens none. A client that
+disappears during a Yamux session therefore counts for up to the ping interval
+and timeout plus 30 seconds.
+
+Clients behind one NAT or reverse proxy [share an address](#shared-addresses).
+A client that moves to another network keeps counting for the address it
+connected from. Keep `max_connections` below the file descriptor limit of the
+process, which also covers listeners, files and cluster links.
+
+Each WebTransport listener also has a fixed limit of 1,024 connections. If it
+shares its port with QUIC, the QUIC connections count towards it.
+
 ### Connection rate
 
 Limit how often each IP address can connect so a client that keeps opening and
@@ -157,7 +214,7 @@ clients:
 ```
 
 In Rust, use `Router::new().with_connection_rate_limit(20, 40)?`. A custom
-listener calls `Router::allow_connection` once for each connection it accepts.
+listener calls `Router::admit_connection` once for each connection it accepts.
 
 An address can open 40 connections at once. Its allowance then refills
 continuously, one connection every 50 ms, up to 40. All listeners of the router
