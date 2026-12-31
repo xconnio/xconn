@@ -1,13 +1,14 @@
 import type { MultiplexedStreams } from "./rpc-streams.js";
 import { Discovery } from "./discovery.js";
+import { type HistoricalEvent, historicalEvents, HistoryRequest } from "./history.js";
 import { Probe } from "./probe.js";
 import { Call } from "./call.js";
 import type { StreamOptions } from "./call.js";
 import { CallRequest, PublishRequest, RegisterRequest, SubscribeRequest, type RequestOperations } from "./requests.js";
 import { getNative } from "./native.js";
 import { Code, URI } from "./constants.js";
-import { makeMessage, inspectMessage } from "./message.js";
-import type { Dictionary, WireMessage } from "./message.js";
+import { makeMessage, inspectHistory, inspectMessage } from "./message.js";
+import type { Dictionary, Message, WireMessage } from "./message.js";
 import { ApplicationError, ProtocolError } from "./exception.js";
 import { BaseSession, Result, Invocation, Event, Registration, Subscription } from "./types.js";
 import type { CallControl, InvocationHandler, EventHandler } from "./types.js";
@@ -18,6 +19,7 @@ interface RequestControl extends CallControl {
     opened?: (id: number) => void;
     sent?: () => void;
     offerProgress?: (result: Result) => void;
+    history?: boolean;
 }
 
 interface Pending {
@@ -29,6 +31,7 @@ interface Pending {
     cleanup: () => void;
     offerProgress?: (result: Result) => void;
     progressRequested: boolean;
+    history?: boolean;
 }
 
 interface Registered {
@@ -73,6 +76,7 @@ export class Session {
         stream: this.#openStream.bind(this),
         publish: this.#executePublish.bind(this),
         watchProbe: this.#watchProbe.bind(this),
+        history: this.#readHistory.bind(this),
         report: this.report.bind(this),
         register: this.#executeRegister.bind(this),
         subscribe: this.#executeSubscribe.bind(this),
@@ -120,6 +124,11 @@ export class Session {
 
     subscribe(topic: string, handler: EventHandler): SubscribeRequest {
         return new SubscribeRequest(this.#requestOperations, topic, handler);
+    }
+
+    /** Prepare a read of a topic's event history. It needs no subscription. */
+    history(topic: string): HistoryRequest {
+        return new HistoryRequest(this.#requestOperations, topic);
     }
 
     /** Check, wait for or watch the callees of a procedure or the subscribers of a topic. */
@@ -239,6 +248,7 @@ export class Session {
                 cleanup,
                 offerProgress: control.offerProgress,
                 progressRequested: fields.options?.receive_progress === true,
+                history: control.history,
             });
             control.opened?.(id);
             control.signal?.addEventListener("abort", abort, { once: true });
@@ -353,6 +363,16 @@ export class Session {
                 throw new ProtocolError("The router ended the probe");
             },
             { ...control, offerProgress: onResult },
+        );
+    }
+
+    async #readHistory(topic: string, filters: Dictionary): Promise<HistoricalEvent[]> {
+        return this.request(
+            Code.CALL,
+            Code.RESULT,
+            { procedure: "io.xconn.history", args: [topic], kwargs: filters, options: {} },
+            (fields) => historicalEvents(fields.history),
+            { history: true },
         );
     }
 
@@ -475,7 +495,7 @@ export class Session {
     private async receiveLoop(): Promise<void> {
         try {
             while (!this.closed) {
-                const message = inspectMessage(this.base.serializer().deserialize(await this.base.receive()));
+                const message = this.inspect(this.base.serializer().deserialize(await this.base.receive()));
 
                 if (!this.closed) {
                     this.receive(message);
@@ -484,6 +504,12 @@ export class Session {
         } catch (error) {
             this.finish(error instanceof Error ? error.message : String(error), error);
         }
+    }
+
+    private inspect(message: Message): WireMessage {
+        const [code, id] = message.marshal();
+        const history = Number(code) === Code.RESULT && this.pending.get(Number(id))?.history;
+        return history ? inspectHistory(message) : inspectMessage(message);
     }
 
     private receive(message: WireMessage): void {

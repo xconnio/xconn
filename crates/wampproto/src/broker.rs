@@ -573,8 +573,6 @@ impl Broker {
         );
 
         let now = OffsetDateTime::now_utc();
-        let format =
-            time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
         // An event whose payload cannot be decoded, such as one in an opaque payload serializer, is left out.
         let eligible = |e: &StoredEvent| {
             from_time.is_none_or(|t| e.timestamp >= t)
@@ -595,7 +593,10 @@ impl Broker {
         let to_event = |e: &StoredEvent| {
             let (args, kwargs) = e.payload.to_parts().ok()?;
             let mut event = HashMap::from([
-                ("timestamp".into(), Value::Str(e.timestamp.format(format).ok()?)),
+                (
+                    "timestamp".into(),
+                    Value::Str(crate::history::format_timestamp(e.timestamp)?),
+                ),
                 ("publication".into(), Value::Int(e.publication)),
             ]);
             let mut details = HashMap::new();

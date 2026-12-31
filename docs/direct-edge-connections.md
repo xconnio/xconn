@@ -181,11 +181,11 @@ selects the session for each new operation. See the
 - Existing hub operations continue during an upgrade. Interrupted direct calls and
   streams fail; they are never replayed or resumed through the hub.
 - `Session.History` in Go and `Session.history` in Dart read from the hub, which has
-  the published events.
+  the published events. In JavaScript, use `peer.hub.history`.
 - Subscriptions, registrations and publications stay on the original hub session.
   Calls under `wamp.` and `io.xconn.peer.` also stay there, preserving meta-session
-  identity and signaling ownership, as does `io.xconn.probe`, which the hub's
-  router answers. Other calls select a path once.
+  identity and signaling ownership, as do `io.xconn.probe` and `io.xconn.history`,
+  which the hub's router answers. Other calls select a path once.
 - Existing explicit WebRTC constructors and in-process sessions retain their
   lower-level ownership; they do not recursively start another manager.
 - Byte-stream fallback requires a stream-capable hub path, such as QUIC or Yamux.

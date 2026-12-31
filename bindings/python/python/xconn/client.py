@@ -10,6 +10,7 @@ from xconn import serializers
 
 from . import _bridge as bridge
 from .discovery import Discovery
+from .history import HistoryRequest, historical_events
 from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
 from .types import Event, Invocation, SessionDetails, TransportConfig
@@ -210,6 +211,13 @@ class Session:
     def probe(self, uri: str) -> Probe:
         """Check, wait for or watch the callees of a procedure or the subscribers of a topic."""
         return Probe(uri, session=self)
+
+    def history(self, topic: str) -> HistoryRequest:
+        """Prepare a read of a topic's event history. It needs no subscription."""
+        return HistoryRequest(topic, session=self)
+
+    def _execute_history(self, req: HistoryRequest):
+        return historical_events(self._request("history", uri=req.topic, kwargs=req._filters))
 
     def _execute_probe(self, req: ProbeRequest):
         return self._request("probe", uri=req.uri, kind=req.kind)

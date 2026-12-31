@@ -8,6 +8,7 @@ use wampproto::{
     authenticators::{
         anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, ticket::TicketAuthenticator,
     },
+    history::HistoricalEvent,
     idgen::SessionScopeIDGenerator,
     joiner::Joiner,
     messages::{
@@ -152,6 +153,25 @@ pub fn make_message(code: u32, value: JsValue) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn inspect_message(wire: JsValue) -> Result<JsValue, JsValue> {
     describe(parse(wire)?.as_ref())
+}
+
+/// Inspect a RESULT and decode its event history into the field `history`, null if it is malformed.
+#[wasm_bindgen]
+pub fn inspect_history(wire: JsValue) -> Result<JsValue, JsValue> {
+    let mut wire: Vec<Value> = serde_wasm_bindgen::from_value(wire).map_err(error)?;
+    let args = match (wire.len() > 3).then(|| wire.drain(3..).next()).flatten() {
+        Some(Value::List(args)) => Some(args),
+        _ => None,
+    };
+    normalize_ids(&mut wire);
+    let message = describe(to_message(wire).map_err(error)?.as_ref())?;
+    let history = match HistoricalEvent::from_result(args) {
+        Ok(events) => Value::List(events.into_iter().map(Value::from).collect()),
+        Err(_) => Value::Null,
+    };
+    let fields = js_sys::Reflect::get(&message, &"fields".into())?;
+    js_sys::Reflect::set(&fields, &"history".into(), &to_js(&history)?)?;
+    Ok(message)
 }
 
 #[wasm_bindgen]

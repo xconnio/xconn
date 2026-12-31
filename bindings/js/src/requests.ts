@@ -1,4 +1,5 @@
 import type { Call, StreamOptions } from "./call.js";
+import type { HistoricalEvent } from "./history.js";
 import { ProtocolError } from "./exception.js";
 import { timeoutValue } from "./util.js";
 import type { Dictionary } from "./message.js";
@@ -23,6 +24,7 @@ export interface RequestOperations {
     publish(topic: string, args: unknown[], kwargs: Dictionary, options: Dictionary): Promise<void | null>;
     /** Open a watching probe. Settles only when it ends, always with an error. */
     watchProbe(args: unknown[], onResult: (result: Result) => void, control: CallControl): Promise<never>;
+    history(topic: string, filters: Dictionary): Promise<HistoricalEvent[]>;
     report(error: unknown): void;
     register(procedure: string, handler: InvocationHandler, options: Dictionary): Promise<Registration>;
     subscribe(topic: string, handler: EventHandler, options: Dictionary, sent?: () => void): Promise<Subscription>;

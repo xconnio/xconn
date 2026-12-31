@@ -1,7 +1,7 @@
 import contextlib
 
 from . import _native
-from .exception import ApplicationError
+from .exception import ApplicationError, ProtocolError
 from .types import Result
 
 
@@ -9,6 +9,9 @@ def checked(response):
     if isinstance(response, dict) and response.get("error"):
         error = response["error"]
         raise ApplicationError(error["uri"], *(error["args"] or ()), **(error["kwargs"] or {}))
+
+    if isinstance(response, dict) and "protocol_error" in response:
+        raise ProtocolError(response["protocol_error"])
 
     return response
 
