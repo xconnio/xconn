@@ -78,12 +78,33 @@ pub(crate) fn client(addr: SocketAddr) -> io::Result<quinn::Endpoint> {
     quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, runtime)
 }
 
+/// Random connection IDs of 64 bits. Quinn's default ones have 24 random bits, and it does not check
+/// that the one in a Retry is unused, so a new client could be taken for an open connection.
+struct ConnectionIds;
+
+impl quinn::ConnectionIdGenerator for ConnectionIds {
+    fn generate_cid(&mut self) -> quinn::ConnectionId {
+        let mut id = [0; 8];
+        getrandom::fill(&mut id).expect("the system has no random numbers");
+        quinn::ConnectionId::new(&id)
+    }
+
+    fn cid_len(&self) -> usize {
+        8
+    }
+
+    fn cid_lifetime(&self) -> Option<Duration> {
+        None
+    }
+}
+
 /// An endpoint whose port the caller can free while closed connections still drain.
 pub(crate) fn listener(addr: SocketAddr, server: quinn::ServerConfig) -> io::Result<(quinn::Endpoint, Port)> {
     let (socket, runtime) = open(addr, true)?;
     let (socket, port) = lend(runtime.wrap_udp_socket(socket)?);
-    let endpoint =
-        quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), Some(server), socket, runtime)?;
+    let mut config = quinn::EndpointConfig::default();
+    config.cid_generator(|| Box::new(ConnectionIds));
+    let endpoint = quinn::Endpoint::new_with_abstract_socket(config, Some(server), socket, runtime)?;
     Ok((endpoint, port))
 }
 
@@ -268,6 +289,13 @@ mod tests {
         reference.set_send_buffer_size(4096).unwrap();
         let capped: Vec<_> = super::capped(&socket).into_iter().map(|(name, _, _)| name).collect();
         assert_eq!(capped, ["receive", "send"]);
+    }
+
+    #[test]
+    fn connection_ids_do_not_repeat() {
+        use quinn::ConnectionIdGenerator;
+        let ids: std::collections::HashSet<_> = (0..100_000).map(|_| ConnectionIds.generate_cid()).collect();
+        assert_eq!(ids.len(), 100_000);
     }
 
     /// A socket that stops being writable on request and counts the pollers made for it.
