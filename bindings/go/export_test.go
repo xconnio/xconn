@@ -9,9 +9,6 @@ func RealmPolicyDone(r *Router, name string) <-chan struct{} {
 	return r.policies[name].callbacks.done
 }
 
-// DecodeHistory reads the events of an event history result.
-func DecodeHistory(result *Result) ([]HistoricalEvent, error) { return decodeHistory(result) }
-
 // DecodeProbe reads the answer of a probe result.
 func DecodeProbe(result *Result) (bool, error) { return decodeProbe(result) }
 

@@ -3,6 +3,8 @@ package xconn_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,17 +185,92 @@ func TestHistoryErrors(t *testing.T) {
 	require.Len(t, response.Events, 1)
 }
 
-func TestHistoryRejectsMalformedResults(t *testing.T) {
-	for name, args := range map[string][]any{
-		"no arguments":   {},
-		"extra argument": {[]any{}, 1},
-		"not a list":     {1},
-		"not an event":   {[]any{1}},
+// answeringBase answers every call with the same arguments, and the goodbye.
+type answeringBase struct {
+	xconn.BaseSession
+	args    any
+	replies chan []byte
+}
+
+func (b *answeringBase) Read() ([]byte, error) {
+	if reply, ok := <-b.replies; ok {
+		return reply, nil
+	}
+	return nil, io.EOF
+}
+
+func (b *answeringBase) Write(data []byte) error {
+	var message []any
+	if err := json.Unmarshal(data, &message); err != nil {
+		return err
+	}
+	answer := []any{6, map[string]any{}, "wamp.close.goodbye_and_out"}
+	if message[0] == 48.0 {
+		answer = []any{50, message[1], map[string]any{}, b.args}
+	}
+	reply, err := json.Marshal(answer)
+	b.replies <- reply
+	return err
+}
+
+func TestHistoryReplies(t *testing.T) {
+	router, err := xconn.NewRouter(nil)
+	require.NoError(t, err)
+	t.Cleanup(router.Close)
+	require.NoError(t, router.AddRealm("realm", nil))
+	read := func(t *testing.T, args any) xconn.HistoryResponse {
+		t.Helper()
+		serializer := xconn.JSONSerializerSpec.Serializer()
+		base, err := xconn.ConnectInMemoryBase(router, "realm", "alice", "trusted", serializer, 0)
+		require.NoError(t, err)
+		answering := &answeringBase{BaseSession: base, args: args, replies: make(chan []byte, 2)}
+		session, err := xconn.NewSession(answering, serializer)
+		require.NoError(t, err)
+		defer session.Close()
+		return session.History(historyTopic).Send()
+	}
+	event := func(key string, value any) []any {
+		fields := map[string]any{"publication": 1, "topic": historyTopic, "timestamp": "2026-12-31T03:30:00+05:30"}
+		if key != "" {
+			fields[key] = value
+		}
+		return []any{[]any{fields}}
+	}
+
+	response := read(t, event("", nil))
+	require.NoError(t, response.Err)
+	require.Len(t, response.Events, 1)
+	omitted := response.Events[0]
+	require.Equal(t, int64(1), omitted.Publication)
+	require.Equal(t, historyTopic, omitted.Topic())
+	require.Equal(t, time.Date(2026, 12, 30, 22, 0, 0, 0, time.UTC), omitted.Timestamp)
+	require.Empty(t, omitted.Args())
+	require.Empty(t, omitted.Kwargs())
+	require.Zero(t, omitted.Publisher())
+	require.Empty(t, omitted.PublisherAuthID())
+	require.Empty(t, omitted.PublisherAuthRole())
+	response = read(t, []any{[]any{}})
+	require.NoError(t, response.Err)
+	require.Empty(t, response.Events)
+
+	for name, args := range map[string]any{
+		"no arguments":       []any{},
+		"extra argument":     []any{[]any{}, 1},
+		"not a list":         []any{1},
+		"not an event":       []any{[]any{1}},
+		"publication":        event("publication", "1"),
+		"topic":              event("topic", 1),
+		"timestamp":          event("timestamp", "2026-02-30T00:00:00Z"),
+		"args":               event("args", "text"),
+		"kwargs":             event("kwargs", []any{}),
+		"publisher":          event("publisher", true),
+		"publisher authid":   event("publisher_authid", nil),
+		"publisher authrole": event("publisher_authrole", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			events, err := xconn.DecodeHistory(&xconn.Result{Args: args})
-			require.ErrorContains(t, err, "invalid event history result")
-			require.Nil(t, events)
+			response := read(t, args)
+			require.EqualError(t, response.Err, "invalid event history result")
+			require.Nil(t, response.Events)
 		})
 	}
 }
