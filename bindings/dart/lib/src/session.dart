@@ -471,6 +471,9 @@ class Session {
   /// Prepares a read of a topic's event history. It needs no subscription.
   HistoryRequest history(String topic) => HistoryRequest(topic, session: this);
 
+  /// Prepares a check for callees or subscribers. It needs the probe permission on the URI.
+  ProbeBuilder probe(String uri) => ProbeBuilder._(this, uri);
+
   Future<Call> _openStream(
     CallRequest request, {
     bool progressiveInput = false,

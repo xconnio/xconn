@@ -16,7 +16,15 @@ export "package:xconn/src/router_auth.dart"
     show AuthRequest, AuthorizationRequest, Credentials, Permission, deriveCRAKey;
 export "package:xconn/src/rpc_streams.dart" show RPCStream;
 export "package:xconn/src/session.dart"
-    show CallRequest, HistoryRequest, PublishRequest, RegisterRequest, Session, SubscribeRequest;
+    show
+        CallRequest,
+        HistoryRequest,
+        ProbeBuilder,
+        ProbeRequest,
+        PublishRequest,
+        RegisterRequest,
+        Session,
+        SubscribeRequest;
 export "package:xconn/src/types.dart"
     show
         BaseSession,

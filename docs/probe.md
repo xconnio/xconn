@@ -50,6 +50,14 @@ In Rust, the blocking API requires an explicit `send()`.
     }
     ```
 
+=== "Dart"
+
+    ```dart
+    if (await session.probe("com.foo.bar").callees()) {
+      print("Service available");
+    }
+    ```
+
 A missing permission is an error, not a `false` answer.
 
 ## What is included
@@ -94,8 +102,15 @@ a callee or subscriber, immediately if there already is:
     }
     ```
 
+=== "Dart"
+
+    ```dart
+    await session.probe("com.foo.bar").callees().wait(timeout: const Duration(seconds: 30));
+    ```
+
 It fails if the timeout expires or the session disconnects first. In Go,
-canceling the context also ends the wait. In Rust, to call the procedure as soon
+canceling the context also ends the wait. In Dart, to stop waiting earlier,
+[watch](#watching-for-changes) instead and cancel the subscription. In Rust, to call the procedure as soon
 as it is registered, use `CallBuilder::send_when_available`.
 
 ## Watching for changes
@@ -147,8 +162,23 @@ as it is registered, use `CallBuilder::send_when_available`.
 
     Run it with `go run ./watch`.
 
-The Go program uses the router from [Try it locally](#try-it-locally),
-with `subscribe` added to the demo role. It prints `Subscribed: false`, then
+=== "Dart"
+
+    ```dart title="bin/watch.dart"
+    import "package:xconn/xconn.dart";
+
+    Future<void> main() async {
+      final session = await connectAnonymous("ws://localhost:8083", "realm1");
+      await for (final available in session.probe("device.temperature").subscribers().watch()) {
+        print("Subscribed: $available");
+      }
+    }
+    ```
+
+    Run it with `dart run bin/watch.dart`.
+
+The Go and Dart programs use the router from [Try it locally](#try-it-locally),
+with `subscribe` added to the demo role. They print `Subscribed: false`, then
 `Subscribed: true` once the `xconn subscribe` command runs.
 
 The handler first receives the current state, so no separate probe is needed,
@@ -163,6 +193,10 @@ handler, and must be started again on a new session. To end it earlier:
 - In Rust, drop the returned `ProbeWatcher`. Keep it for as long as you need the
   watch.
 - In Go, close the returned `ProbeWatcher` or cancel the context.
+- In Dart, `watch` returns a `Stream<bool>` in place of a handler. Cancel its
+  subscription. Changes are skipped while the subscription is paused, which
+  includes the time an `await for` spends in its body. The stream closes when
+  the session disconnects.
 
 To skip expensive work when nobody is listening, watch the topic and keep the
 last state in the application. A probe before each publication costs a round
@@ -185,7 +219,7 @@ In Rust, grant `Action::Probe`; `Permission::all()` includes it. If no role
 permission grants access, the authorizer receives `Action::Probe` with the
 probed URI. Permission is checked when a watch starts, not for each update.
 
-Go does not have a `probe` permission for embedded routers. There, probes
+Go and Dart do not have a `probe` permission for embedded routers. There, probes
 are allowed to the default `trusted` role and to an authorizer that accepts them.
 
 ## Protocol
