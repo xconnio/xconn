@@ -24,17 +24,33 @@ running in a separate terminal while you repeat the probe.
 xconn subscribe --url ws://127.0.0.1:8083 device.temperature
 ```
 
-## Check once in Rust
+## Check once
 
 The following fragments use a connected session with [probe permission](#permissions)
 on `com.foo.bar`. Use `callees()` for a procedure or `subscribers()` for a topic.
-The blocking API requires an explicit `send()`.
+In Rust, the blocking API requires an explicit `send()`.
 
-```rust
-if session.probe("com.foo.bar").callees().await? {
-    println!("Service available");
-}
-```
+=== "Rust"
+
+    ```rust
+    if session.probe("com.foo.bar").callees().await? {
+        println!("Service available");
+    }
+    ```
+
+=== "Go"
+
+    ```go
+    response := session.Probe("com.foo.bar").Callees().Send()
+    if response.Err != nil {
+    	return response.Err
+    }
+    if response.Available {
+    	fmt.Println("Service available")
+    }
+    ```
+
+A missing permission is an error, not a `false` answer.
 
 ## What is included
 
@@ -60,26 +76,80 @@ The URI is always exact; a pattern cannot be probed. Publication options such as
 A probe answers at once, even when nobody is there. `wait` returns once there is
 a callee or subscriber, immediately if there already is:
 
-```rust
-use std::time::Duration;
+=== "Rust"
 
-session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
-```
+    ```rust
+    use std::time::Duration;
 
-It fails if the timeout expires or the session disconnects first. To call the
-procedure as soon as it is registered, use `CallBuilder::send_when_available`.
+    session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
+    ```
+
+=== "Go"
+
+    ```go
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    if err := session.Probe("com.foo.bar").Callees().Wait(ctx); err != nil {
+    	return err
+    }
+    ```
+
+It fails if the timeout expires or the session disconnects first. In Go,
+canceling the context also ends the wait. In Rust, to call the procedure as soon
+as it is registered, use `CallBuilder::send_when_available`.
 
 ## Watching for changes
 
-```rust
-let watcher = session
-    .probe("com.foo.bar")
-    .subscribers()
-    .watch(|available| async move {
-        println!("Subscribed: {available}");
-    })
-    .await?;
-```
+=== "Rust"
+
+    ```rust
+    let watcher = session
+        .probe("com.foo.bar")
+        .subscribers()
+        .watch(|available| async move {
+            println!("Subscribed: {available}");
+        })
+        .await?;
+    ```
+
+=== "Go"
+
+    ```go title="watch/main.go"
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    func main() {
+    	ctx := context.Background()
+    	session, err := xconn.ConnectAnonymous(ctx, "ws://localhost:8083", "realm1")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	watcher, err := session.Probe("device.temperature").Subscribers().Watch(ctx, func(available bool) {
+    		fmt.Println("Subscribed:", available)
+    	})
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer watcher.Close()
+
+    	<-session.Done()
+    }
+    ```
+
+    Run it with `go run ./watch`.
+
+The Go program uses the router from [Try it locally](#try-it-locally),
+with `subscribe` added to the demo role. It prints `Subscribed: false`, then
+`Subscribed: true` once the `xconn subscribe` command runs.
 
 The handler first receives the current state, so no separate probe is needed,
 then `true` when the first match appears and `false` when the last one leaves.
@@ -87,9 +157,12 @@ Further matches in between are not reported. Its calls never overlap. Changes
 that are undone before the handler or the connection is ready are skipped, so it
 can miss a callee that left and came straight back.
 
-Keep the returned `ProbeWatcher`: dropping it ends the watch. The watch also
-ends when the session disconnects, without a final call to the handler, and
-must be started again on a new session.
+The watch ends when the session disconnects, without a final call to the
+handler, and must be started again on a new session. To end it earlier:
+
+- In Rust, drop the returned `ProbeWatcher`. Keep it for as long as you need the
+  watch.
+- In Go, close the returned `ProbeWatcher` or cancel the context.
 
 To skip expensive work when nobody is listening, watch the topic and keep the
 last state in the application. A probe before each publication costs a round
@@ -111,6 +184,9 @@ roles:
 In Rust, grant `Action::Probe`; `Permission::all()` includes it. If no role
 permission grants access, the authorizer receives `Action::Probe` with the
 probed URI. Permission is checked when a watch starts, not for each update.
+
+Go does not have a `probe` permission for embedded routers. There, probes
+are allowed to the default `trusted` role and to an authorizer that accepts them.
 
 ## Protocol
 

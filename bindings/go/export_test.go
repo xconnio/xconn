@@ -1,5 +1,7 @@
 package xconn
 
+import "context"
+
 // RealmPolicyDone exposes bridge lifetime solely to the external regression suite.
 func RealmPolicyDone(r *Router, name string) <-chan struct{} {
 	r.policyMu.Lock()
@@ -9,6 +11,14 @@ func RealmPolicyDone(r *Router, name string) <-chan struct{} {
 
 // DecodeHistory reads the events of an event history result.
 func DecodeHistory(result *Result) ([]HistoricalEvent, error) { return decodeHistory(result) }
+
+// DecodeProbe reads the answer of a probe result.
+func DecodeProbe(result *Result) (bool, error) { return decodeProbe(result) }
+
+// DeliverProbes calls handler with the states of a watch.
+func DeliverProbes(ctx context.Context, latest <-chan bool, handler func(bool)) {
+	deliverProbes(ctx, latest, handler)
+}
 
 // CachedPeerSessions observes adapter allocation without opening a direct view.
 func CachedPeerSessions(s *Session) int {
