@@ -89,12 +89,20 @@ Future<WeakReference<Session>> abandonSubscriber(Router router, void Function(Ev
   return WeakReference(session);
 }
 
+/// Keep the session, and refer weakly to an object that only its handler uses.
+Future<(Session, WeakReference<Object>)> serve(Router router) async {
+  final session = await router.connect("realm", "server", "trusted");
+  final used = Object();
+  await session.register("used", (invocation) async => Result(args: [used.hashCode])).send();
+  return (session, WeakReference(used));
+}
+
 Future<void> unregister(WeakReference<Session> reference, int id) async {
   final session = reference.target!;
   await session.unregister(Registration(id, session));
 }
 
-bool retained(WeakReference<Session> reference) => reference.target != null;
+bool retained(WeakReference<Object> reference) => reference.target != null;
 
 Future<void> main() async {
   final router = (native.execute("router_new", {"realm": "local"})! as Map)["handle"] as int;
@@ -119,7 +127,7 @@ Future<void> main() async {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
 
-    Future<bool> collected(WeakReference<Session> reference) async {
+    Future<bool> collected(WeakReference<Object> reference) async {
       for (var attempt = 0; attempt < 20 && retained(reference); attempt++) {
         await collect();
       }
@@ -169,7 +177,16 @@ Future<void> main() async {
     if (!await collected(callee)) {
       throw StateError("Session is still retained after its last handler was removed");
     }
+    final (server, handler) = await serve(local);
+    await collect();
+    if (!retained(handler)) {
+      throw StateError("Handler of a connected session was released");
+    }
     await local.close();
+    if (!await collected(handler)) {
+      throw StateError("Handler is still retained after its session was disconnected");
+    }
+    await server.close();
     if (!await collected(subscriber)) {
       throw StateError("Session is still retained after it was disconnected");
     }

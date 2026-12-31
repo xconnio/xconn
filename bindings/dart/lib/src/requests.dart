@@ -491,3 +491,44 @@ class ProbeRequest extends _Request<bool> {
     return controller.stream;
   }
 }
+
+/// Declares a subscription guard. It guards one exact topic unless [prefix] or [wildcard] is set.
+/// It fails if the role may not guard the whole pattern, or an active guard overlaps it.
+class GuardRequest extends _Request<SubscriptionGuard> {
+  GuardRequest._(this._session, this._topic, this._handler);
+
+  final Session _session;
+  final String _topic;
+  final FutureOr<bool> Function(SubscriptionGuardRequest) _handler;
+  String _match = "exact";
+
+  /// Guards every topic that starts with the URI.
+  GuardRequest prefix() {
+    _match = "prefix";
+    return this;
+  }
+
+  /// Guards every topic that matches the URI, in which an empty component matches any.
+  GuardRequest wildcard() {
+    _match = "wildcard";
+    return this;
+  }
+
+  Future<Result> _decide(Invocation invocation) async {
+    if (invocation.kwargs case {
+      "topic": final String topic,
+      "session": final int sessionID,
+      "authid": final String authid,
+      "authrole": final String authrole,
+    }) {
+      final request = SubscriptionGuardRequest(topic: topic, sessionID: sessionID, authid: authid, authrole: authrole);
+      return Result(args: [await _handler(request)]);
+    }
+    throw ApplicationError("wamp.error.invalid_argument");
+  }
+
+  @override
+  Future<SubscriptionGuard> _run() async => SubscriptionGuard(
+    await _session.register("io.xconn.guard.subscription.$_topic", _decide).option("match", _match),
+  );
+}

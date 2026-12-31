@@ -61,7 +61,7 @@ Guarding is opt-in: `Permission::all()` does not include `guard`, and a realm
 without the grant needs no guards. The authorizer is not asked for `guard`
 access and cannot bypass the requirement.
 
-Go has no `guard` permission for embedded routers. Its sessions can
+Go and Dart have no `guard` permission for embedded routers. Their sessions can
 guard topics on an `xconn` router or an embedded Rust router.
 
 `Router::remove_role` removes the requirement that the role's grants added,
@@ -71,8 +71,8 @@ along with the guards that its sessions declared.
 
 In the backend, use a session with the `backend` role. The handler looks up the
 order identified by the topic and checks it against the authenticated customer
-ID. The Rust fragment calls your own `customer_owns_order` function. The Go
-program keeps the owners in a map and connects to the router above.
+ID. The Rust fragment calls your own `customer_owns_order` function. The Go and
+Dart programs keep the owners in a map and connect to the router above.
 
 === "Rust"
 
@@ -124,11 +124,31 @@ program keeps the owners in a map and connects to the router above.
 
     Run it with `go run ./guard`.
 
+=== "Dart"
+
+    ```dart title="bin/guard.dart"
+    import "package:xconn/xconn.dart";
+
+    const owners = {"com.example.orders.42": "alice"};
+
+    Future<void> main() async {
+      final session = await connectTicket("ws://localhost:8084", "realm1", "backend", "demo-backend");
+      await session
+          .guardSubscription("com.example.orders.", (request) => owners[request.topic] == request.authid)
+          .prefix();
+      print("Guarding orders");
+    }
+    ```
+
+    Run it with `dart run bin/guard.dart`.
+
 A guard covers one exact topic unless `prefix()` or `wildcard()` is set. The
 handler receives a `SubscriptionGuardRequest` with the exact topic and the
 subscriber's session ID, authid and authrole, all supplied by the router.
 It returns whether to allow the subscription. In Rust, the blocking API is the
-same, with a handler that returns a `bool` and an explicit `send()`. In Go, the handler's context ends if the router stops waiting.
+same, with a handler that returns a `bool` and an explicit `send()`. In Dart, the
+handler can return a `bool` or a `Future<bool>`, and an exception denies the
+subscription. In Go, the handler's context ends if the router stops waiting.
 
 Subscribers do not change. A rejected subscription fails with
 `wamp.error.not_authorized`, as when the role lacks the permission.

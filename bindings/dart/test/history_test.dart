@@ -1,8 +1,9 @@
-import "dart:convert";
 import "dart:io";
 
 import "package:test/test.dart";
 import "package:xconn/xconn.dart";
+
+import "cli_router.dart";
 
 const _config = """
 version: '1'
@@ -31,28 +32,6 @@ realms:
           allow: [history]
 """;
 
-/// Runs the xconn CLI, because embedded routers in Dart cannot keep event history.
-/// Returns its WebSocket and RawSocket addresses.
-Future<(String, String)> _startRouter(String binary) async {
-  final directory = await Directory.systemTemp.createTemp("xconn-history-");
-  addTearDown(() => directory.delete(recursive: true));
-  final file = File("${directory.path}/history.yaml");
-  await file.writeAsString(_config);
-  final router = await Process.start(binary, ["serve", "-c", file.path]);
-  addTearDown(() async {
-    router.kill();
-    await router.exitCode;
-  });
-
-  final output = StringBuffer();
-  await router.stderr.transform(utf8.decoder).transform(const LineSplitter()).firstWhere((line) {
-    output.writeln(line);
-    return line.contains("Router ready");
-  }, orElse: () => fail("router did not start: $output"));
-  String address(String scheme) => RegExp("$scheme://[\\d.:]+").firstMatch(output.toString())![0]!;
-  return (address("ws"), address("rs"));
-}
-
 Matcher _throwsURI(String uri) => throwsA(isA<ApplicationError>().having((error) => error.message, "URI", uri));
 
 void main() {
@@ -61,7 +40,7 @@ void main() {
   const topic = "app.lamp";
 
   test("filters select events", () async {
-    final (websocket, _) = await _startRouter(binary!);
+    final (websocket, _) = await startRouter(binary!, _config);
     final session = await connectAnonymous(websocket, "realm");
     addTearDown(session.close);
     for (var i = 0; i < 5; i++) {
@@ -110,7 +89,7 @@ void main() {
   }, skip: skip);
 
   test("errors keep the router's URI", () async {
-    final (websocket, rawsocket) = await _startRouter(binary!);
+    final (websocket, rawsocket) = await startRouter(binary!, _config);
     final session = await connectAnonymous(websocket, "realm");
     addTearDown(session.close);
     await expectLater(session.history("secret"), _throwsURI("wamp.error.not_authorized"));

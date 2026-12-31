@@ -18,6 +18,7 @@ export "package:xconn/src/rpc_streams.dart" show RPCStream;
 export "package:xconn/src/session.dart"
     show
         CallRequest,
+        GuardRequest,
         HistoryRequest,
         ProbeBuilder,
         ProbeRequest,
@@ -39,4 +40,6 @@ export "package:xconn/src/types.dart"
         Registration,
         Result,
         SessionDetails,
-        Subscription;
+        Subscription,
+        SubscriptionGuard,
+        SubscriptionGuardRequest;

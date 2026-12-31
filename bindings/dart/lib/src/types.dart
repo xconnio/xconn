@@ -127,6 +127,33 @@ class Registration {
   }
 }
 
+/// A subscription that a guard decides on. The router supplies the identity, so the subscriber cannot forge it.
+class SubscriptionGuardRequest {
+  const SubscriptionGuardRequest({
+    required this.topic,
+    required this.sessionID,
+    required this.authid,
+    required this.authrole,
+  });
+
+  /// The exact topic.
+  final String topic;
+  final int sessionID;
+  final String authid;
+  final String authrole;
+}
+
+/// A declared subscription guard. It stays active if this object is dropped.
+class SubscriptionGuard {
+  SubscriptionGuard(this._registration);
+
+  final Registration _registration;
+
+  /// Stops guarding. The router rejects new subscriptions to the topics until another guard is
+  /// available, and keeps approved ones.
+  Future<void> remove() => _registration.unregister();
+}
+
 class Invocation with PayloadAccess {
   Invocation({
     List<dynamic>? args,

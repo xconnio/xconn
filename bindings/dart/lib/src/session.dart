@@ -345,6 +345,7 @@ class Session {
     session
       .._connected = false
       .._finishDirectSetup()
+      .._registrations.clear()
       .._updateServing();
     for (final invocation in session._invocations.values) {
       invocation.markCancelled();
@@ -473,6 +474,12 @@ class Session {
 
   /// Prepares a check for callees or subscribers. It needs the probe permission on the URI.
   ProbeBuilder probe(String uri) => ProbeBuilder._(this, uri);
+
+  /// Prepares a guard that decides who may subscribe to a topic. The session's role needs the guard
+  /// permission on it. Only a [handler] that returns true allows the subscription.
+  /// The guard lasts until it is removed or the session disconnects.
+  GuardRequest guardSubscription(String topic, FutureOr<bool> Function(SubscriptionGuardRequest) handler) =>
+      GuardRequest._(this, topic, handler);
 
   Future<Call> _openStream(
     CallRequest request, {
