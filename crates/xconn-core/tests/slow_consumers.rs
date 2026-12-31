@@ -221,10 +221,12 @@ async fn events_built_from_values_count_against_the_limit() {
 
 /// Makes `calls` calls of 64 KiB each to a callee that has stopped reading, with `options`, and
 /// returns the error URI each call ended with. Panics if a call does not end within 10 seconds
-/// or succeeds. Also checks that calls to other callees still succeed meanwhile.
+/// or succeeds. Also checks that another client can call another callee until then.
 async fn call_stalled_callee(server: &Server, calls: usize, options: &[(&str, Value)]) -> Vec<String> {
     let (_healthy, _) = echo(server, "healthy.echo").await;
     let caller = session(server).await;
+    // Calls of `caller` itself would wait behind the data it sends to the stalled callee.
+    let other = session(server).await;
 
     let filler = Value::Str("x".repeat(64 * 1024));
     let pending: Vec<_> = (0..calls)
@@ -238,11 +240,14 @@ async fn call_stalled_callee(server: &Server, calls: usize, options: &[(&str, Va
         })
         .collect();
 
-    let response = timeout(Duration::from_secs(5), caller.call("healthy.echo").arg(1).send())
-        .await
-        .expect("calls to a healthy callee stalled")
-        .expect("caller was disconnected");
-    assert!(response.error.is_none(), "{:?}", response.error);
+    while pending.iter().any(|call| !call.is_finished()) {
+        let response = timeout(Duration::from_secs(5), other.call("healthy.echo").arg(1).send())
+            .await
+            .expect("calls to a healthy callee stalled")
+            .expect("caller was disconnected");
+        assert!(response.error.is_none(), "{:?}", response.error);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     let mut errors = Vec::new();
     for call in pending {
