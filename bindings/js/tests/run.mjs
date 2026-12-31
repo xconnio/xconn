@@ -15,6 +15,7 @@ import { exerciseCrypto } from "./crypto.mjs";
 import { exerciseXConnURL } from "./xconn-url.mjs";
 import { exerciseYamux } from "./yamux.mjs";
 import { exerciseRequests } from "./requests.mjs";
+import { exerciseGuards } from "./guard.mjs";
 import { exerciseHistory } from "./history.mjs";
 import { exerciseProbe } from "./probe.mjs";
 import { exercisePoolFailure, exercisePoolWaiters } from "./pool.mjs";
@@ -81,7 +82,7 @@ async function startTransportPeer() {
     throw new Error("transport peer did not announce its addresses");
 }
 
-/** Runs the xconn CLI with role permissions and event history. */
+/** Runs the xconn CLI with role permissions, subscription guards and event history. */
 async function startRouter() {
     const binary = process.env.XCONN_BIN;
     if (!binary) return undefined;
@@ -112,6 +113,22 @@ realms:
         - uri: app.
           match: prefix
           allow: [history]
+  guarded:
+    roles:
+      backend:
+        - uri: orders.
+          match: prefix
+          allow: [publish, guard]
+      customer:
+        - uri: orders.
+          match: prefix
+          allow: [subscribe]
+        - uri: news
+          allow: [subscribe]
+    users:
+      - {authid: backend, role: backend, ticket: backend-ticket}
+      - {authid: alice, role: customer, ticket: alice-ticket}
+      - {authid: bob, role: customer, ticket: bob-ticket}
 `,
     );
     const child = spawn(binary, ["serve", "-c", config], { stdio: ["ignore", "ignore", "pipe"] });
@@ -311,6 +328,7 @@ try {
     result.interop = await exerciseStreamingInterop(module, rustURI, variant);
     result.requests = await exerciseRequests(module, rustURI);
     result.history = await exerciseHistory(module, routerURI);
+    result.guards = await exerciseGuards(module, routerURI);
     result.probe = await exerciseProbe(module, routerURI);
     if (variant === "full") result.crypto = exerciseCrypto(module, cryptoFixture);
     if (discoveryUri) result.discovery = await exerciseDiscovery(module, discoveryUri);

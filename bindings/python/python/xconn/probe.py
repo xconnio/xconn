@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 
 from . import _bridge as bridge
-from .requests import _Request
+from .requests import _Request, call_handler, is_coroutine_handler
 
 
 class Probe:
@@ -72,9 +72,7 @@ class ProbeRequest(_Request):
         """
         if not callable(handler):
             raise TypeError("probe handler must be callable")
-        if not inspect.iscoroutinefunction(self._executor()) and (
-            inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(type(handler).__call__)
-        ):
+        if not inspect.iscoroutinefunction(self._executor()) and is_coroutine_handler(handler):
             raise TypeError("a coroutine handler needs an AsyncSession")
         opened = self._start("probe_watch")
         if inspect.isawaitable(opened):
@@ -126,12 +124,7 @@ class AsyncProbeWatcher:
                 if self._cancelled:
                     break
                 try:
-                    if inspect.iscoroutinefunction(self._handler):
-                        await self._handler(available)
-                    else:
-                        result = await asyncio.to_thread(self._handler, available)
-                        if inspect.isawaitable(result):
-                            await result
+                    await call_handler(self._handler, available)
                 except Exception as error:
                     asyncio.get_running_loop().call_exception_handler(
                         {"message": "XConn probe handler failed", "exception": error}

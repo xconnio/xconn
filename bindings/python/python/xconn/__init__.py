@@ -19,6 +19,7 @@ from .call import AsyncCall, Call
 from .client import Client, Session, TransportPool, connect_anonymous
 from .discovery import AsyncDiscovery, Discovery, Endpoint
 from .exception import ApplicationError
+from .guard import SubscriptionGuard, SubscriptionGuardRequest
 from .history import HistoricalEvent
 from .payload import PayloadError
 from .router import AsyncListener, AsyncRouter, Listener, Router
@@ -60,6 +61,8 @@ __all__ = [
     "Event",
     "HistoricalEvent",
     "Invocation",
+    "SubscriptionGuard",
+    "SubscriptionGuardRequest",
     "Result",
     "Call",
     "AsyncCall",

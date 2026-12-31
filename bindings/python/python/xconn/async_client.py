@@ -11,6 +11,7 @@ from xconn import serializers
 
 from . import _bridge as bridge
 from .discovery import AsyncDiscovery
+from .guard import GuardRequest, SubscriptionGuard
 from .history import HistoryRequest, historical_events
 from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
@@ -92,6 +93,7 @@ class AsyncSession:
                 )
         finally:
             close_all(self)
+            self._callbacks.clear()
             for task in self._tasks:
                 task.cancel()
 
@@ -190,6 +192,13 @@ class AsyncSession:
     def subscribe(self, topic: str, event_handler) -> SubscribeRequest:
         return SubscribeRequest(topic, event_handler, session=self)
 
+    def guard_subscription(self, topic: str, handler) -> GuardRequest:
+        """Prepare a guard that decides who may subscribe to a topic. It lasts until removed or disconnected.
+
+        The handler gets a SubscriptionGuardRequest. Only a handler that returns True approves.
+        """
+        return GuardRequest(topic, handler, session=self)
+
     def probe(self, uri: str) -> Probe:
         """Check, wait for or watch the callees of a procedure or the subscribers of a topic."""
         return Probe(uri, session=self)
@@ -236,6 +245,9 @@ class AsyncSession:
 
     async def _execute_register(self, req: RegisterRequest):
         return await self._register(req.procedure, req.handler, options=req.request_options)
+
+    async def _execute_guard(self, req: GuardRequest):
+        return SubscriptionGuard(await self._register(*req._asyncio()))
 
     async def _execute_publish(self, req: PublishRequest):
         try:

@@ -8,6 +8,7 @@ use wampproto::{
     authenticators::{
         anonymous::AnonymousAuthenticator, authenticator::ClientAuthenticator, ticket::TicketAuthenticator,
     },
+    guard::SubscriptionGuardRequest,
     history::HistoricalEvent,
     idgen::SessionScopeIDGenerator,
     joiner::Joiner,
@@ -172,6 +173,19 @@ pub fn inspect_history(wire: JsValue) -> Result<JsValue, JsValue> {
     let fields = js_sys::Reflect::get(&message, &"fields".into())?;
     js_sys::Reflect::set(&fields, &"history".into(), &to_js(&history)?)?;
     Ok(message)
+}
+
+/// Read the keyword arguments of a request to a subscription guard.
+#[wasm_bindgen]
+pub fn guard_request(kwargs: JsValue) -> Result<JsValue, JsValue> {
+    let request = SubscriptionGuardRequest::from_kwargs(fields(kwargs)?)
+        .ok_or_else(|| error("Invalid subscription guard request"))?;
+    to_js(&Value::Dict(HashMap::from([
+        ("topic".into(), Value::Str(request.topic)),
+        ("session".into(), Value::Float(request.session_id as f64)),
+        ("authid".into(), Value::Str(request.authid)),
+        ("authrole".into(), Value::Str(request.authrole)),
+    ])))
 }
 
 #[wasm_bindgen]

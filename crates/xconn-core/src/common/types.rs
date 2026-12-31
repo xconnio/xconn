@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, Weak};
+pub use wampproto::guard::SubscriptionGuardRequest;
 pub use wampproto::history::HistoricalEvent;
 use wampproto::messages::call::Call;
 use wampproto::messages::payload::Payload;
@@ -288,37 +289,5 @@ impl Default for StreamOptions {
             buffer_size: 32,
             timeout: None,
         }
-    }
-}
-
-/// A request that a subscription guard decides on. The router supplies the identity, so the
-/// requesting session cannot forge it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct SubscriptionGuardRequest {
-    /// The exact topic.
-    pub topic: String,
-    pub session_id: i64,
-    pub authid: String,
-    pub authrole: String,
-}
-
-impl SubscriptionGuardRequest {
-    pub(crate) fn from_kwargs(mut kwargs: HashMap<String, Value>) -> Option<Self> {
-        let session_id = match kwargs.remove("session")? {
-            Value::Int(id) => id,
-            Value::UInt(id) => i64::try_from(id).ok()?,
-            _ => return None,
-        };
-        let mut text = |key: &str| match kwargs.remove(key) {
-            Some(Value::Str(text)) => Some(text),
-            _ => None,
-        };
-        Some(Self {
-            topic: text("topic")?,
-            session_id,
-            authid: text("authid")?,
-            authrole: text("authrole")?,
-        })
     }
 }

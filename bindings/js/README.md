@@ -55,6 +55,18 @@ watcher.cancel();
 
 With a `ManagedPeer`, probe on `peer.hub`, even while a direct path is active.
 
+## Guard subscriptions
+
+A [subscription guard](https://github.com/xconnio/xconn/blob/main/docs/subscription-guards.md) decides who may
+subscribe to a topic. Only a handler that returns `true`, or a promise of it, approves:
+
+```js
+const guard = await session
+    .guardSubscription("com.example.orders.", ({ topic, authid }) => owners[topic] === authid)
+    .prefix();
+await guard.remove();
+```
+
 ## Reusable client configuration
 
 Use `new Client(options)` to share connection options across sessions.

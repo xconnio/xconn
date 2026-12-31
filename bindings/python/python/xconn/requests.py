@@ -11,6 +11,18 @@ from .rpc_streams import close_sources, close_sources_async
 from .types import InvokeOptions
 
 
+def is_coroutine_handler(handler) -> bool:
+    return inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(type(handler).__call__)
+
+
+async def call_handler(handler, value):
+    """Call an ordinary or coroutine handler without blocking the event loop."""
+    if inspect.iscoroutinefunction(handler):
+        return await handler(value)
+    result = await asyncio.to_thread(handler, value)
+    return await result if inspect.isawaitable(result) else result
+
+
 class _Request:
     _execute_method: str
 
