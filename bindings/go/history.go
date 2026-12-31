@@ -2,7 +2,7 @@ package xconn
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 )
 
@@ -39,13 +39,24 @@ func (h *HistoryRequest) Send() HistoryResponse {
 
 func (h *HistoryRequest) SendContext(ctx context.Context) HistoryResponse {
 	// Publications stay on the hub, so its router has the history even while a direct path is active.
-	result, err := h.session.callContext(ctx, "io.xconn.history", []any{h.topic}, h.filters, nil)
+	value, err := h.session.request(ctx, "history", map[string]any{"uri": h.topic, "kwargs": h.filters})
 	if err != nil {
 		return HistoryResponse{Err: err}
 	}
 
-	events, err := decodeHistory(result)
-	return HistoryResponse{Events: events, Err: err}
+	if fields, ok := value.(map[string]any); ok {
+		return HistoryResponse{Err: errors.New(fields["protocol_error"].(string))}
+	}
+
+	values := value.([]any)
+	events := make([]HistoricalEvent, len(values))
+	for i, value := range values {
+		if events[i], err = decodeHistoricalEvent(nativeFields(value)); err != nil {
+			return HistoryResponse{Err: err}
+		}
+	}
+
+	return HistoryResponse{Events: events}
 }
 
 func (h *HistoryRequest) filter(key string, value any) *HistoryRequest {
@@ -107,56 +118,22 @@ func (h *HistoryRequest) UntilPublication(id int64) *HistoryRequest {
 	return h.filter("until_publication", id)
 }
 
-func decodeHistory(result *Result) ([]HistoricalEvent, error) {
-	if len(result.Args) != 1 {
-		return nil, fmt.Errorf("invalid event history result: expected 1 argument, got %d", len(result.Args))
-	}
-
-	values, err := result.ArgList(0)
-	if err != nil {
-		return nil, fmt.Errorf("invalid event history result: %w", err)
-	}
-
-	events := make([]HistoricalEvent, len(values))
-	for i, value := range values {
-		if events[i], err = decodeHistoricalEvent(value); err != nil {
-			return nil, fmt.Errorf("invalid event history result: %w", err)
-		}
-	}
-
-	return events, nil
-}
-
-func decodeHistoricalEvent(value Value) (HistoricalEvent, error) {
-	fields, err := value.Dict()
+func decodeHistoricalEvent(fields map[string]any) (HistoricalEvent, error) {
+	timestamp, err := time.Parse(time.RFC3339, fields["timestamp"].(string))
 	if err != nil {
 		return HistoricalEvent{}, err
 	}
 
-	publication, err := fields.Int64("publication")
+	publication, err := NewValue(fields["publication"]).Int64()
 	if err != nil {
 		return HistoricalEvent{}, err
 	}
 
-	text, err := fields.String("timestamp")
-	if err != nil {
-		return HistoricalEvent{}, err
-	}
-
-	timestamp, err := time.Parse(time.RFC3339, text)
-	if err != nil {
-		return HistoricalEvent{}, err
-	}
-
-	if _, err = fields.String("topic"); err != nil {
-		return HistoricalEvent{}, err
-	}
-
-	args, kwargs := fields.ListOr("args", nil), fields.DictOr("kwargs", nil)
+	args, kwargs := fields["args"].([]any), nativeFields(fields["kwargs"])
 	delete(fields, "args")
 	delete(fields, "kwargs")
 	return HistoricalEvent{
-		Event:       &Event{args: args, kwargs: kwargs, details: fields},
+		Event:       NewEvent(args, kwargs, fields),
 		Publication: publication,
 		Timestamp:   timestamp,
 	}, nil
