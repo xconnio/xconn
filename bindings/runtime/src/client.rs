@@ -4,8 +4,8 @@ use crate::{
     callbacks::{ForeignPeer, SharedPeer, authenticator, codec, get_callbacks},
     close, id,
     resources::{
-        Cleanup, ForeignBase, ForeignSession, InvocationGuard, Output, Resource, get_base, get_resource, get_router,
-        get_session,
+        Cleanup, ForeignBase, ForeignSession, InvocationGuard, Output, ProbeWatch, Resource, get_base, get_resource,
+        get_router, get_session,
     },
     values::{
         call_response, connection_timeout, dictionary, duration_field, handle_field, object_value, request,
@@ -251,6 +251,10 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 }
             }
         }
+        "probe_watch_next" => match get_resource(handle_field(&f, "handle")?)?.as_ref() {
+            Resource::ProbeWatch(watch) => plain(watch.next().await.map_or(Value::Null, Value::Bool)),
+            _ => Err("expected probe watch".into()),
+        },
         "invocation_progress" => {
             let session = get_session(handle_field(&f, "handle")?)?;
             let context = session
@@ -339,6 +343,37 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
                 "call" => {
                     let response = request(&s.session, &mut f)?.send().await.map_err(|e| e.to_string())?;
                     plain(call_response(response))
+                }
+                "probe" | "probe_wait" | "probe_watch" => {
+                    let probe = s.session.probe(&string_field(&f, "uri")?);
+                    let probe = match string_field(&f, "kind")?.as_str() {
+                        "callees" => probe.callees(),
+                        "subscribers" => probe.subscribers(),
+                        kind => return Err(format!("unknown probe {kind}")),
+                    };
+                    let output = match method {
+                        "probe" => probe
+                            .send()
+                            .await
+                            .map(|available| Output::plain(Value::Bool(available))),
+                        "probe_wait" => {
+                            let timeout = duration_field(&f, "timeout", None)?
+                                .filter(|timeout| !timeout.is_zero())
+                                .unwrap_or(std::time::Duration::MAX);
+                            // Tell a timeout, which returns false, from a failure.
+                            match tokio::time::timeout(timeout, probe.wait(std::time::Duration::MAX)).await {
+                                Ok(result) => result.map(|()| Output::plain(Value::Bool(true))),
+                                Err(_) => Ok(Output::plain(Value::Bool(false))),
+                            }
+                        }
+                        _ => ProbeWatch::open(probe)
+                            .await
+                            .map(|watch| Output::resource(Resource::ProbeWatch(watch), HashMap::new())),
+                    };
+                    output.or_else(|error| match error.application {
+                        Some(application) => plain(object_value([("error", wamp_error(Some(application)))])),
+                        None => Err(error.to_string()),
+                    })
                 }
                 "publish" => {
                     let mut request = s

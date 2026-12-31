@@ -40,6 +40,21 @@ builders also offer `.arg(value)`, `.args(...values)`, `.kwarg(key, value)` and
 `.invoke(policy)`, and publication adds `.acknowledge(value)`, `.excludeMe(value)` and
 `.discloseMe(value)`, whose value defaults to `true`.
 
+## Check for callees and subscribers
+
+[`session.probe(uri)`](https://github.com/xconnio/xconn/blob/main/docs/probe.md) checks for, waits for or
+watches the `.callees()` of a procedure or the other `.subscribers()` of a topic:
+
+```js
+const lamp = session.probe("com.example.lamp");
+const available = await lamp.callees();
+await lamp.callees().wait({ timeout: 30_000 });
+const watcher = await lamp.subscribers().watch((available) => console.log(available));
+watcher.cancel();
+```
+
+With a `ManagedPeer`, probe on `peer.hub`, even while a direct path is active.
+
 ## Reusable client configuration
 
 Use `new Client(options)` to share connection options across sessions.

@@ -476,6 +476,20 @@ closing the router. A function that is still running after 10 seconds counts tow
 it returns. XConn logs the type and location of an exception but not its message, which may contain
 a secret.
 
+## Check for callees and subscribers
+
+[`session.probe(uri)`](https://github.com/xconnio/xconn/blob/main/docs/probe.md) checks for, waits for or watches
+the `callees()` of a procedure or the other `subscribers()` of a topic:
+
+```python
+available = session.probe("com.example.lamp").callees().send()
+session.probe("com.example.lamp").callees().wait(timeout=30)
+watcher = session.probe("com.example.lamp").subscribers().watch(print)
+watcher.cancel()
+```
+
+With `AsyncSession`, await the probe, `wait()`, `watch()` and `cancel()`. A watch handler can be a coroutine function.
+
 ## Progressive results
 
 ```python

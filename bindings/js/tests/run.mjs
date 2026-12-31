@@ -1,4 +1,4 @@
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createServer } from "node:http";
@@ -15,6 +15,7 @@ import { exerciseCrypto } from "./crypto.mjs";
 import { exerciseXConnURL } from "./xconn-url.mjs";
 import { exerciseYamux } from "./yamux.mjs";
 import { exerciseRequests } from "./requests.mjs";
+import { exerciseProbe } from "./probe.mjs";
 import { exercisePoolFailure, exercisePoolWaiters } from "./pool.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -25,6 +26,7 @@ const variant = process.argv[3] ?? "full";
 const children = [];
 let server;
 let profile;
+let routerDirectory;
 
 async function startReference() {
     const binary = process.env.XCONN_REFERENCE_GO_BIN;
@@ -76,6 +78,41 @@ async function startTransportPeer() {
         return JSON.parse(line);
     }
     throw new Error("transport peer did not announce its addresses");
+}
+
+/** Runs the xconn CLI with role permissions. */
+async function startRouter() {
+    const binary = process.env.XCONN_BIN;
+    if (!binary) return undefined;
+    routerDirectory = await mkdtemp(path.join(os.tmpdir(), "xconn-router-"));
+    const config = path.join(routerDirectory, "router.yaml");
+    await writeFile(
+        config,
+        `version: '1'
+listen:
+  websocket: 127.0.0.1:0
+realms:
+  realm:
+    anonymous_role: user
+    roles:
+      user:
+        - uri: app.
+          match: prefix
+          allow: [call, register, publish, subscribe, probe]
+`,
+    );
+    const child = spawn(binary, ["serve", "-c", config], { stdio: ["ignore", "ignore", "pipe"] });
+    children.push(child);
+    let output = "";
+    // Keep reading after startup, so that the router never blocks on its log.
+    return new Promise((resolve, reject) => {
+        createInterface({ input: child.stderr })
+            .on("line", (line) => {
+                output += `${line}\n`;
+                if (line.includes("Router ready")) resolve(/ws:\/\/[\d.:]+/.exec(output)[0]);
+            })
+            .on("close", () => reject(new Error(`router did not start: ${output}`)));
+    });
 }
 
 async function browser(uri, discoveryUri, rustURI, transportPeer) {
@@ -243,6 +280,7 @@ try {
     const discoveryUri = await startDiscovery();
     const rustURI = await startRustPeer();
     const transportPeer = await startTransportPeer();
+    const routerURI = await startRouter();
 
     const module = await import(pathToFileURL(path.join(artifacts, "index.js")));
     await module.initializeWasm(await readFile(path.join(artifacts, "wasm/xconn_browser_bg.wasm")));
@@ -259,6 +297,7 @@ try {
     result.streaming = await exerciseStreaming(module, uri);
     result.interop = await exerciseStreamingInterop(module, rustURI, variant);
     result.requests = await exerciseRequests(module, rustURI);
+    result.probe = await exerciseProbe(module, routerURI);
     if (variant === "full") result.crypto = exerciseCrypto(module, cryptoFixture);
     if (discoveryUri) result.discovery = await exerciseDiscovery(module, discoveryUri);
     console.log("Node:", result);
@@ -274,4 +313,5 @@ try {
     }
     if (server) await new Promise((resolve) => server.close(resolve));
     if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (routerDirectory) await rm(routerDirectory, { recursive: true, force: true });
 }

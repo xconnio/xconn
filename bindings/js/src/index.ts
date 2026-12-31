@@ -25,6 +25,8 @@ export type { InvocationPolicy } from "./requests.js";
 export { PayloadError } from "./payload.js";
 
 export { Discovery } from "./discovery.js";
+export { Probe, ProbeRequest } from "./probe.js";
+export type { ProbeWatcher } from "./probe.js";
 export type { Endpoint } from "./discovery.js";
 export * as crypto from "./crypto.js";
 export { Call } from "./call.js";
