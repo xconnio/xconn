@@ -50,17 +50,17 @@ realms:
           allow: [history]
 `
 
-// historyRouter runs the xconn CLI, because embedded routers in Go cannot keep event history.
+// cliRouter runs the xconn CLI, because embedded routers in Go cannot keep event history or require guards.
 // It returns the WebSocket and RawSocket addresses.
-func historyRouter(t *testing.T) (string, string) {
+func cliRouter(t *testing.T, config string) (string, string) {
 	t.Helper()
 	binary := os.Getenv("XCONN_BIN")
 	if binary == "" {
-		t.Skip("Set XCONN_BIN to the xconn CLI to test event history")
+		t.Skip("Set XCONN_BIN to the xconn CLI to test this feature")
 	}
 
-	path := filepath.Join(t.TempDir(), "history.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(historyConfig), 0o600))
+	path := filepath.Join(t.TempDir(), "router.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	command := exec.CommandContext(t.Context(), binary, "serve", "-c", path)
 	stderr, err := command.StderrPipe()
 	require.NoError(t, err)
@@ -92,7 +92,7 @@ func historySession(t *testing.T, client *xconn.Client, address, realm string) *
 }
 
 func TestHistoryFilters(t *testing.T) {
-	address, _ := historyRouter(t)
+	address, _ := cliRouter(t, historyConfig)
 	session := historySession(t, &xconn.Client{}, address, "realm")
 	for i := range 5 {
 		require.NoError(t, session.Publish(historyTopic).Arg(i).Kwarg("unit", "C").Acknowledge(true).
@@ -153,7 +153,7 @@ func TestHistoryFilters(t *testing.T) {
 }
 
 func TestHistoryErrors(t *testing.T) {
-	websocket, rawsocket := historyRouter(t)
+	websocket, rawsocket := cliRouter(t, historyConfig)
 	session := historySession(t, &xconn.Client{}, websocket, "realm")
 	requireURI := func(response xconn.HistoryResponse, uri string) {
 		t.Helper()
@@ -199,7 +199,7 @@ func TestHistoryRejectsMalformedResults(t *testing.T) {
 }
 
 func TestHistoryIsReadFromTheHub(t *testing.T) {
-	address, _ := historyRouter(t)
+	address, _ := cliRouter(t, historyConfig)
 	signaling := historySession(t, &xconn.Client{}, address, "realm")
 	edge, err := xconn.NewRouter(nil)
 	require.NoError(t, err)

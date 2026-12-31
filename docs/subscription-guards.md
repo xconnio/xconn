@@ -15,20 +15,40 @@ sequenceDiagram
 
 ## Permissions
 
-Add these roles inside the realm and assign them to authenticated users.
-Granting `guard` takes effect immediately. Have the backend ready before
-clients start subscribing.
+Give the backend `guard` access and customers `subscribe` access. Granting
+`guard` takes effect immediately. Have the backend ready before clients start
+subscribing. To try it on your computer, save this as `guards.yaml`. The tickets
+are public demo values.
 
-```yaml
-roles:
-  backend:
-    - uri: com.example.orders.
-      match: prefix
-      allow: [publish, guard]
-  customer:
-    - uri: com.example.orders.
-      match: prefix
-      allow: [subscribe]
+```yaml title="guards.yaml"
+version: "1"
+listen:
+  websocket: 127.0.0.1:8084
+realms:
+  realm1:
+    roles:
+      backend:
+        - uri: com.example.orders.
+          match: prefix
+          allow: [publish, guard]
+      customer:
+        - uri: com.example.orders.
+          match: prefix
+          allow: [subscribe]
+    users:
+      - authid: backend
+        role: backend
+        ticket: demo-backend
+      - authid: alice
+        role: customer
+        ticket: demo-alice
+      - authid: bob
+        role: customer
+        ticket: demo-bob
+```
+
+```sh
+xconn serve --config guards.yaml
 ```
 
 In Rust, grant `Action::Guard`. The grant does two things:
@@ -41,39 +61,95 @@ Guarding is opt-in: `Permission::all()` does not include `guard`, and a realm
 without the grant needs no guards. The authorizer is not asked for `guard`
 access and cannot bypass the requirement.
 
+Go has no `guard` permission for embedded routers. Its sessions can
+guard topics on an `xconn` router or an embedded Rust router.
+
 `Router::remove_role` removes the requirement that the role's grants added,
 along with the guards that its sessions declared.
 
 ## Register the guard
 
-In the backend, use a Rust session with the `backend` role. Supply your own
-`customer_owns_order` function. It should look up the order identified by
-the topic and check it against the authenticated customer ID.
+In the backend, use a session with the `backend` role. The handler looks up the
+order identified by the topic and checks it against the authenticated customer
+ID. The Rust fragment calls your own `customer_owns_order` function. The Go
+program keeps the owners in a map and connects to the router above.
 
-```rust
-let guard = session
-    .guard_subscription("com.example.orders.", |request| async move {
-        customer_owns_order(&request.authid, &request.topic).await
-    })
-    .prefix()
-    .await?;
-```
+=== "Rust"
+
+    ```rust
+    let guard = session
+        .guard_subscription("com.example.orders.", |request| async move {
+            customer_owns_order(&request.authid, &request.topic).await
+        })
+        .prefix()
+        .await?;
+    ```
+
+=== "Go"
+
+    ```go title="guard/main.go"
+    package main
+
+    import (
+    	"context"
+    	"log"
+
+    	"github.com/xconnio/xconn/bindings/go"
+    )
+
+    var owners = map[string]string{"com.example.orders.42": "alice"}
+
+    func main() {
+    	ctx := context.Background()
+    	session, err := xconn.ConnectTicket(ctx, "ws://localhost:8084", "realm1", "backend", "demo-backend")
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer session.Close()
+
+    	guard := session.GuardSubscription("com.example.orders.", func(
+    		_ context.Context, request xconn.SubscriptionGuardRequest,
+    	) bool {
+    		owner, found := owners[request.Topic]
+    		return found && owner == request.AuthID
+    	}).Prefix().Send()
+    	if guard.Err != nil {
+    		log.Fatal(guard.Err)
+    	}
+    	log.Println("Guarding orders")
+
+    	<-session.Done()
+    }
+    ```
+
+    Run it with `go run ./guard`.
 
 A guard covers one exact topic unless `prefix()` or `wildcard()` is set. The
-handler receives a `SubscriptionGuardRequest` with the exact `topic` and the
-subscriber's `session_id`, `authid` and `authrole`, all supplied by the router.
-It returns whether to allow the subscription. The blocking API is the same, with
-a handler that returns a `bool` and an explicit `send()`.
+handler receives a `SubscriptionGuardRequest` with the exact topic and the
+subscriber's session ID, authid and authrole, all supplied by the router.
+It returns whether to allow the subscription. In Rust, the blocking API is the
+same, with a handler that returns a `bool` and an explicit `send()`. In Go, the handler's context ends if the router stops waiting.
 
 Subscribers do not change. A rejected subscription fails with
 `wamp.error.not_authorized`, as when the role lacks the permission.
 
-The guard lasts until `guard.remove()` or until its session disconnects.
-Dropping the handle does not remove it. After a reconnect, declare it again.
+The guard lasts until `guard.remove()`, `guard.Remove()` in Go, or until its
+session disconnects. Dropping the handle does not remove it. After a reconnect,
+declare it again.
 
-To check the policy, subscribe as the owner to `com.example.orders.42`,
-then repeat as a different customer. Only the owner should succeed. Stop
-the backend and try a new subscription. Even the owner should now be denied.
+To check the policy, subscribe as the owner:
+
+```sh
+xconn subscribe --url ws://127.0.0.1:8084 --authid alice --ticket demo-alice com.example.orders.42
+```
+
+Then repeat as a different customer, which fails with `wamp.error.not_authorized`:
+
+```sh
+xconn subscribe --url ws://127.0.0.1:8084 --authid bob --ticket demo-bob com.example.orders.42
+```
+
+Stop the backend and try a new subscription. Even the owner should now be denied.
 
 ## How the router decides
 
