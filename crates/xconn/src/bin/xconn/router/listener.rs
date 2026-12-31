@@ -406,10 +406,10 @@ impl StreamListener {
                             match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
                                 Ok(Ok(Established::Yamux(stream, allowed))) => {
                                     drop(handshake);
-                                    let _ = xconn::yamux::serve_with_serializers((*router).clone(), stream, &allowed).await;
+                                    let _ = xconn::yamux::serve_from((*router).clone(), stream, &allowed, ip).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
-                                    let _ = router.accept_with_permit(peer, Box::new(codec), Some(handshake)).await;
+                                    let _ = router.accept_from(peer, Box::new(codec), ip, Some(handshake)).await;
                                 }
                                 Ok(Ok(Established::Answered)) => {}
                                 Ok(Err(error)) => tracing::debug!(%error,"connection handshake rejected"),

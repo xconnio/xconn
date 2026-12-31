@@ -1,4 +1,4 @@
-use super::{ConnectionLimiter, MAX_ADDRESSES, RateLimit, TokenBucket};
+use super::{AddressLimiter, MAX_ADDRESSES, RateLimit, TokenBucket};
 use std::{
     net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
@@ -6,7 +6,7 @@ use std::{
 
 fn bucket(per_second: u32, burst: u32) -> (TokenBucket, Instant) {
     let start = Instant::now();
-    (TokenBucket::new(RateLimit { per_second, burst }, start), start)
+    (TokenBucket::new(RateLimit::per_second(per_second, burst), start), start)
 }
 
 fn take_all(bucket: &mut TokenBucket, now: Instant) -> usize {
@@ -46,14 +46,26 @@ fn a_rate_that_does_not_divide_a_second_loses_nothing() {
 }
 
 #[test]
+fn a_rate_per_minute_refills_continuously() {
+    let start = Instant::now();
+    let mut bucket = TokenBucket::new(RateLimit::per_minute(10, 10), start);
+    assert_eq!(take_all(&mut bucket, start), 10);
+    assert!(!bucket.take(start + Duration::from_nanos(5_999_999_999)));
+    assert!(bucket.take(start + Duration::from_secs(6)));
+    assert!(!bucket.take(start + Duration::from_secs(6)));
+    assert_eq!(take_all(&mut bucket, start + Duration::from_secs(36)), 5);
+}
+
+#[test]
 fn the_largest_limits_do_not_overflow() {
     let (mut bucket, start) = bucket(u32::MAX, u32::MAX);
     assert!(bucket.take(start));
     assert!(bucket.take(start + Duration::from_secs(u64::from(u32::MAX))));
 }
 
-fn limiter(per_second: u32, burst: u32) -> (ConnectionLimiter, Instant) {
-    (ConnectionLimiter::new(RateLimit { per_second, burst }), Instant::now())
+fn limiter(per_second: u32, burst: u32) -> (AddressLimiter, Instant) {
+    let limit = RateLimit::per_second(per_second, burst);
+    (AddressLimiter::new(limit, "a connection"), Instant::now())
 }
 
 fn ip(ip: &str) -> IpAddr {

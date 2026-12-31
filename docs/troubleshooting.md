@@ -119,5 +119,9 @@ If new connections are refused while others keep working, look for a warning
 that an address exceeded the [connection rate](router-settings.md#connection-rate).
 Clients behind one NAT or proxy share an allowance.
 
+If joining fails with `io.xconn.error.authentication_rate_limit_exceeded`, the
+credentials were not checked. The address made too many attempts to join, so
+wait or raise the [authentication rate](router-settings.md#authentication-rate).
+
 If many clients disconnected together, check for a [reload](management.md).
 Replacing a realm disconnects its sessions even if the listener stayed open.

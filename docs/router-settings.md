@@ -109,6 +109,8 @@ All fields under `clients` are optional positive integers. Only
 | `message_burst` | `messages_per_second` | Messages a session may send at once. Requires `messages_per_second`. |
 | `connections_per_second` | unlimited | Average number of [new connections per second](#connection-rate) from each IP address. |
 | `connection_burst` | `connections_per_second` | Connections an IP address may open at once. Requires `connections_per_second`. |
+| `authentications_per_minute` | unlimited | Average number of [attempts to join a realm per minute](#authentication-rate) from each IP address. |
+| `authentication_burst` | `authentications_per_minute` | Attempts an IP address may make at once. Requires `authentications_per_minute`. |
 
 See [Slow consumers](slow-consumers.md) for how the router handles a full
 queue. A procedure call's [timeout](slow-consumers.md#call-timeouts) is a
@@ -199,6 +201,46 @@ The router tracks up to 65,536 addresses and forgets one once its allowance is
 full again, which resets nothing. While the table is full, it refuses addresses
 it does not track yet. The table empties sooner when the burst is small compared
 to the rate. Refusals are logged as warnings, at most one per second.
+
+### Authentication rate
+
+Limit how often each IP address can try to join a realm. This slows down
+password guessing and protects your authentication service from bursts. It also
+covers clients that open many sessions over one connection, which the
+[connection rate](#connection-rate) does not count:
+
+```yaml
+clients:
+  authentications_per_minute: 10
+  authentication_burst: 10
+```
+
+In Rust, use `Router::new().with_authentication_rate_limit(10, 10)?`. The rate
+is per minute, unlike the other rates.
+
+An address can make 10 attempts at once. Its allowance then refills
+continuously, one attempt every 6 seconds, up to 10. Each time a client asks to
+join a realm counts as one attempt, whether it succeeds, fails or is abandoned.
+A challenge and its answer belong to the same attempt. Anonymous joins count
+too. All realms, users and listeners of the router share the allowance, so
+trying another username does not help.
+
+The router refuses an excess attempt with `ABORT` and
+`io.xconn.error.authentication_rate_limit_exceeded`, before it looks up the
+realm or runs an authenticator. The reply is the same whether or not the realm
+or user exists. Established sessions stay open, including those on the same
+connection.
+
+Unix sockets, in-process sessions and WebRTC have no client address and are
+exempt. A custom listener passes the address to `Router::accept_from` or
+`yamux::serve_from`. Sessions accepted in other ways are exempt.
+
+[Shared addresses](#shared-addresses) and [tracked
+addresses](#tracked-addresses) work as they do for the connection rate.
+Everyone behind one NAT or reverse proxy shares the allowance, including
+anonymous clients. Allow for all of them reconnecting after a restart: for an
+office of 500 users, set `authentication_burst` to at least 500. A client that
+moves to another network keeps the address it connected from.
 
 ## Applying changes
 

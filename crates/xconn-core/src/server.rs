@@ -270,7 +270,8 @@ impl Server {
                         let router = router.clone();
                         let protocols = protocols.clone();
                         let transport = transport.clone();
-                        connections.spawn(serve_connection(router, stream, transport, protocols, Some(permit)));
+                        let client = Some(peer.ip());
+                        connections.spawn(serve_connection(router, stream, client, transport, protocols, Some(permit)));
                     }
                 }
             }
@@ -295,6 +296,7 @@ impl Server {
 async fn serve_connection<S>(
     router: Arc<Router>,
     stream: S,
+    client: Option<std::net::IpAddr>,
     transport: Transport,
     protocols: Option<WebSocketProtocols>,
     permit: Option<OwnedSemaphorePermit>,
@@ -317,7 +319,7 @@ async fn serve_connection<S>(
             None => Box::new(stream),
         };
         drop(permit);
-        let _ = super::yamux::serve((*router).clone(), stream).await;
+        let _ = super::yamux::serve_from((*router).clone(), stream, &[], client).await;
         return;
     }
     let websocket = matches!(transport, Transport::WebSocket);
@@ -336,14 +338,12 @@ async fn serve_connection<S>(
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(session)).await {
         Ok(Ok(WebSocketConnection::Session(peer, codec))) => {
-            let _ = router
-                .accept_transport(peer, Box::new(codec), Default::default(), permit)
-                .await;
+            let _ = router.accept_from(peer, Box::new(codec), client, permit).await;
         }
         #[cfg(feature = "yamux")]
         Ok(Ok(WebSocketConnection::Yamux(stream, allowed))) => {
             drop(permit);
-            let _ = super::yamux::serve_with_serializers((*router).clone(), stream, &allowed).await;
+            let _ = super::yamux::serve_from((*router).clone(), stream, &allowed, client).await;
         }
         _ => {}
     }
@@ -430,7 +430,7 @@ impl UnixServer {
                         };
                         let router = router.clone();
                         let transport = transport.clone();
-                        connections.spawn(serve_connection(router, stream, transport, None, None));
+                        connections.spawn(serve_connection(router, stream, None, transport, None, None));
                     }
                 }
             }

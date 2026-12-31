@@ -6,11 +6,14 @@ use wampproto::{
     messages::hello::Hello,
 };
 
+const RATE_LIMIT_EXCEEDED: &str = "io.xconn.error.authentication_rate_limit_exceeded";
+
 impl Router {
     pub(super) async fn handshake(
         &self,
         peer: &dyn TransportPeer,
         serializer: &dyn Serializer,
+        client: Option<std::net::IpAddr>,
     ) -> Result<(Arc<RwLock<Realm>>, Arc<SessionDetails>, Vec<u8>), Error> {
         let hello = tokio::time::timeout(Duration::from_secs(10), peer.read())
             .await
@@ -23,6 +26,22 @@ impl Router {
                 return Err(err);
             }
         };
+        // Refuse before looking anything up, so the reply reveals nothing about realms or users.
+        if let (Some(limiter), Some(ip)) = (&self.authentication_limiter, client)
+            && !limiter.allow(ip, std::time::Instant::now())
+        {
+            let abort = wampproto::messages::abort::Abort {
+                details: HashMap::from([(
+                    "message".into(),
+                    Value::Str("too many authentication attempts, try again later".into()),
+                )]),
+                reason: RATE_LIMIT_EXCEEDED.into(),
+                args: None,
+                kwargs: None,
+            };
+            peer.write(serializer.serialize(&abort)?).await?;
+            return Err(Error::new("authentication rate limit exceeded"));
+        }
         let hello = msg.as_any().downcast_ref::<Hello>().unwrap();
         let realm = self.realms.lock().unwrap().get(&hello.realm).cloned();
         let resolver = match &realm {

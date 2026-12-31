@@ -64,8 +64,22 @@ impl Router {
         serializer: Box<dyn Serializer>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<(), Error> {
-        self.accept_transport(peer, serializer, SessionTransport::default(), permit)
-            .await
+        self.accept_from(peer, serializer, None, permit).await
+    }
+
+    /// Accept a peer that connected from `client`, so the authentication rate limit applies to it.
+    pub async fn accept_from(
+        &self,
+        peer: Box<dyn TransportPeer>,
+        serializer: Box<dyn Serializer>,
+        client: Option<std::net::IpAddr>,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<(), Error> {
+        let transport = SessionTransport {
+            client,
+            ..Default::default()
+        };
+        self.accept_transport(peer, serializer, transport, permit).await
     }
 
     pub async fn accept_notified(
@@ -78,6 +92,7 @@ impl Router {
             peer,
             serializer,
             SessionTransport {
+                client: None,
                 authenticated: Some(authenticated),
                 #[cfg(feature = "rpc-streams")]
                 streams: None,
@@ -105,7 +120,7 @@ impl Router {
         }
         let peer: Arc<dyn TransportPeer> = peer.into();
         // Release the handshake future before parking the long-lived connection task.
-        let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref())).await;
+        let handshake = Box::pin(self.handshake(peer.as_ref(), serializer.as_ref(), transport.client)).await;
         drop(permit);
         let result = match handshake {
             Ok((realm, details, welcome)) => {
@@ -528,6 +543,7 @@ impl Router {
                     serializer,
                     Arc::new(details),
                     SessionTransport {
+                        client: None,
                         authenticated: Some(ready),
                         #[cfg(feature = "rpc-streams")]
                         streams: None,

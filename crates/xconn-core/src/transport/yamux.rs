@@ -164,9 +164,20 @@ pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
 
 /// Serve a yamux connection with an optional serializer allowlist.
 pub async fn serve_with_serializers(router: Router, stream: BoxStream, serializers: &[Codec]) -> Result<(), Error> {
+    serve_from(router, stream, serializers, None).await
+}
+
+/// Serve a yamux connection from `client`, so the authentication rate limit applies to its sessions.
+pub async fn serve_from(
+    router: Router,
+    stream: BoxStream,
+    serializers: &[Codec],
+    client: Option<std::net::IpAddr>,
+) -> Result<(), Error> {
     let serializers: Arc<[Codec]> = serializers.into();
     let connection = Connection::new(stream, yamux::Mode::Server);
     let transport = crate::router::SessionTransport {
+        client,
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
         streams: Some(crate::stream_ids::Streams::new(connection.opener(false))),

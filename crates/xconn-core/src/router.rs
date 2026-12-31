@@ -53,7 +53,7 @@ mod watches;
 pub use config::*;
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
-use rate_limit::{ConnectionLimiter, RateLimit, TokenBucket};
+use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
 
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
@@ -954,7 +954,8 @@ pub struct Router {
     slow_consumer_limits: SlowConsumerLimits,
     slow_consumers: Arc<AtomicU64>,
     message_rate_limit: Option<RateLimit>,
-    connection_limiter: Option<Arc<ConnectionLimiter>>,
+    connection_limiter: Option<Arc<AddressLimiter>>,
+    authentication_limiter: Option<Arc<AddressLimiter>>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -962,6 +963,8 @@ pub struct Router {
 
 #[derive(Clone, Default)]
 pub(crate) struct SessionTransport {
+    /// The address the connection came from, if it has one.
+    pub(crate) client: Option<std::net::IpAddr>,
     pub(crate) authenticated: Option<tokio::sync::watch::Sender<Option<SessionDetails>>>,
     #[cfg(feature = "rpc-streams")]
     pub(crate) streams: Option<Arc<super::stream_ids::Streams>>,
@@ -1029,7 +1032,7 @@ impl Router {
         if per_second == 0 || burst == 0 {
             return Err(Error::new("the message rate and burst must be positive"));
         }
-        self.message_rate_limit = Some(RateLimit { per_second, burst });
+        self.message_rate_limit = Some(RateLimit::per_second(per_second, burst));
         Ok(self)
     }
 
@@ -1040,7 +1043,21 @@ impl Router {
         if per_second == 0 || burst == 0 {
             return Err(Error::new("the connection rate and burst must be positive"));
         }
-        self.connection_limiter = Some(Arc::new(ConnectionLimiter::new(RateLimit { per_second, burst })));
+        let limit = RateLimit::per_second(per_second, burst);
+        self.connection_limiter = Some(Arc::new(AddressLimiter::new(limit, "a connection")));
+        Ok(self)
+    }
+
+    /// Limit attempts to join a realm from each IP address to `per_minute` on average and `burst` at once,
+    /// across all realms and listeners of this router and its clones. Unlimited by default.
+    /// Anonymous joins count. An IPv6 /64 network counts as one address. Sessions without an address,
+    /// such as those over Unix sockets, are exempt.
+    pub fn with_authentication_rate_limit(mut self, per_minute: u32, burst: u32) -> Result<Self, Error> {
+        if per_minute == 0 || burst == 0 {
+            return Err(Error::new("the authentication rate and burst must be positive"));
+        }
+        let limit = RateLimit::per_minute(per_minute, burst);
+        self.authentication_limiter = Some(Arc::new(AddressLimiter::new(limit, "an authentication attempt")));
         Ok(self)
     }
 

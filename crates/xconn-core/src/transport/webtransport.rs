@@ -669,6 +669,7 @@ async fn serve_request(
     }
 
     let transport = crate::router::SessionTransport {
+        client: Some(connection.remote_address().ip()),
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
         streams: Some(crate::stream_ids::Streams::new(opener(connection.clone(), false))),
