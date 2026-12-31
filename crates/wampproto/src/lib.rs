@@ -22,6 +22,7 @@ pub mod authenticators;
 pub mod broker;
 #[cfg(feature = "router")]
 pub mod dealer;
+pub mod guard;
 #[cfg(feature = "std")]
 pub mod history;
 pub mod idgen;

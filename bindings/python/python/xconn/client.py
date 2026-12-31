@@ -13,6 +13,7 @@ from xconn import serializers
 
 from . import _bridge as bridge
 from .discovery import Discovery
+from .guard import GuardRequest, SubscriptionGuard
 from .history import HistoryRequest, historical_events
 from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
@@ -122,6 +123,7 @@ class Session:
             pass
         finally:
             close_all(self)
+            self._callbacks.clear()
             # Drop handlers not yet started, as shutting down the pool does for its own queue.
             with self._queues_lock:
                 for queue in self._queues.values():
@@ -222,6 +224,13 @@ class Session:
     def subscribe(self, topic: str, event_handler) -> SubscribeRequest:
         return SubscribeRequest(topic, event_handler, session=self)
 
+    def guard_subscription(self, topic: str, handler) -> GuardRequest:
+        """Prepare a guard that decides who may subscribe to a topic. It lasts until removed or disconnected.
+
+        The handler gets a SubscriptionGuardRequest. Only a handler that returns True approves.
+        """
+        return GuardRequest(topic, handler, session=self)
+
     def probe(self, uri: str) -> Probe:
         """Check, wait for or watch the callees of a procedure or the subscribers of a topic."""
         return Probe(uri, session=self)
@@ -268,6 +277,9 @@ class Session:
 
     def _execute_register(self, req: RegisterRequest):
         return self._register(req.procedure, req.handler, options=req.request_options)
+
+    def _execute_guard(self, req: GuardRequest):
+        return SubscriptionGuard(self._register(*req._blocking()))
 
     def _execute_publish(self, req: PublishRequest):
         try:

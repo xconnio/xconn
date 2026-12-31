@@ -1,5 +1,6 @@
 import type { MultiplexedStreams } from "./rpc-streams.js";
 import { Discovery } from "./discovery.js";
+import { GuardRequest, type SubscriptionGuardHandler } from "./guard.js";
 import { type HistoricalEvent, historicalEvents, HistoryRequest } from "./history.js";
 import { Probe } from "./probe.js";
 import { Call } from "./call.js";
@@ -124,6 +125,14 @@ export class Session {
 
     subscribe(topic: string, handler: EventHandler): SubscribeRequest {
         return new SubscribeRequest(this.#requestOperations, topic, handler);
+    }
+
+    /**
+     * Prepare a guard that decides who may subscribe to a topic. It lasts until removed or disconnected.
+     * Only a handler that returns true approves.
+     */
+    guardSubscription(topic: string, handler: SubscriptionGuardHandler): GuardRequest {
+        return new GuardRequest(this.#requestOperations, topic, handler);
     }
 
     /** Prepare a read of a topic's event history. It needs no subscription. */

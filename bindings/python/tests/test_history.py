@@ -1,12 +1,10 @@
 import asyncio
 import json
-import re
-import subprocess
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
+from cli_router import cli_router
 from test_router import settle
 from xconn import ApplicationError, AsyncClient, Client, JSONSerializer
 from xconn.exception import ProtocolError
@@ -30,20 +28,8 @@ def router(tmp_path):
             "plain": role("history"),
         },
     }
-    path = tmp_path / "history.yaml"
-    path.write_text(json.dumps(config))
-    binary = Path(__file__).resolve().parents[3] / "target/debug/xconn"
-    with (tmp_path / "router.log").open("w+") as log:
-        process = subprocess.Popen([str(binary), "serve", "-c", str(path)], stdout=subprocess.DEVNULL, stderr=log)
-        try:
-            deadline = time.monotonic() + 10
-            while "Router ready" not in (output := (tmp_path / "router.log").read_text()):
-                assert process.poll() is None and time.monotonic() < deadline, f"router did not start: {output}"
-                time.sleep(0.01)
-            yield {scheme: re.search(rf"{scheme}://[\d.:]+", output)[0] for scheme in ("ws", "rs")}
-        finally:
-            process.terminate()
-            process.wait(timeout=5)
+    with cli_router(tmp_path, config) as addresses:
+        yield addresses
 
 
 @pytest.fixture(params=[Client, AsyncClient])

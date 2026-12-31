@@ -58,6 +58,7 @@ def test_async_reader_reports_unexpected_native_errors(closing):
         session = AsyncSession.__new__(AsyncSession)
         session._closing = closing
         session._streams = weakref.WeakValueDictionary()
+        session._callbacks = {}
         session._tasks = set()
         session._disconnect_callbacks = []
         failure = RuntimeError("native queue failed")

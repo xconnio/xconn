@@ -25,6 +25,8 @@ export type { InvocationPolicy } from "./requests.js";
 export { PayloadError } from "./payload.js";
 
 export { Discovery } from "./discovery.js";
+export { GuardRequest, SubscriptionGuard } from "./guard.js";
+export type { SubscriptionGuardHandler, SubscriptionGuardRequest } from "./guard.js";
 export { HistoricalEvent, HistoryRequest } from "./history.js";
 export { Probe, ProbeRequest } from "./probe.js";
 export type { ProbeWatcher } from "./probe.js";

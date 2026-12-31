@@ -158,6 +158,21 @@ async fn dispatch_fields(mut f: HashMap<String, Value>) -> Result<resources::Out
                 args,
             ]))?)
         }
+        "guard_request" => {
+            let kwargs = values::request_kwargs(&mut f)?.unwrap_or_default();
+            plain(match xconn::SubscriptionGuardRequest::from_kwargs(kwargs) {
+                Some(request) => values::object_value([
+                    ("topic", Value::Str(request.topic)),
+                    ("session", Value::Int(request.session_id)),
+                    ("authid", Value::Str(request.authid)),
+                    ("authrole", Value::Str(request.authrole)),
+                ]),
+                None => values::object_value([(
+                    "protocol_error",
+                    Value::Str("invalid subscription guard request".into()),
+                )]),
+            })
+        }
         "close" => {
             let handle = handle_field(&f, "handle")?;
             let stopped = resources::listener_stopped(handle);

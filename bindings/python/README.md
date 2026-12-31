@@ -490,6 +490,25 @@ watcher.cancel()
 
 With `AsyncSession`, await the probe, `wait()`, `watch()` and `cancel()`. A watch handler can be a coroutine function.
 
+## Guard subscriptions
+
+A [subscription guard](https://github.com/xconnio/xconn/blob/main/docs/subscription-guards.md) decides who may
+subscribe to a topic. Only a handler that returns `True` approves:
+
+```python
+guard = (
+    session.guard_subscription(
+        "com.example.orders.",
+        lambda request: owners.get(request.topic) == request.authid,
+    )
+    .prefix()
+    .send()
+)
+guard.remove()
+```
+
+With `AsyncSession`, await the request and `remove()`. The handler can be a coroutine function.
+
 ## Progressive results
 
 ```python

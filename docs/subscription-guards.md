@@ -61,8 +61,8 @@ Guarding is opt-in: `Permission::all()` does not include `guard`, and a realm
 without the grant needs no guards. The authorizer is not asked for `guard`
 access and cannot bypass the requirement.
 
-Go and Dart have no `guard` permission for embedded routers. Their sessions can
-guard topics on an `xconn` router or an embedded Rust router.
+Go, Dart and Python have no `guard` permission for embedded routers. Their
+sessions can guard topics on an `xconn` router or an embedded Rust router.
 
 `Router::remove_role` removes the requirement that the role's grants added,
 along with the guards that its sessions declared.
@@ -71,8 +71,8 @@ along with the guards that its sessions declared.
 
 In the backend, use a session with the `backend` role. The handler looks up the
 order identified by the topic and checks it against the authenticated customer
-ID. The Rust fragment calls your own `customer_owns_order` function. The Go and
-Dart programs keep the owners in a map and connect to the router above.
+ID. The Rust fragment calls your own `customer_owns_order` function. The other
+programs keep the owners in a map and connect to the router above.
 
 === "Rust"
 
@@ -142,6 +142,74 @@ Dart programs keep the owners in a map and connect to the router above.
 
     Run it with `dart run bin/guard.dart`.
 
+=== "Python"
+
+    ```python title="guard.py"
+    import threading
+
+    from xconn import Client, TicketAuthenticator
+
+    OWNERS = {"com.example.orders.42": "alice"}
+
+
+    def owns_order(request):
+        return OWNERS.get(request.topic) == request.authid
+
+
+    disconnected = threading.Event()
+    client = Client(TicketAuthenticator("backend", "demo-backend"))
+    with client.connect("ws://localhost:8084", "realm1", disconnect_callback=disconnected.set) as session:
+        session.guard_subscription("com.example.orders.", owns_order).prefix().send()
+        print("Guarding orders")
+        disconnected.wait()
+    ```
+
+    Run it with `python guard.py`.
+
+=== "Python (asyncio)"
+
+    ```python title="guard_async.py"
+    import asyncio
+
+    from xconn import AsyncClient, TicketAuthenticator
+
+    OWNERS = {"com.example.orders.42": "alice"}
+
+
+    async def owns_order(request):
+        return OWNERS.get(request.topic) == request.authid
+
+
+    async def main():
+        disconnected = asyncio.Event()
+        client = AsyncClient(TicketAuthenticator("backend", "demo-backend"))
+        async with await client.connect("ws://localhost:8084", "realm1", disconnect_callback=disconnected.set) as session:
+            await session.guard_subscription("com.example.orders.", owns_order).prefix()
+            print("Guarding orders")
+            await disconnected.wait()
+
+
+    asyncio.run(main())
+    ```
+
+    Run it with `python guard_async.py`.
+
+=== "JavaScript"
+
+    ```js title="guard.mjs"
+    import { connectTicket } from "@xconnio/xconn";
+
+    const owners = { "com.example.orders.42": "alice" };
+
+    const session = await connectTicket("ws://localhost:8084", "realm1", "backend", "demo-backend");
+    await session
+        .guardSubscription("com.example.orders.", ({ topic, authid }) => owners[topic] === authid)
+        .prefix();
+    console.log("Guarding orders");
+    ```
+
+    Run it with `node --import ./setup.mjs guard.mjs`.
+
 A guard covers one exact topic unless `prefix()` or `wildcard()` is set. The
 handler receives a `SubscriptionGuardRequest` with the exact topic and the
 subscriber's session ID, authid and authrole, all supplied by the router.
@@ -149,6 +217,10 @@ It returns whether to allow the subscription. In Rust, the blocking API is the
 same, with a handler that returns a `bool` and an explicit `send()`. In Dart, the
 handler can return a `bool` or a `Future<bool>`, and an exception denies the
 subscription. In Go, the handler's context ends if the router stops waiting.
+
+In Python and JavaScript, only `True` or `true` itself approves. Any other value,
+or an exception, denies the subscription. The handler can be a coroutine function
+with Python's `AsyncSession`, and can return a promise in JavaScript.
 
 Subscribers do not change. A rejected subscription fails with
 `wamp.error.not_authorized`, as when the role lacks the permission.
