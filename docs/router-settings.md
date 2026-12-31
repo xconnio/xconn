@@ -105,10 +105,41 @@ All fields under `clients` are optional positive integers. Only
 | `write_deadline_secs` | 10 | Disconnect a client if a write blocks longer than this. |
 | `ping_interval_secs` | 30 | Idle seconds before pinging a client on a transport that supports it. |
 | `ping_timeout_secs` | 10 | Seconds to wait for a ping reply. |
+| `messages_per_second` | unlimited | Average number of messages each session may send per second. |
+| `message_burst` | `messages_per_second` | Messages a session may send at once. Requires `messages_per_second`. |
 
 See [Slow consumers](slow-consumers.md) for how the router handles a full
 queue. A procedure call's [timeout](slow-consumers.md#call-timeouts) is a
 per-call option in milliseconds.
+
+### Message rate
+
+Limit how fast each session can send messages so a runaway or abusive client
+cannot take processing time from others:
+
+```yaml
+clients:
+  messages_per_second: 1000
+  message_burst: 2000
+```
+
+In Rust, use `Router::new().with_message_rate_limit(1000, 2000)?`.
+
+A new session can send 2,000 messages at once. Its allowance then refills
+continuously at 1,000 messages per second, up to 2,000. Every WAMP message the
+client sends after joining counts as one, whatever its type or size. This
+includes the results a callee returns and the acknowledgements a client sends.
+Messages the router sends, transport pings and RPC stream data do not count.
+
+The router disconnects a session that exceeds the limit with `GOODBYE` and
+`xconn.close.rate_limit_exceeded`, and logs a warning with its session ID,
+realm, authid and authrole. Replies still queued for it are discarded. A client
+that keeps sending may see only the closed connection.
+
+Each session has its own allowance, even when several share a connection or a
+user. Reconnecting starts a full one. In-process sessions are exempt. Set the
+burst above the largest group of messages a client sends together, such as the
+subscriptions and registrations it makes on connecting.
 
 ## Applying changes
 

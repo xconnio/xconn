@@ -3,9 +3,12 @@ use super::dispatch::dispatch_message;
 use super::handshake::{protocol_violation, reject_unknown_realm};
 use super::*;
 use crate::{joiner::join, peer::MemoryPeer, session::Session};
+use std::time::Instant;
 
 /// Maximum messages processed before yielding. Buffered reads can otherwise monopolize a worker.
 const READ_TURN: u32 = 32;
+
+const RATE_LIMIT_EXCEEDED: &str = "xconn.close.rate_limit_exceeded";
 
 struct Attachment {
     attachment: Arc<()>,
@@ -295,6 +298,10 @@ impl Router {
             }
             err
         };
+        let mut bucket = self
+            .message_rate_limit
+            .filter(|_| !in_process)
+            .map(|limit| TokenBucket::new(limit, Instant::now()));
         let mut handled: u32 = 0;
         let result = loop {
             // A client whose replies are piling up is not read from until they drain.
@@ -313,10 +320,33 @@ impl Router {
                 }
             };
             queue_state.reads.fetch_add(1, Ordering::Relaxed);
-            let msg = match data.map(|data| serializer.deserialize(data)) {
-                Ok(Ok(msg)) => msg,
-                Ok(Err(err)) => break Err(violation(err.into())),
+            let data = match data {
+                Ok(data) => data,
                 Err(err) => break Err(err),
+            };
+            if let Some(bucket) = &mut bucket
+                && !bucket.take(Instant::now())
+            {
+                tracing::warn!(
+                    session = id,
+                    realm = %session.realm,
+                    authid = %session.authid,
+                    authrole = %session.auth_role,
+                    "disconnected a client that exceeded the message rate limit"
+                );
+                let goodbye = Goodbye {
+                    details: HashMap::from([("message".into(), Value::Str("too many messages were sent".into()))]),
+                    reason: RATE_LIMIT_EXCEEDED.into(),
+                };
+                let mut realm = realm.write().unwrap();
+                if realm.check_attachment(id, &attachment_guard.attachment).is_ok() {
+                    realm.close_client(id, Arc::new(goodbye));
+                }
+                break Err(Error::new("message rate limit exceeded"));
+            }
+            let msg = match serializer.deserialize(data) {
+                Ok(msg) => msg,
+                Err(err) => break Err(violation(err.into())),
             };
             if version.load(Ordering::Acquire) != snapshot.version {
                 snapshot = realm.read().unwrap().snapshot(serializer.codec());

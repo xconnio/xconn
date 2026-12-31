@@ -99,6 +99,8 @@ struct ClientsFile {
     write_deadline_secs: Option<u64>,
     ping_interval_secs: Option<u64>,
     ping_timeout_secs: Option<u64>,
+    messages_per_second: Option<u32>,
+    message_burst: Option<u32>,
 }
 
 /// How long the router waits between pings to each client, and for each answer.
@@ -113,6 +115,8 @@ struct ClientLimits {
     write_deadline: Duration,
     ping_interval: Duration,
     ping_timeout: Duration,
+    /// Messages per second and burst for each session.
+    message_rate: Option<(u32, u32)>,
 }
 
 impl ClientLimits {
@@ -123,8 +127,18 @@ impl ClientLimits {
             write_deadline_secs: None,
             ping_interval_secs: None,
             ping_timeout_secs: None,
+            messages_per_second: None,
+            message_burst: None,
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
+        let message_rate = match (file.messages_per_second, file.message_burst) {
+            (Some(0), _) | (_, Some(0)) => {
+                return Err("clients.messages_per_second and clients.message_burst must be positive".into());
+            }
+            (Some(rate), burst) => Some((rate, burst.unwrap_or(rate))),
+            (None, Some(_)) => return Err("clients.message_burst needs clients.messages_per_second".into()),
+            (None, None) => None,
+        };
         let limits = Self {
             max_pending_handshakes: file
                 .max_pending_handshakes
@@ -133,6 +147,7 @@ impl ClientLimits {
             write_deadline: secs(file.write_deadline_secs, xconn::router::DEFAULT_WRITE_DEADLINE),
             ping_interval: secs(file.ping_interval_secs, DEFAULT_PING_INTERVAL),
             ping_timeout: secs(file.ping_timeout_secs, DEFAULT_PING_TIMEOUT),
+            message_rate,
         };
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
             return Err(format!(
@@ -951,6 +966,9 @@ impl Config {
         if !limits.ping_interval.is_zero() {
             router = router.with_keepalive(limits.ping_interval, limits.ping_timeout)?;
         }
+        if let Some((per_second, burst)) = limits.message_rate {
+            router = router.with_message_rate_limit(per_second, burst)?;
+        }
         let (realms, management_config) = self.realm_configs()?;
         router.configure_realms(&HashSet::new(), realms)?;
         Ok((router, management_config))
@@ -1519,6 +1537,7 @@ mod tests {
                 write_deadline: Duration::from_secs(10),
                 ping_interval: Duration::from_secs(30),
                 ping_timeout: Duration::from_secs(10),
+                message_rate: None,
             }
         );
 
@@ -1536,6 +1555,7 @@ mod tests {
                 write_deadline: Duration::from_secs(3),
                 ping_interval: Duration::from_secs(5),
                 ping_timeout: Duration::from_secs(2),
+                message_rate: None,
             }
         );
 
@@ -1550,6 +1570,29 @@ mod tests {
             .replace("#   ping_interval_secs: 30", "  ping_interval_secs: 0")
             .replace("# clients:", "clients:");
         assert!(parse(&off).unwrap().client_limits.ping_interval.is_zero());
+    }
+
+    #[test]
+    fn message_rate_needs_a_positive_rate_and_defaults_the_burst_to_it() {
+        let sample = &include_str!("config.yaml").replace("\r\n", "\n");
+        let with = |fields: &str| parse(&format!("{sample}\nclients: {{{fields}}}\n"));
+
+        let rate = |fields| with(fields).unwrap().client_limits.message_rate;
+        assert_eq!(rate("messages_per_second: 1000"), Some((1000, 1000)));
+        assert_eq!(
+            rate("messages_per_second: 1000, message_burst: 2000"),
+            Some((1000, 2000))
+        );
+
+        for invalid in [
+            "messages_per_second: 0",
+            "messages_per_second: -1",
+            "messages_per_second: 1.5",
+            "messages_per_second: 1000, message_burst: 0",
+            "message_burst: 2000",
+        ] {
+            assert!(with(invalid).is_err(), "{invalid}");
+        }
     }
 
     // It includes a Unix socket, which other platforms refuse.
