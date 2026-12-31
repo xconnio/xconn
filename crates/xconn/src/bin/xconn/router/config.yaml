@@ -47,6 +47,7 @@ realms:
 # within the timeout. Set ping_interval_secs to 0 to disable idle probes.
 # Each TCP or Unix listener pauses accepts at max_pending_handshakes.
 # Set max_connections and max_connections_per_ip to limit how many connections are open at once.
+# Set max_sessions_per_realm to limit the network sessions joined to each realm.
 # Set messages_per_second to disconnect sessions that send faster. They can send message_burst
 # messages at once, which defaults to messages_per_second. There is no rate limit by default.
 # Set connections_per_second and connection_burst to limit new connections from each IP address.
@@ -60,6 +61,7 @@ realms:
 #   max_pending_handshakes: 1024
 #   max_connections: 10000
 #   max_connections_per_ip: 100
+#   max_sessions_per_realm: 1000
 #   messages_per_second: 1000
 #   message_burst: 2000
 #   connections_per_second: 20
