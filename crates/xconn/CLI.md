@@ -335,12 +335,17 @@ For Bash completion with a Cargo-installed CLI, add
 
 ### Procedure readiness
 
-Use `session.call(uri).send_when_available(timeout).await` when a service
-may register its procedure after the caller connects. The helper retries only
-`wamp.error.no_such_procedure`, with capped exponential backoff. A callee can
-return the same error, so use the helper only for calls that are safe to repeat.
-The timeout covers the entire operation, including the wait for a reply after
-the router dispatches the call.
+When a service may register its procedure after the caller connects, wait for a
+callee and then send the call once:
+
+```rust
+session.probe(uri).callees().wait(timeout).await?;
+let result = session.call(uri).await?;
+```
+
+Waiting needs [probe permission](../../docs/probe.md#permissions) on the procedure.
+The timeout covers only the wait, not the call. The callee can disconnect before
+the call arrives, so still handle errors from the call, including `result.error`.
 
 ### Accounts
 

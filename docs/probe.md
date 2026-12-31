@@ -110,8 +110,41 @@ a callee or subscriber, immediately if there already is:
 
 It fails if the timeout expires or the session disconnects first. In Go,
 canceling the context also ends the wait. In Dart, to stop waiting earlier,
-[watch](#watching-for-changes) instead and cancel the subscription. In Rust, to call the procedure as soon
-as it is registered, use `CallBuilder::send_when_available`.
+[watch](#watching-for-changes) instead and cancel the subscription.
+
+To call a procedure as soon as it is registered, wait for its callee and then
+send the call once:
+
+=== "Rust"
+
+    ```rust
+    session.probe("com.foo.bar").callees().wait(Duration::from_secs(30)).await?;
+    let result = session.call("com.foo.bar").await?;
+    ```
+
+=== "Go"
+
+    ```go
+    if err := session.Probe("com.foo.bar").Callees().Wait(ctx); err != nil {
+    	return err
+    }
+    result := session.Call("com.foo.bar").SendContext(ctx)
+    ```
+
+=== "Dart"
+
+    ```dart
+    await session.probe("com.foo.bar").callees().wait(timeout: const Duration(seconds: 30));
+    final result = await session.call("com.foo.bar");
+    ```
+
+Waiting needs [probe permission](#permissions) as well as permission to call. In
+Rust and Dart, the timeout covers only the wait, not the call. The callee can
+disconnect before the call arrives, so still handle errors from the call. In Rust,
+check `result.error` for an error from the router or callee.
+
+Don't retry on `wamp.error.no_such_procedure` unless the call is safe to repeat:
+a callee can return the same error after doing some of the work.
 
 ## Watching for changes
 
