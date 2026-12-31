@@ -358,3 +358,136 @@ class HistoryRequest extends _Request<List<HistoricalEvent>> {
     return sess._executeHistory(this);
   }
 }
+
+/// Chooses what to probe a URI for.
+class ProbeBuilder {
+  ProbeBuilder._(this._session, this._uri);
+
+  final Session _session;
+  final String _uri;
+
+  /// Looks for a callee that a call to this procedure can reach, including this session.
+  ProbeRequest callees() => ProbeRequest._(_session, _uri, "callees");
+
+  /// Looks for another session subscribed to this topic, directly or by a pattern.
+  ProbeRequest subscribers() => ProbeRequest._(_session, _uri, "subscribers");
+}
+
+/// Asks the router whether a procedure has a callee or a topic has another subscriber.
+/// Awaiting it checks the current state. Sessions can come and go at any time, so treat the answer as a hint.
+class ProbeRequest extends _Request<bool> {
+  ProbeRequest._(this._session, this._uri, this._kind);
+
+  // How many updates of a watch can wait to be read. The call fails if there are more.
+  static const _bufferSize = 65536;
+
+  final Session _session;
+  final String _uri;
+  final String _kind;
+
+  CallRequest _call() => _session.call("io.xconn.probe").args([_uri, _kind]);
+
+  static bool _available(Result result) {
+    if (result.args case [final bool available]) {
+      return available;
+    }
+    throw ProtocolError("invalid probe result");
+  }
+
+  /// Unlike other requests, asks again each time it is awaited, because the answer changes.
+  @override
+  Future<bool> send() => _run();
+
+  @override
+  Future<bool> _run() async => _available(await _call().send());
+
+  /// Completes once there is a callee or subscriber, immediately if there already is.
+  /// Throws a [TimeoutException] after [timeout], or a [ProtocolError] if the session disconnects first.
+  Future<void> wait({Duration? timeout}) async {
+    final updates = StreamIterator(watch());
+    Future<void> found() async {
+      while (await updates.moveNext()) {
+        if (updates.current) {
+          return;
+        }
+      }
+      throw ProtocolError("session disconnected");
+    }
+
+    try {
+      await (timeout == null ? found() : found().timeout(timeout));
+    } finally {
+      await updates.cancel();
+    }
+  }
+
+  /// Emits whether there is a callee or subscriber, then a change whenever the first one arrives or the
+  /// last one leaves. Changes that are undone while the subscription is paused are skipped, which includes
+  /// the time an `await for` spends in its body.
+  /// Canceling the subscription ends the watch, and the stream closes when the session disconnects.
+  Stream<bool> watch() {
+    late final StreamController<bool> controller;
+    Call? call;
+    var canceled = false;
+    bool? latest;
+    bool? reported;
+
+    void report() {
+      if (latest != reported) {
+        reported = latest;
+        controller.add(latest!);
+      }
+    }
+
+    Future<Result?> receive(Call call) async {
+      try {
+        return await call.receive();
+      } on Object {
+        // Once the watch is open, only a lost session or a cancellation ends it.
+        if (latest == null) {
+          rethrow;
+        }
+        return null;
+      }
+    }
+
+    Future<void> run() async {
+      try {
+        final opened = call = await _call().kwarg("watch", true).stream(bufferSize: _bufferSize);
+        while (!canceled) {
+          final result = await receive(opened);
+          if (canceled || result == null) {
+            break;
+          }
+          if (!result.progress) {
+            throw ProtocolError("the router did not keep the watch open");
+          }
+          latest = _available(result);
+          if (!controller.isPaused) {
+            report();
+          }
+        }
+        if (!canceled) {
+          report();
+        }
+      } on Object catch (error, stack) {
+        if (!canceled) {
+          controller.addError(error, stack);
+        }
+      } finally {
+        await call?.cancel();
+        await controller.close();
+      }
+    }
+
+    controller = StreamController<bool>(
+      onListen: () => unawaited(run()),
+      onResume: report,
+      onCancel: () async {
+        canceled = true;
+        await call?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+}

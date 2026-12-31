@@ -1,3 +1,4 @@
+import "dart:async";
 import "dart:typed_data";
 
 import "package:test/test.dart";
@@ -76,6 +77,31 @@ void main() {
     final call = await session.call("app.path").stream();
     addTearDown(call.close);
     expect((await call.results().single).args, ["direct"]);
+  }, skip: skip);
+
+  test("probes stay on the routed path", () async {
+    final server = await TransportPeer.start();
+    addTearDown(server.close);
+    final url = server.addresses["ws"] as String;
+    final session = await Client(
+      config: ClientConfig(direct: const DirectConfig(iceServers: [])),
+    ).connect(url, "edge");
+    addTearDown(session.close);
+    final other = await Client().connect(url, "edge");
+    addTearDown(other.close);
+    await _waitFor(session, ConnectionPath.direct);
+
+    final request = session.probe("probe.topic").subscribers();
+    final updates = StreamIterator(request.watch());
+    addTearDown(updates.cancel);
+    expect(await updates.moveNext(), isTrue);
+    expect(updates.current, isFalse);
+    // Only the hub knows about this subscription.
+    await other.subscribe("probe.topic", (_) {});
+    expect(await updates.moveNext(), isTrue);
+    expect(updates.current, isTrue);
+    expect(await request, isTrue);
+    await request.wait(timeout: const Duration(seconds: 5));
   }, skip: skip);
 
   test("streams offered for a direct call stay on the direct path", () async {
