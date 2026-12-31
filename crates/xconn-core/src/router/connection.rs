@@ -1,6 +1,6 @@
 //! Accept peers and run network and in-process sessions until they detach.
 use super::dispatch::dispatch_message;
-use super::handshake::{protocol_violation, reject_unknown_realm};
+use super::handshake::{FULL_REALM, UNKNOWN_REALM, protocol_violation, reject};
 use super::*;
 use crate::{joiner::join, peer::MemoryPeer, session::Session};
 use std::time::Instant;
@@ -160,7 +160,7 @@ impl Router {
             // Queue WELCOME first. It will only be sent if the session attaches.
             outgoing.push(Outgoing::Frame(welcome), true)?;
         }
-        let attached = {
+        let refusal = 'attach: {
             // A realm may have been removed while this peer was authenticating.
             let realms = self.realms.lock().unwrap();
             if realms
@@ -174,6 +174,16 @@ impl Router {
                     && !realm.config.roles.contains_key(&details.auth_role)
                 {
                     return Err(Error::new("authentication role no longer exists"));
+                }
+                if !in_process
+                    && self
+                        .max_sessions_per_realm
+                        .is_some_and(|limit| realm.network_sessions >= limit)
+                {
+                    if rate_limit::due(&mut realm.warned_full, Instant::now()) {
+                        tracing::warn!(realm = %details.realm, "refused a session: the realm has too many sessions");
+                    }
+                    break 'attach Some(FULL_REALM);
                 }
                 realm.broker.add_shared_session(details.clone())?;
 
@@ -199,6 +209,9 @@ impl Router {
                 if *count == 1 {
                     realm.changed();
                 }
+                if !in_process {
+                    realm.network_sessions += 1;
+                }
                 realm.clients.insert(
                     id,
                     Client {
@@ -206,6 +219,7 @@ impl Router {
                         details,
                         codec: serializer.codec(),
                         queue: outgoing.state.clone(),
+                        in_process,
                         outgoing: Arc::new(Mutex::new(outgoing)),
                         timeouts: Mutex::default(),
                     },
@@ -214,16 +228,16 @@ impl Router {
                 if realm.config.meta_api {
                     realm.meta_event(id, true);
                 }
-                true
+                None
             } else {
-                false
+                Some(UNKNOWN_REALM)
             }
         };
-        if !attached {
+        if let Some(refusal) = refusal {
             if network_peer {
-                return Box::pin(reject_unknown_realm(peer.as_ref(), serializer.as_ref())).await;
+                return Box::pin(reject(peer.as_ref(), serializer.as_ref(), refusal)).await;
             }
-            return Err(Error::new("no such realm"));
+            return Err(Error::new(refusal.1));
         }
 
         let attachment_guard = Attachment {

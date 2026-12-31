@@ -8,6 +8,14 @@ use wampproto::{
 
 const RATE_LIMIT_EXCEEDED: &str = "io.xconn.error.authentication_rate_limit_exceeded";
 
+/// The ABORT reason and the error for a realm that a session cannot join.
+pub(super) type Refusal = (&'static str, &'static str);
+pub(super) const UNKNOWN_REALM: Refusal = ("wamp.error.no_such_realm", "no such realm");
+pub(super) const FULL_REALM: Refusal = (
+    "io.xconn.error.realm_session_limit_exceeded",
+    "the realm has too many sessions",
+);
+
 impl Router {
     pub(super) async fn handshake(
         &self,
@@ -79,7 +87,7 @@ impl Router {
                 false,
                 false,
             ),
-            (None, None) => return reject_unknown_realm(peer, serializer).await,
+            (None, None) => return reject(peer, serializer, UNKNOWN_REALM).await,
         };
         let mut acceptor = Acceptor::new(serializer.clone_box(), factory())
             .with_session_meta_api(meta_api)
@@ -172,13 +180,17 @@ pub(super) fn protocol_violation(err: &Error) -> wampproto::messages::abort::Abo
     }
 }
 
-pub(super) async fn reject_unknown_realm<T>(peer: &dyn TransportPeer, serializer: &dyn Serializer) -> Result<T, Error> {
+pub(super) async fn reject<T>(
+    peer: &dyn TransportPeer,
+    serializer: &dyn Serializer,
+    (reason, error): Refusal,
+) -> Result<T, Error> {
     let abort = wampproto::messages::abort::Abort {
         details: HashMap::new(),
-        reason: "wamp.error.no_such_realm".into(),
+        reason: reason.into(),
         args: None,
         kwargs: None,
     };
     peer.write(serializer.serialize(&abort)?).await?;
-    Err(Error::new("no such realm"))
+    Err(Error::new(error))
 }

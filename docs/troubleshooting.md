@@ -120,6 +120,9 @@ that an address exceeded the [connection rate](router-settings.md#connection-rat
 or that it or the router has too many [open connections](router-settings.md#open-connections).
 Clients behind one NAT or proxy share an allowance.
 
+If joining fails with `io.xconn.error.realm_session_limit_exceeded`, the realm
+has reached its [session limit](router-settings.md#sessions-per-realm).
+
 If joining fails with `io.xconn.error.authentication_rate_limit_exceeded`, the
 credentials were not checked. The address made too many attempts to join, so
 wait or raise the [authentication rate](router-settings.md#authentication-rate).

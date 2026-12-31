@@ -102,6 +102,7 @@ All fields under `clients` are optional positive integers. Only
 | --- | ---: | --- |
 | `max_connections` | unlimited | [Open connections](#open-connections) on the whole router. |
 | `max_connections_per_ip` | unlimited | [Open connections](#open-connections) from each IP address. |
+| `max_sessions_per_realm` | unlimited | [Sessions joined to each realm](#sessions-per-realm). |
 | `max_pending_handshakes` | 1024 | Concurrent [handshakes per TCP or Unix listener](configuration.md#connection-bursts). |
 | `max_queued_bytes` | 16777216 | Outgoing queue budget in bytes per network client. A separate 65,536-message limit also applies. |
 | `write_deadline_secs` | 10 | Disconnect a client if a write blocks longer than this. |
@@ -201,6 +202,37 @@ process, which also covers listeners, files and cluster links.
 
 Each WebTransport listener also has a fixed limit of 1,024 connections. If it
 shares its port with QUIC, the QUIC connections count towards it.
+
+### Sessions per realm
+
+Limit how many network sessions are joined to each realm at once, so one realm
+cannot use up a router it shares with others:
+
+```yaml
+clients:
+  max_sessions_per_realm: 1000
+```
+
+In Rust, use `Router::new().with_max_sessions_per_realm(1000)?`.
+
+The same limit applies to every realm, and each realm counts its own sessions.
+Sessions over WebRTC and Unix sockets count too, and in-process sessions are
+exempt. In a cluster, each router counts only the sessions connected to it.
+
+A client that joins a full realm authenticates first. The router then refuses
+it with `ABORT` and `io.xconn.error.realm_session_limit_exceeded`. Joined
+sessions stay open, including those on the same connection. A session makes
+room as soon as it leaves the realm. Refusals are logged as warnings, at most
+one per second for each realm.
+
+This limit works independently of the ones on [open
+connections](#open-connections). One connection can carry sessions in several
+realms, and a connection without a session counts for no realm.
+
+One client can still fill a realm, even over a single QUIC or Yamux connection,
+because `max_connections_per_ip` counts connections and not sessions. A full
+realm also refuses your own backend services when they reconnect. Set the limit
+well above the number of sessions you expect.
 
 ### Connection rate
 

@@ -114,6 +114,7 @@ struct Client {
     outgoing: Arc<Mutex<Queue>>,
     /// The state of `outgoing`, readable without its lock.
     queue: Arc<QueueState>,
+    in_process: bool,
     /// Timeouts of pending calls, by request ID.
     timeouts: Mutex<HashMap<i64, CallTimer>>,
 }
@@ -132,6 +133,9 @@ pub(crate) struct Realm {
     probes: Probes,
     guards: Guards,
     clients: HashMap<i64, Client>,
+    /// Clients that are not in-process.
+    network_sessions: usize,
+    warned_full: Option<std::time::Instant>,
     /// Token of the last call timeout armed, so a late timer never ends a newer call.
     next_timer: u64,
     /// Clients per encoding.
@@ -177,6 +181,8 @@ impl Realm {
             probes: Probes::default(),
             guards: Guards::default(),
             clients: HashMap::new(),
+            network_sessions: 0,
+            warned_full: None,
             next_timer: 0,
             codecs: HashMap::new(),
             version: Arc::new(AtomicU64::new(0)),
@@ -359,6 +365,9 @@ impl Realm {
             return;
         };
         tracing::debug!("Session {id} left realm {}", client.details.realm);
+        if !client.in_process {
+            self.network_sessions -= 1;
+        }
         let codec = client.codec;
         if let Some(count) = self.codecs.get_mut(&codec) {
             *count -= 1;
@@ -961,6 +970,7 @@ pub struct Router {
     authentication_limiter: Option<Arc<AddressLimiter>>,
     connection_limits: ConnectionLimits,
     open_connections: Arc<OpenConnections>,
+    max_sessions_per_realm: Option<usize>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1084,6 +1094,16 @@ impl Router {
             return Err(Error::new("the connection limit per IP address must be positive"));
         }
         self.connection_limits.per_address = Some(limit);
+        Ok(self)
+    }
+
+    /// Limit the network sessions that are joined to each realm at once. Unlimited by default.
+    /// In-process sessions are exempt. In a cluster, each router counts its own sessions.
+    pub fn with_max_sessions_per_realm(mut self, limit: usize) -> Result<Self, Error> {
+        if limit == 0 {
+            return Err(Error::new("the session limit per realm must be positive"));
+        }
+        self.max_sessions_per_realm = Some(limit);
         Ok(self)
     }
 
