@@ -119,7 +119,8 @@ pub async fn run(command: Command) -> Result<()> {
         tracing::info!(target: logging::LIFECYCLE, "   then: xconn call example.echo hello {connect}");
     }
     drop(desired);
-    let result = serve(&control, &config_path, shutdown).await;
+    // Resolve paths on reload as at startup, or listeners with files would look changed.
+    let result = serve(&control, file, shutdown).await;
 
     agent::stop(control).await;
 

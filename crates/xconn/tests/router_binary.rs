@@ -2642,6 +2642,44 @@ async fn reload_logs_listeners_it_starts_and_stops() {
     child.kill().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_keeps_unchanged_tls_listeners_with_a_relative_config_path() {
+    let files = Files::new();
+    let command = |name: &str| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_xconn"));
+        command.arg(name).current_dir(&files.0);
+        command
+    };
+    assert!(command("init").arg("router").output().await.unwrap().status.success());
+    let path = files.0.join("xconn/xconn.yaml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("127.0.0.1:8080", "127.0.0.1:0");
+    std::fs::write(&path, &text).unwrap();
+
+    // Without --config, the router finds the file at a relative path.
+    let (mut child, mut lines) = spawn_logged(&mut command("serve"));
+    while !next_router_log(&mut lines).await.contains("Router ready") {}
+    std::fs::write(&path, text.replace("  realm1:", "  realm2:")).unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-HUP", &child.id().unwrap().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    loop {
+        let line = next_router_log(&mut lines).await;
+        assert!(!line.contains("istening on"), "a listener was replaced: {line}");
+        assert!(!line.contains("rejected"), "{line}");
+        if line.contains("Applied router revision 2") {
+            break;
+        }
+    }
+    child.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn management_config_calls_require_permission_and_a_new_revision() {
     use wampproto::authenticators::ticket::TicketAuthenticator;
