@@ -109,8 +109,10 @@ readings, configure [event history](event-history.md) and grant `history`.
 
 Check the router log for the session ID and disconnect reason.
 If the router reports `xconn.close.slow_consumer`, check how quickly the
-subscriber processes events. A blocked write or missed keepalive reply can
-also close a connection. Compare the [client limits](router-settings.md#client-limits)
+subscriber processes events. If it reports that a client exceeded the message
+rate limit, the client sent messages faster than its
+[message rate](router-settings.md#message-rate) allows. A blocked write or
+missed keepalive reply can also close a connection. Compare the [client limits](router-settings.md#client-limits)
 with the [router's behavior](slow-consumers.md) before raising a limit.
 
 If many clients disconnected together, check for a [reload](management.md).

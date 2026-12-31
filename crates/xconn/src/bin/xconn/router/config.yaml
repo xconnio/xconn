@@ -46,12 +46,16 @@ realms:
 # The router disconnects clients that exceed the write deadline or fail to answer a ping
 # within the timeout. Set ping_interval_secs to 0 to disable idle probes.
 # Each TCP or Unix listener pauses accepts at max_pending_handshakes.
+# Set messages_per_second to disconnect sessions that send faster. They can send message_burst
+# messages at once, which defaults to messages_per_second. There is no rate limit by default.
 # clients:
 #   max_queued_bytes: 16777216
 #   write_deadline_secs: 10
 #   ping_interval_secs: 30
 #   ping_timeout_secs: 10
 #   max_pending_handshakes: 1024
+#   messages_per_second: 1000
+#   message_burst: 2000
 
 # Management API: list, create and remove realms, list and end sessions.
 # management:

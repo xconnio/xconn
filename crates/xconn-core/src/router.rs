@@ -47,11 +47,13 @@ mod dispatch;
 mod handshake;
 mod meta;
 mod queue;
+mod rate_limit;
 mod watches;
 
 pub use config::*;
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
+use rate_limit::{MessageRateLimit, TokenBucket};
 
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
@@ -951,6 +953,7 @@ pub struct Router {
     keepalive: Option<(Duration, Duration)>,
     slow_consumer_limits: SlowConsumerLimits,
     slow_consumers: Arc<AtomicU64>,
+    message_rate_limit: Option<MessageRateLimit>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1016,6 +1019,16 @@ impl Router {
             max_queued_bytes,
             write_deadline,
         };
+        Ok(self)
+    }
+
+    /// Limit the messages each network session may send to `per_second` on average and `burst` at once.
+    /// Disconnect a session that exceeds the limit. Unlimited by default. In-process sessions are exempt.
+    pub fn with_message_rate_limit(mut self, per_second: u32, burst: u32) -> Result<Self, Error> {
+        if per_second == 0 || burst == 0 {
+            return Err(Error::new("the message rate and burst must be positive"));
+        }
+        self.message_rate_limit = Some(MessageRateLimit { per_second, burst });
         Ok(self)
     }
 
