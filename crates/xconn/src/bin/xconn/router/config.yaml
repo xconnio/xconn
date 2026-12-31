@@ -49,6 +49,8 @@ realms:
 # Set messages_per_second to disconnect sessions that send faster. They can send message_burst
 # messages at once, which defaults to messages_per_second. There is no rate limit by default.
 # Set connections_per_second and connection_burst to limit new connections from each IP address.
+# Set authentications_per_minute and authentication_burst to limit attempts to join a realm from
+# each IP address.
 # clients:
 #   max_queued_bytes: 16777216
 #   write_deadline_secs: 10
@@ -59,6 +61,8 @@ realms:
 #   message_burst: 2000
 #   connections_per_second: 20
 #   connection_burst: 40
+#   authentications_per_minute: 60
+#   authentication_burst: 120
 
 # Management API: list, create and remove realms, list and end sessions.
 # management:

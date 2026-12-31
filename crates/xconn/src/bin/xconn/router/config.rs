@@ -103,6 +103,8 @@ struct ClientsFile {
     message_burst: Option<u32>,
     connections_per_second: Option<u32>,
     connection_burst: Option<u32>,
+    authentications_per_minute: Option<u32>,
+    authentication_burst: Option<u32>,
 }
 
 /// How long the router waits between pings to each client, and for each answer.
@@ -121,6 +123,8 @@ struct ClientLimits {
     message_rate: Option<(u32, u32)>,
     /// Connection attempts per second and burst for each IP address.
     connection_rate: Option<(u32, u32)>,
+    /// Attempts to join a realm per minute and burst for each IP address.
+    authentication_rate: Option<(u32, u32)>,
 }
 
 impl ClientLimits {
@@ -135,10 +139,12 @@ impl ClientLimits {
             message_burst: None,
             connections_per_second: None,
             connection_burst: None,
+            authentications_per_minute: None,
+            authentication_burst: None,
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
-        let rate = |(rate_field, per_second), (burst_field, burst)| -> Result<Option<(u32, u32)>> {
-            match (per_second, burst) {
+        let rate = |(rate_field, rate), (burst_field, burst)| -> Result<Option<(u32, u32)>> {
+            match (rate, burst) {
                 (Some(0), _) | (_, Some(0)) => {
                     Err(format!("clients.{rate_field} and clients.{burst_field} must be positive").into())
                 }
@@ -162,6 +168,10 @@ impl ClientLimits {
             connection_rate: rate(
                 ("connections_per_second", file.connections_per_second),
                 ("connection_burst", file.connection_burst),
+            )?,
+            authentication_rate: rate(
+                ("authentications_per_minute", file.authentications_per_minute),
+                ("authentication_burst", file.authentication_burst),
             )?,
         };
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
@@ -987,6 +997,9 @@ impl Config {
         if let Some((per_second, burst)) = limits.connection_rate {
             router = router.with_connection_rate_limit(per_second, burst)?;
         }
+        if let Some((per_minute, burst)) = limits.authentication_rate {
+            router = router.with_authentication_rate_limit(per_minute, burst)?;
+        }
         let (realms, management_config) = self.realm_configs()?;
         router.configure_realms(&HashSet::new(), realms)?;
         Ok((router, management_config))
@@ -1557,6 +1570,7 @@ mod tests {
                 ping_timeout: Duration::from_secs(10),
                 message_rate: None,
                 connection_rate: None,
+                authentication_rate: None,
             }
         );
 
@@ -1576,6 +1590,7 @@ mod tests {
                 ping_timeout: Duration::from_secs(2),
                 message_rate: None,
                 connection_rate: None,
+                authentication_rate: None,
             }
         );
 
@@ -1599,18 +1614,23 @@ mod tests {
 
         let rates = |fields: &str| {
             let limits = with(fields).unwrap().client_limits;
-            (limits.message_rate, limits.connection_rate)
+            (limits.message_rate, limits.connection_rate, limits.authentication_rate)
         };
-        assert_eq!(rates("messages_per_second: 1000"), (Some((1000, 1000)), None));
-        assert_eq!(rates("connections_per_second: 20"), (None, Some((20, 20))));
+        assert_eq!(rates("messages_per_second: 1000"), (Some((1000, 1000)), None, None));
+        assert_eq!(rates("connections_per_second: 20"), (None, Some((20, 20)), None));
+        assert_eq!(rates("authentications_per_minute: 10"), (None, None, Some((10, 10))));
         assert_eq!(
-            rates("messages_per_second: 1000, message_burst: 2000, connections_per_second: 20, connection_burst: 40"),
-            (Some((1000, 2000)), Some((20, 40)))
+            rates(
+                "messages_per_second: 1000, message_burst: 2000, connections_per_second: 20, connection_burst: 40, \
+                 authentications_per_minute: 10, authentication_burst: 30"
+            ),
+            (Some((1000, 2000)), Some((20, 40)), Some((10, 30)))
         );
 
         for (rate, burst) in [
             ("messages_per_second", "message_burst"),
             ("connections_per_second", "connection_burst"),
+            ("authentications_per_minute", "authentication_burst"),
         ] {
             for invalid in [
                 format!("{rate}: 0"),

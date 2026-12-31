@@ -1,4 +1,4 @@
-//! Limits on incoming messages per session and connection attempts per client address.
+//! Limits on incoming messages per session, and on connections and authentication per client address.
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr},
@@ -6,10 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tokens are counted in billionths, so a rate per second refills a whole number per nanosecond.
-const TOKEN: u64 = 1_000_000_000;
+/// The parts a token is counted in, so a rate per minute refills a whole number per nanosecond.
+const TOKEN: u128 = 60_000_000_000;
 
-/// The most addresses tracked at once. The table takes a few megabytes when full.
+/// The most addresses tracked at once. The table takes about 10 MB when full.
 const MAX_ADDRESSES: usize = 65_536;
 
 /// The least time between two scans for idle addresses, and between two warnings.
@@ -17,20 +17,34 @@ const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 pub(super) struct RateLimit {
-    pub(super) per_second: u32,
-    pub(super) burst: u32,
+    per_minute: u64,
+    burst: u32,
 }
 
 impl RateLimit {
-    fn capacity(self) -> u64 {
-        u64::from(self.burst) * TOKEN
+    pub(super) fn per_second(rate: u32, burst: u32) -> Self {
+        Self {
+            per_minute: u64::from(rate) * 60,
+            burst,
+        }
+    }
+
+    pub(super) fn per_minute(rate: u32, burst: u32) -> Self {
+        Self {
+            per_minute: rate.into(),
+            burst,
+        }
+    }
+
+    fn capacity(self) -> u128 {
+        u128::from(self.burst) * TOKEN
     }
 }
 
 /// Starts full and refills continuously up to the burst capacity.
 pub(super) struct TokenBucket {
     limit: RateLimit,
-    available: u64,
+    available: u128,
     updated: Instant,
 }
 
@@ -45,9 +59,8 @@ impl TokenBucket {
 
     fn refill(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.updated).as_nanos();
-        let refilled = u128::from(self.available) + elapsed * u128::from(self.limit.per_second);
-        // The capacity fits in u64, so the smaller of the two does as well.
-        self.available = refilled.min(u128::from(self.limit.capacity())) as u64;
+        let refilled = self.available + elapsed * u128::from(self.limit.per_minute);
+        self.available = refilled.min(self.limit.capacity());
         self.updated = self.updated.max(now);
     }
 
@@ -70,8 +83,10 @@ impl TokenBucket {
 }
 
 /// A token bucket for each client address, shared by every listener of a router.
-pub(super) struct ConnectionLimiter {
+pub(super) struct AddressLimiter {
     limit: RateLimit,
+    /// What is limited, for the log.
+    kind: &'static str,
     state: Mutex<Addresses>,
 }
 
@@ -99,15 +114,16 @@ fn client_network(ip: IpAddr) -> IpAddr {
     }
 }
 
-impl ConnectionLimiter {
-    pub(super) fn new(limit: RateLimit) -> Self {
+impl AddressLimiter {
+    pub(super) fn new(limit: RateLimit, kind: &'static str) -> Self {
         Self {
             limit,
+            kind,
             state: Mutex::default(),
         }
     }
 
-    /// Charge `ip` for a connection attempt, or return false if it has to be refused.
+    /// Charge `ip` for an attempt, or return false if it has to be refused.
     pub(super) fn allow(&self, ip: IpAddr, now: Instant) -> bool {
         let network = client_network(ip);
         let mut state = self.state.lock().unwrap();
@@ -121,7 +137,7 @@ impl ConnectionLimiter {
             if bucket.take(now) {
                 return true;
             }
-            "its address exceeded the connection rate limit"
+            "its address exceeded the rate limit"
         } else if state.buckets.len() < MAX_ADDRESSES {
             let mut bucket = TokenBucket::new(self.limit, now);
             bucket.take(now);
@@ -131,7 +147,7 @@ impl ConnectionLimiter {
             "too many addresses are being tracked"
         };
         if due(&mut state.warned, now) {
-            tracing::warn!(%ip, "refused a connection: {reason}");
+            tracing::warn!(%ip, "refused {}: {reason}", self.kind);
         }
         false
     }
