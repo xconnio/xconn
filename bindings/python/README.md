@@ -555,6 +555,20 @@ A client trusts any certificate from a loopback host such as `localhost`. For an
 Rust checks the certificate against the system's certificate authorities. To serve these clients from
 Python, see [Accept QUIC and WebTransport clients](#accept-quic-and-webtransport-clients).
 
+## Direct connections
+
+A session can stay connected to a hub router and call the edge router behind it directly:
+
+```python
+from xconn import Client, DirectConfig, TransportConfig
+
+client = Client(config=TransportConfig(direct=DirectConfig()))
+```
+
+Calls use the hub until a direct connection is ready, and again whenever it is lost. See
+[direct edge connections](https://github.com/xconnio/xconn/blob/main/docs/direct-edge-connections.md#python)
+for complete programs and settings. The section below opens a WebRTC session without a fallback.
+
 ## WebRTC
 
 ```python

@@ -185,5 +185,6 @@ class AsyncCall:
 
 
 async def open_async(session, fields):
-    response = await session._request("stream_open", **fields)
+    path = session._path_for(fields["uri"], fields["args"], fields["kwargs"])
+    response = await bridge.execute_async("stream_open", handle=path, **fields)
     return AsyncCall(response["handle"])

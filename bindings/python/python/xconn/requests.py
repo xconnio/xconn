@@ -7,6 +7,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
+from . import _bridge as bridge
 from .rpc_streams import close_sources, close_sources_async
 from .types import InvokeOptions
 
@@ -168,7 +169,8 @@ class CallRequest(_Request):
 
         self._start_stream()
         try:
-            return Call(self._session._request("stream_open", **fields)["handle"])
+            path = self._session._path_for(self.procedure, self.arguments, self.keyword_arguments)
+            return Call(bridge.execute("stream_open", handle=path, **fields)["handle"])
         finally:
             close_sources(self.arguments, self.keyword_arguments)
 

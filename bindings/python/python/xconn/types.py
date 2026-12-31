@@ -81,6 +81,26 @@ class SessionDetails:
     realm: str = ""
 
 
+@dataclass(frozen=True)
+class DirectConfig:
+    """Settings for the direct connection. None selects the default."""
+
+    # default: the client's authenticator; the edge router authenticates independently
+    authenticator: Any = None
+
+    # default: the client's serializer
+    serializer: Any = None
+
+    # default: Google's public STUN server; an empty list uses no servers
+    ice_servers: list[dict] | None = None
+
+    # max wait time in seconds for one connection attempt; default: 20
+    connect_timeout: float | None = None
+
+    # wait in seconds before the first retry, doubled after each failure up to 30; default: 1
+    retry_interval: float | None = None
+
+
 @dataclass
 class TransportConfig:
     # max wait time for connection to be established
@@ -97,6 +117,9 @@ class TransportConfig:
 
     # whether to enable TCP_NODELAY flag on the socket
     tcp_nodelay: bool = False
+
+    # connect directly to the edge router when possible; None sends every call through the hub
+    direct: DirectConfig | None = None
 
 
 class _IncomingDetails(dict):

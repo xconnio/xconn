@@ -12,6 +12,7 @@ from typing import Any
 from xconn import serializers
 
 from . import _bridge as bridge
+from .direct import DirectPaths, DirectPeer, StreamReference
 from .discovery import Discovery
 from .guard import GuardRequest, SubscriptionGuard
 from .history import HistoryRequest, historical_events
@@ -47,7 +48,7 @@ class Subscription:
         self._session._callbacks.pop(self._token, None)
 
 
-class Session:
+class Session(DirectPaths):
     def discovery(self, prefix):
         return Discovery(self, prefix)
 
@@ -124,6 +125,8 @@ class Session:
         finally:
             close_all(self)
             self._callbacks.clear()
+            if self._direct is not None:
+                self._direct.close()
             # Drop handlers not yet started, as shutting down the pool does for its own queue.
             with self._queues_lock:
                 for queue in self._queues.values():
@@ -195,8 +198,10 @@ class Session:
 
         try:
             response = bridge.reply(callback(invocation), progressive_input=bool(invocation.details.get("progress")))
+            if self._offered_path(response.get("args"), response.get("kwargs")) not in (None, self._handle):
+                raise ValueError("a result cannot carry a stream that was offered for a direct call")
             if has_sources(response.get("args")):
-                response["args"] = transfers.start(response["args"])
+                response["args"] = transfers.start(response["args"], self._handle)
         except Exception as error:  # User handler failures become WAMP ERROR replies.
             response = bridge.failure(error)
         finally:
@@ -245,22 +250,33 @@ class Session:
     def _execute_probe(self, req: ProbeRequest):
         return self._request("probe", uri=req.uri, kind=req.kind)
 
-    def offer_stream(self) -> tuple[Any, RPCStream]:
-        """Return a reference to pass as an RPC argument or result, and this end of its byte stream."""
-        response = self._request("rpc_stream_offer")
-        return response["reference"], RPCStream(response, self)
+    def offer_stream(self, procedure: str | None = None) -> tuple[Any, RPCStream]:
+        """Return a reference to pass as an RPC argument or result, and this end of its byte stream.
 
-    def _accept_stream(self, reference) -> RPCStream:
-        return RPCStream(self._request("rpc_stream_accept", reference=reference), self)
+        With a procedure, the stream uses a direct connection if a call to it would.
+        """
+        path = self._handle if procedure is None else self._path_for(procedure)
+        response = bridge.execute("rpc_stream_offer", handle=path)
+        return StreamReference(response["reference"], self._handle, path), RPCStream(response, self)
+
+    def _accept_stream(self, reference, path=None) -> RPCStream:
+        response = bridge.execute("rpc_stream_accept", handle=path or self._handle, reference=reference)
+        return RPCStream(response, self)
 
     def _execute_call(self, req: CallRequest):
         transfers, args = Transfers(self), req.arguments
         try:
+            path = self._path_for(req.procedure, args, req.keyword_arguments)
             if has_sources(args):
-                args = transfers.start(args)
+                args = transfers.start(args, path)
             result = bridge.result(
-                self._request(
-                    "call", uri=req.procedure, args=args, kwargs=req.keyword_arguments, options=req.request_options
+                bridge.execute(
+                    "call",
+                    handle=path,
+                    uri=req.procedure,
+                    args=args,
+                    kwargs=req.keyword_arguments,
+                    options=req.request_options,
                 )
             )
         except Exception as error:
@@ -272,7 +288,7 @@ class Session:
             close_sources(req.arguments, req.keyword_arguments)
         # The receiver took the end of a failed source for the end of its data.
         transfers.raise_error()
-        result._open_stream = self._accept_stream
+        result._open_stream = lambda reference: self._accept_stream(reference, path)
         return result
 
     def _execute_register(self, req: RegisterRequest):
@@ -336,6 +352,9 @@ class Session:
         if self._host_callbacks is not None and self._base_session is not None and self._host_callbacks.claim_close():
             self._base_session.close()
 
+        if self._direct is not None:
+            self._direct.close()
+
         self._request("close")
         self._stopped.wait(self._config.close_timeout)
 
@@ -348,6 +367,9 @@ class Session:
             return self._base_session.transport.ping(timeout)
 
         return self._request("ping", timeout=timeout)
+
+    def _connected(self):
+        return not self._stopped.is_set()
 
     def _on_disconnect(self, callback):
         if callback is not None:
@@ -398,6 +420,9 @@ class Client:
             "ping_timeout": self.config.ping_timeout,
             **fields,
         }
+        direct = self.config.direct if method == "connect" else None
+        if direct is not None and direct.ice_servers is None:
+            fields["direct"] = {}  # Looks up the default server while the hub connection opens.
         callbacks = None
 
         try:
@@ -417,6 +442,9 @@ class Client:
                 callbacks = None
 
             session._on_disconnect(disconnect_callback)
+
+            if direct is not None:
+                session._direct = DirectPeer(session, direct, self.authenticator, self.serializer)
 
             if connect_callback is not None:
                 try:
