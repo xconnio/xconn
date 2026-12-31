@@ -531,17 +531,11 @@ class Session {
 
   Future<List<HistoricalEvent>> _executeHistory(HistoryRequest request) async {
     // Publications stay on the hub, so its router has the history even while a direct path is active.
-    final result = resultFromNative(
-      await _request("call", {
-        "uri": "io.xconn.history",
-        "args": [request.topic],
-        "kwargs": request._filters,
-      }),
-    );
-    if (result.args case [final List<Object?> events]) {
-      return events.map(HistoricalEvent.fromNative).toList();
+    final events = await _request("history", {"uri": request.topic, "kwargs": request._filters});
+    if (events case {"protocol_error": final String message}) {
+      throw ProtocolError(message);
     }
-    throw ProtocolError("invalid event history result");
+    return (events! as List).map(HistoricalEvent.fromNative).toList();
   }
 
   Future<Registration> _register(

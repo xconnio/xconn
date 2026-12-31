@@ -1,4 +1,3 @@
-import "package:xconn/src/exception.dart";
 import "package:xconn/src/payload.dart";
 
 /// An event kept by the router. The publisher fields are null unless the publisher was disclosed.
@@ -15,23 +14,17 @@ class HistoricalEvent with PayloadAccess {
   });
 
   factory HistoricalEvent.fromNative(Object? value) {
-    if (value case {
-      "publication": final int publication,
-      "topic": final String topic,
-      "timestamp": final String timestamp,
-    }) {
-      return HistoricalEvent(
-        publication: publication,
-        topic: topic,
-        timestamp: DateTime.parse(timestamp),
-        args: (value["args"] as List?) ?? const [],
-        kwargs: (value["kwargs"] as Map?)?.cast() ?? const {},
-        publisher: value["publisher"] as int?,
-        publisherAuthid: value["publisher_authid"] as String?,
-        publisherAuthrole: value["publisher_authrole"] as String?,
-      );
-    }
-    throw ProtocolError("invalid event history result");
+    final event = value! as Map;
+    return HistoricalEvent(
+      publication: event["publication"] as int,
+      topic: event["topic"] as String,
+      timestamp: DateTime.parse(event["timestamp"] as String),
+      args: event["args"] as List? ?? const [],
+      kwargs: (event["kwargs"] as Map?)?.cast() ?? const {},
+      publisher: event["publisher"] as int?,
+      publisherAuthid: event["publisher_authid"] as String?,
+      publisherAuthrole: event["publisher_authrole"] as String?,
+    );
   }
 
   final int publication;

@@ -296,7 +296,7 @@ permissions the role lacks. Each check retains the original call in
 
 `Session::history` returns these as an `Error` whose `application` has the URI.
 A malformed reply, such as one with an invalid timestamp, is an error without
-one, or a `ProtocolError` in Python and JavaScript.
+one, or a `ProtocolError` in Dart, Python and JavaScript.
 
 | Error | When |
 | --- | --- |
