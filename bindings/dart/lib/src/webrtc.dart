@@ -3,6 +3,7 @@ import "dart:typed_data";
 
 import "package:xconn/src/callbacks.dart" show fields;
 import "package:xconn/src/client.dart";
+import "package:xconn/src/exception.dart";
 import "package:xconn/src/native_transport.dart";
 import "package:xconn/src/session.dart";
 
@@ -92,10 +93,14 @@ class DataChannel extends NativeTransportResource {
 
   Future<Uint8List> readMessage() async => (await request("webrtc_read_message"))! as Uint8List;
 
+  /// Sends queued data, then closes. Throws a [ProtocolError] if some is still queued after [timeout].
+  ///
+  /// The channel is closed either way. A zero [timeout] does not wait, and null means no limit.
+  /// Later calls return the outcome of the first.
   @override
-  Future<void> close() => _closing ??= () async {
+  Future<void> close({Duration? timeout = const Duration(seconds: 2)}) => _closing ??= () async {
     try {
-      await request("webrtc_channel_close");
+      await request("webrtc_channel_close", {"close_timeout": timeout == null ? null : seconds(timeout)});
     } finally {
       await super.close();
     }
@@ -122,16 +127,23 @@ class WebRTCConnection extends NativeTransportResource {
     sessionFactory: (response, callbacks) => WebRTCSession._(response, callbacks: callbacks, connection: this),
   );
 
+  /// The address of the peer or TURN relay that the connection currently uses, without the port.
+  /// Null if there is no route.
+  Future<String?> get selectedRemoteAddress async => (await request("webrtc_remote_address")) as String?;
+
+  /// Opens a channel. [DataChannel.readMessage] refuses messages above [receiveLimit] bytes, by default 16 MiB.
   Future<DataChannel> openChannel(
     String label, {
     bool ordered = true,
     int? maxRetransmits,
     int? maxPacketLifeTime,
+    int? receiveLimit,
     Duration timeout = const Duration(seconds: 20),
   }) async => DataChannel._(
     fields(
       await request("webrtc_channel_open", {
         "label": label,
+        "receive_limit": receiveLimit,
         "open_timeout": seconds(timeout),
         "operation_timeout": seconds(timeout),
         "options": {"ordered": ordered, "max_retransmits": ?maxRetransmits, "max_packet_life_time": ?maxPacketLifeTime},
@@ -140,12 +152,18 @@ class WebRTCConnection extends NativeTransportResource {
     this,
   );
 
-  Future<DataChannel> acceptChannel({Duration timeout = const Duration(seconds: 20)}) async => DataChannel._(
-    fields(
-      await request("webrtc_channel_accept", {"open_timeout": seconds(timeout), "operation_timeout": seconds(timeout)}),
-    ),
-    this,
-  );
+  /// Accepts a channel that the peer opened. See [openChannel] for [receiveLimit].
+  Future<DataChannel> acceptChannel({int? receiveLimit, Duration timeout = const Duration(seconds: 20)}) async =>
+      DataChannel._(
+        fields(
+          await request("webrtc_channel_accept", {
+            "receive_limit": receiveLimit,
+            "open_timeout": seconds(timeout),
+            "operation_timeout": seconds(timeout),
+          }),
+        ),
+        this,
+      );
 
   @override
   Future<void> close() => _closing ??= () async {

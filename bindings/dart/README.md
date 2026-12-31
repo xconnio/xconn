@@ -542,6 +542,44 @@ connection; closing one session leaves its siblings open. Raw `send`/`receive`
 preserve strings versus bytes; `writeMessage`/`readMessage` use ordered, reliable
 chunk framing.
 
+### Limit received messages
+
+`readMessage` accepts messages of up to 16 MiB. Pass `receiveLimit`, in bytes, to accept less
+from a peer you do not trust:
+
+```dart
+final channel = await peer.connection.openChannel('files', receiveLimit: 64 * 1024);
+```
+
+`acceptChannel(receiveLimit: ...)` does the same for a channel that the peer opened. The limit
+counts the whole message, however many packets carry it. A larger message throws `ProtocolError`.
+The channel stays open and the next `readMessage` returns the message after it. The limit does not
+apply to `receive`, whose packets are at most 65,535 bytes.
+
+### Close a channel
+
+`close()` first sends the queued data, for at most two seconds. Pass a `timeout` to wait for more
+or less time, for example on a slow network:
+
+```dart
+try {
+  await channel.close(timeout: const Duration(seconds: 30));
+} on ProtocolError catch (error) {
+  print('some data may not have been sent: $error');
+}
+```
+
+The channel is closed either way, and other channels stay open. `Duration.zero` does not wait.
+`null` waits until the data is sent or the connection is lost. Calling `close` again returns the
+outcome of the first call and ignores the new `timeout`.
+
+### Find the peer's address
+
+`await peer.connection.selectedRemoteAddress` is the address that the connection currently sends
+to, without the port. Through a TURN relay it can be the address of the relay. A browser that hides
+its local address can appear as a name ending in `.local`. The result is `null` while the
+connection has no route. After `connection.close()` it throws `StateError`.
+
 ## Reusing a host native build
 
 By default, the build hook compiles the Rust library. To reuse a library built
