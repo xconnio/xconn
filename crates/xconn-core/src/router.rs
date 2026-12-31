@@ -53,7 +53,7 @@ mod watches;
 pub use config::*;
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
-use rate_limit::{MessageRateLimit, TokenBucket};
+use rate_limit::{ConnectionLimiter, RateLimit, TokenBucket};
 
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
@@ -953,7 +953,8 @@ pub struct Router {
     keepalive: Option<(Duration, Duration)>,
     slow_consumer_limits: SlowConsumerLimits,
     slow_consumers: Arc<AtomicU64>,
-    message_rate_limit: Option<MessageRateLimit>,
+    message_rate_limit: Option<RateLimit>,
+    connection_limiter: Option<Arc<ConnectionLimiter>>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1028,8 +1029,32 @@ impl Router {
         if per_second == 0 || burst == 0 {
             return Err(Error::new("the message rate and burst must be positive"));
         }
-        self.message_rate_limit = Some(MessageRateLimit { per_second, burst });
+        self.message_rate_limit = Some(RateLimit { per_second, burst });
         Ok(self)
+    }
+
+    /// Limit new connections from each IP address to `per_second` on average and `burst` at once,
+    /// across all listeners of this router and its clones. Unlimited by default.
+    /// An IPv6 /64 network counts as one address. Unix sockets are exempt.
+    pub fn with_connection_rate_limit(mut self, per_second: u32, burst: u32) -> Result<Self, Error> {
+        if per_second == 0 || burst == 0 {
+            return Err(Error::new("the connection rate and burst must be positive"));
+        }
+        self.connection_limiter = Some(Arc::new(ConnectionLimiter::new(RateLimit { per_second, burst })));
+        Ok(self)
+    }
+
+    /// Charge `ip` for a connection attempt. Return false if the connection has to be refused.
+    /// The listeners in this crate do this. Call it once per connection from a custom listener.
+    pub fn allow_connection(&self, ip: std::net::IpAddr) -> bool {
+        self.connection_limiter
+            .as_ref()
+            .is_none_or(|limiter| limiter.allow(ip, std::time::Instant::now()))
+    }
+
+    #[cfg(any(feature = "quic", feature = "webtransport"))]
+    pub(crate) fn limits_connections(&self) -> bool {
+        self.connection_limiter.is_some()
     }
 
     pub fn new() -> Self {

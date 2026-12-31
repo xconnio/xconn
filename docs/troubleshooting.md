@@ -115,5 +115,9 @@ rate limit, the client sent messages faster than its
 missed keepalive reply can also close a connection. Compare the [client limits](router-settings.md#client-limits)
 with the [router's behavior](slow-consumers.md) before raising a limit.
 
+If new connections are refused while others keep working, look for a warning
+that an address exceeded the [connection rate](router-settings.md#connection-rate).
+Clients behind one NAT or proxy share an allowance.
+
 If many clients disconnected together, check for a [reload](management.md).
 Replacing a realm disconnects its sessions even if the listener stayed open.

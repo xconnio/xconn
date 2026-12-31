@@ -83,7 +83,7 @@ impl Listener {
             quic_serializers,
         )?;
         let webtransport = webtransport::Listener::with_source(
-            router,
+            router.clone(),
             endpoint.clone(),
             webtransport::Source::Routed(routed_webtransport, port),
             webtransport_certificate,
@@ -91,7 +91,7 @@ impl Listener {
             path,
             webtransport_serializers,
         )?;
-        let task = tokio::spawn(route(endpoint, quic_connections, webtransport_connections));
+        let task = tokio::spawn(route(router, endpoint, quic_connections, webtransport_connections));
         Ok(Self {
             quic,
             webtransport,
@@ -114,6 +114,7 @@ impl Listener {
 /// A QUIC connection is routed once its handshake completes; a WebTransport one
 /// carries its pending-handshake count on to the WebTransport listener.
 async fn route(
+    router: Router,
     endpoint: quinn::Endpoint,
     quic: mpsc::Sender<quinn::Connection>,
     webtransport: mpsc::Sender<(quinn::Connecting, PendingHandshake)>,
@@ -122,7 +123,7 @@ async fn route(
     let mut handlers = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            incoming = endpoint.accept() => {
+            incoming = super::udp::accept(&endpoint, &router) => {
                 let Some(incoming) = incoming else { break };
                 let Some((incoming, handshake)) = admit(&endpoint, incoming, &pending) else { continue };
                 let Ok(mut connecting) = incoming.accept() else { continue };

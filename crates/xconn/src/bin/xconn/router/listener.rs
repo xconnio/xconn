@@ -2,7 +2,7 @@ use super::{
     cert_hash::{self, CertHashServer},
     config::{Result, Tls, Transport},
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::AsyncReadExt,
     sync::watch,
@@ -262,18 +262,18 @@ enum Socket {
 }
 
 impl Socket {
-    async fn accept(&self) -> std::io::Result<BoxStream> {
+    async fn accept(&self) -> std::io::Result<(BoxStream, Option<IpAddr>)> {
         match self {
             Self::Tcp(socket) => {
-                let (stream, _) = socket.accept().await?;
+                let (stream, peer) = socket.accept().await?;
                 let _ = stream.set_nodelay(true);
-                Ok(Box::new(stream))
+                Ok((Box::new(stream), Some(peer.ip())))
             }
 
             #[cfg(unix)]
             Self::Unix(socket) => {
                 let (stream, _) = socket.accept().await?;
-                Ok(Box::new(stream))
+                Ok((Box::new(stream), None))
             }
         }
     }
@@ -380,13 +380,16 @@ impl StreamListener {
                         let permit = handshakes.clone().acquire_owned().await.unwrap();
                         (permit, accept_next(|| socket.accept()).await)
                     } => {
-                        let stream = match incoming {
-                            Ok(stream) => stream,
+                        let (stream, ip) = match incoming {
+                            Ok(incoming) => incoming,
                             Err(error) => {
                                 tracing::error!(%error,"listener accept failed");
                                 break;
                             }
                         };
+                        if ip.is_some_and(|ip| !router.allow_connection(ip)) {
+                            continue;
+                        }
                         let router = router.clone();
                         let config = config.clone();
                         let tls = tls.clone();
