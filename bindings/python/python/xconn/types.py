@@ -11,8 +11,28 @@ from xconn import messages, serializers
 from xconn.payload import Payload
 
 
+class _StreamPayload(Payload):
+    _open_stream: Callable[[Any], Any] | None = None
+    _opened_streams: frozenset[int] = frozenset()
+
+    def __getstate__(self):
+        """Leave out the session, so that results can be copied and pickled."""
+        return {key: value for key, value in self.__dict__.items() if key != "_open_stream"}
+
+    def arg_stream(self, index: int):
+        """Open the byte stream at this index, once. With an AsyncSession, await the result."""
+        reference = self.require_arg(index)
+        if self._open_stream is None:
+            raise RuntimeError("payload has no stream transport")
+        if index in self._opened_streams:
+            # The native client would wait for another stream with this reference.
+            raise RuntimeError(f"stream argument {index} was already opened")
+        self._opened_streams |= {index}
+        return self._open_stream(reference)
+
+
 @dataclass
-class Result(Payload):
+class Result(_StreamPayload):
     args: list[Any] | None = None
     kwargs: dict[str, Any] | None = None
     details: dict[str, Any] | None = None
@@ -27,7 +47,7 @@ class Result(Payload):
 
 
 @dataclass
-class Invocation(Payload):
+class Invocation(_StreamPayload):
     args: list[Any] | None
     kwargs: dict[str, Any] | None
     details: dict[str, Any] | None

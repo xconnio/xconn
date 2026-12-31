@@ -1,6 +1,7 @@
 package xconn_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -50,11 +51,14 @@ func serveStreamingPeer(t *testing.T) {
 	require.NoError(t, err)
 	rawsocket, err := router.Listen(ctx, "127.0.0.1:0", "rawsocket")
 	require.NoError(t, err)
+	quic, err := router.ListenQUIC(ctx, "127.0.0.1:0")
+	require.NoError(t, err)
 	session, err := router.Connect(ctx, "cbor")
 	require.NoError(t, err)
 	defer session.Close()
 	var mu sync.Mutex
 	cancelled := make(map[string]bool)
+	uploads := make(map[string][]byte)
 	handlers := map[string]func(context.Context, *xconn.Invocation) *xconn.Result{
 		"duplex": func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
 			if err := inv.SendProgress(inv.Args(), inv.Kwargs()); err != nil {
@@ -94,11 +98,44 @@ func serveStreamingPeer(t *testing.T) {
 			return xconn.NewResult(cancelled[inv.ArgStringOr(0, "")])
 		},
 	}
+	handlers["upload"] = func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
+		stream, err := inv.ArgStream(1)
+		if err != nil {
+			return &xconn.Result{Err: err}
+		}
+		defer stream.Close()
+		data, err := io.ReadAll(stream)
+		if err != nil {
+			return &xconn.Result{Err: err}
+		}
+		mu.Lock()
+		uploads[inv.ArgStringOr(0, "")] = data
+		mu.Unlock()
+		return xconn.NewResult(len(data))
+	}
+	handlers["download"] = func(_ context.Context, inv *xconn.Invocation) *xconn.Result {
+		mu.Lock()
+		defer mu.Unlock()
+		data := bytes.NewReader(uploads[inv.ArgStringOr(0, "")])
+		return xconn.NewResult(xconn.ReadStream(io.NopCloser(data)))
+	}
+	handlers["relay"] = func(ctx context.Context, _ *xconn.Invocation) *xconn.Result {
+		// Call a Python handler: send it what it returned, and return what it says about that.
+		result := session.Call("python.download").SendContext(ctx)
+		if result.Err != nil {
+			return result
+		}
+		stream, err := result.ArgStream(0)
+		if err != nil {
+			return &xconn.Result{Err: err}
+		}
+		return session.Call("python.upload").Arg(xconn.ReadStream(stream)).SendContext(ctx)
+	}
 	for name, handler := range handlers {
 		require.NoError(t, session.Register("go."+name, handler).Send().Err)
 	}
 	require.NoError(t, json.NewEncoder(os.Stdout).Encode(map[string]string{
-		"ws": "ws://" + websocket.Address, "rs": "rs://" + rawsocket.Address,
+		"ws": "ws://" + websocket.Address, "rs": "rs://" + rawsocket.Address, "quic": "quic://" + quic.Address,
 	}))
 	_, err = io.Copy(io.Discard, os.Stdin)
 	require.NoError(t, err)

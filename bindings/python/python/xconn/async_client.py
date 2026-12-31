@@ -1,8 +1,11 @@
 """Asyncio API: native futures wake the loop; handlers run on the Python side."""
 
 import asyncio
+import contextlib
 import inspect
 import itertools
+import weakref
+from typing import Any
 
 from xconn import serializers
 
@@ -11,6 +14,7 @@ from .discovery import AsyncDiscovery
 from .history import HistoryRequest, historical_events
 from .probe import Probe, ProbeRequest
 from .requests import CallRequest, PublishRequest, RegisterRequest, SubscribeRequest
+from .rpc_streams import AsyncRPCStream, Transfers, close_all, close_sources_async, has_sources
 from .types import Event, Invocation, SessionDetails, TransportConfig
 
 
@@ -62,6 +66,7 @@ class AsyncSession:
             response["session_id"], response["authid"], response["authrole"], response.get("realm", "")
         )
         self._callbacks = {}
+        self._streams = weakref.WeakValueDictionary()
         self._tasks = set()
         self._invocations = {}
         self._closing = False
@@ -86,6 +91,7 @@ class AsyncSession:
                     {"message": "XConn event reader failed", "exception": error}
                 )
         finally:
+            close_all(self)
             for task in self._tasks:
                 task.cancel()
 
@@ -125,11 +131,13 @@ class AsyncSession:
             task.add_done_callback(lambda done, key=event["id"]: self._invocations.pop(key, None))
 
     async def _dispatch(self, event, callback):
+        transfers = Transfers(self)
         if event["kind"] == "invocation":
             value = Invocation(event["args"], event["kwargs"], event["details"])
             value._send_progress_fn = lambda a, kw: self._request(
                 "invocation_progress", id=event["id"], args=a, kwargs=kw
             )
+            value._open_stream = self._accept_stream
         else:
             value = Event(event["args"], event["kwargs"], event["details"])
 
@@ -143,6 +151,11 @@ class AsyncSession:
                 return
 
             response = bridge.reply(response, progressive_input=bool(value.details.get("progress")))
+            if has_sources(response.get("args")):
+                response["args"] = await transfers.start_async(response["args"])
+        except asyncio.CancelledError:
+            transfers.close()
+            raise
         except Exception as error:  # User handler failures become WAMP ERROR replies.
             if event["kind"] == "event":
                 asyncio.get_running_loop().call_exception_handler(
@@ -155,7 +168,15 @@ class AsyncSession:
         try:
             await self._request("reply", id=event["id"], **response)
         except RuntimeError:
-            pass
+            transfers.close()
+        except (TypeError, ValueError, OverflowError) as error:  # The result has an unsupported value.
+            transfers.close()
+            await close_sources_async(response.get("kwargs"), response.get("args"))
+            with contextlib.suppress(RuntimeError):
+                await self._request("reply", id=event["id"], **bridge.failure(error))
+        except asyncio.CancelledError:
+            transfers.close()
+            raise
 
     def call(self, procedure: str) -> CallRequest:
         return CallRequest(procedure, session=self)
@@ -183,23 +204,49 @@ class AsyncSession:
     async def _execute_probe(self, req: ProbeRequest):
         return await self._request("probe", uri=req.uri, kind=req.kind)
 
+    async def offer_stream(self) -> tuple[Any, AsyncRPCStream]:
+        """Return a reference to pass as an RPC argument or result, and this end of its byte stream."""
+        response = await self._request("rpc_stream_offer")
+        return response["reference"], AsyncRPCStream(response, self)
+
+    async def _accept_stream(self, reference) -> AsyncRPCStream:
+        return AsyncRPCStream(await self._request("rpc_stream_accept", reference=reference), self)
+
     async def _execute_call(self, req: CallRequest):
-        return bridge.result(
-            await self._request(
-                "call", uri=req.procedure, args=req.arguments, kwargs=req.keyword_arguments, options=req.request_options
+        transfers, args = Transfers(self), req.arguments
+        try:
+            if has_sources(args):
+                args = await transfers.start_async(args)
+            result = bridge.result(
+                await self._request(
+                    "call", uri=req.procedure, args=args, kwargs=req.keyword_arguments, options=req.request_options
+                )
             )
-        )
+        except Exception as error:
+            # Reading the source failed first, so the handler's error may only be a consequence.
+            transfers.raise_error(error)
+            raise
+        finally:
+            transfers.close()
+            await close_sources_async(req.arguments, req.keyword_arguments)
+        # The receiver took the end of a failed source for the end of its data.
+        transfers.raise_error()
+        result._open_stream = self._accept_stream
+        return result
 
     async def _execute_register(self, req: RegisterRequest):
         return await self._register(req.procedure, req.handler, options=req.request_options)
 
     async def _execute_publish(self, req: PublishRequest):
-        return await self._publish(
-            req.topic,
-            args=req.arguments,
-            kwargs=req.keyword_arguments,
-            options=req.request_options,
-        )
+        try:
+            return await self._publish(
+                req.topic,
+                args=req.arguments,
+                kwargs=req.keyword_arguments,
+                options=req.request_options,
+            )
+        finally:
+            await close_sources_async(req.arguments, req.keyword_arguments)
 
     async def _execute_subscribe(self, req: SubscribeRequest):
         return await self._subscribe(req.topic, req.handler, options=req.request_options)

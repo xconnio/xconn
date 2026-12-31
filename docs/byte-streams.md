@@ -33,7 +33,8 @@ In JavaScript, check that `session.transport` is `"webtransport"`, `"yamux"` or 
 The Go fragments use a connected `session`, a live `ctx` and a native SDK
 with RPC stream support. For Rust, enable `rpc-streams` with `yamux`, `quic`,
 `webtransport` or `webrtc`. In-process sessions also support streams.
-See [browser and Dart adapters](#browser-and-dart-adapters) for other clients.
+See [Python](#python) and [browser and Dart adapters](#browser-and-dart-adapters) for
+other clients.
 
 ## Upload
 
@@ -150,6 +151,152 @@ socket. The caller obtains it with `result.ArgStream(0)` and uses ordinary reads
 and writes. Stream closure closes the supplied endpoint; the application's PTY
 adapter remains responsible for terminating/reaping its process. Socket sources
 implementing `CloseWrite` retain half-close behavior.
+
+## Python
+
+Start the [local router](router.md) and [set up Python](languages/python.md).
+This program opens two sessions, one to register an upload and a download and
+another to call them. Run it only on a local test router because the service
+accepts uploads from anyone who can call it.
+
+=== "Python"
+
+    ```python title="files.py"
+    import os
+    import shutil
+    import tempfile
+
+    from xconn import Client, ReadStream, Result
+
+
+    def save_upload(invocation):
+        # Never use a caller-supplied filename as a local path.
+        with invocation.arg_stream(1) as stream, tempfile.NamedTemporaryFile(
+            dir=".", prefix="received-", delete=False
+        ) as file:
+            shutil.copyfileobj(stream, file)
+            return Result([os.path.basename(file.name), file.tell()])
+
+
+    def send_report(_):
+        return Result([ReadStream(open("report.txt", "rb"))])
+
+
+    def connect():
+        return Client().connect("xconn://localhost:8080", "realm1")
+
+
+    with connect() as service, connect() as caller:
+        service.register("app.upload", save_upload).send()
+        service.register("app.download", send_report).send()
+
+        file = open("report.txt", "rb")
+        name, size = caller.call("app.upload").arg("report.txt").arg(ReadStream(file)).send().args
+        print(f"Saved {size} bytes to {name}")
+
+        result = caller.call("app.download").send()
+        with result.arg_stream(0) as stream, open("copy.txt", "wb") as copy:
+            shutil.copyfileobj(stream, copy)
+        print("Downloaded copy.txt")
+    ```
+
+=== "Python (asyncio)"
+
+    ```python title="files.py"
+    import asyncio
+    import os
+    import tempfile
+
+    from xconn import AsyncClient, ReadStream, Result
+
+
+    async def copy(stream, file):
+        async with stream:
+            while data := await stream.read():
+                await asyncio.to_thread(file.write, data)
+
+
+    async def save_upload(invocation):
+        # Never use a caller-supplied filename as a local path.
+        with tempfile.NamedTemporaryFile(dir=".", prefix="received-", delete=False) as file:
+            await copy(await invocation.arg_stream(1), file)
+            return Result([os.path.basename(file.name), file.tell()])
+
+
+    async def send_report(_):
+        return Result([ReadStream(open("report.txt", "rb"))])
+
+
+    async def connect():
+        return await AsyncClient().connect("xconn://localhost:8080", "realm1")
+
+
+    async def main():
+        async with await connect() as service, await connect() as caller:
+            await service.register("app.upload", save_upload)
+            await service.register("app.download", send_report)
+
+            file = open("report.txt", "rb")
+            result = await caller.call("app.upload").arg("report.txt").arg(ReadStream(file))
+            name, size = result.args
+            print(f"Saved {size} bytes to {name}")
+
+            result = await caller.call("app.download")
+            with open("copy.txt", "wb") as file:
+                await copy(await result.arg_stream(0), file)
+            print("Downloaded copy.txt")
+
+
+    asyncio.run(main())
+    ```
+
+Create a small test file and run the program:
+
+```sh
+printf 'hello' > report.txt
+python files.py
+```
+
+Expect `Saved 5 bytes to received-…`, then `Downloaded copy.txt`.
+
+- Pass `ReadStream(file)` as a positional argument or in the `args` of a `Result`. The object
+  needs a `read(size)` method that returns `bytes`. A thread reads it while it is sent, so
+  asyncio programs are not held up. XConn closes the object afterwards, also if the call
+  fails, and only logs an error from closing it. A `ReadStream` can be sent once.
+- An upload ends with its call: once the handler has returned, the rest of the file is not
+  sent. A download continues after the call has returned.
+- `arg_stream(index)` opens a received stream, once. `read(size)` waits for data and
+  returns `b""` at the end. Close the stream when finished, or use `with`. A QUIC connection
+  carries about 100 streams at a time, and further ones wait until others are closed. A
+  returned stream that you never open counts too, for up to 30 seconds, so open and close
+  streams that you do not need.
+- If you cancel an asyncio `read()` or it times out, close the stream, because received data
+  may be lost.
+- `ReadStream` works only as a top-level positional argument or result of an ordinary call. It
+  raises `TypeError` in keyword arguments, nested values, `stream()` calls and publications.
+- If reading the file fails during an upload, the call raises that error, even if the handler
+  also rejects the incomplete data. During a download
+  the error is only logged where the file is. The receiver sees the data end in both cases,
+  as it may when the sender disconnects. Send the size or a checksum if the receiver must
+  recognize an incomplete file.
+- Closing a stream or losing its session ends pending reads and writes. Sessions over plain
+  WebSocket or RawSocket raise `RuntimeError` when they send or open a stream.
+
+To send data in both directions, create a stream with `offer_stream()` and pass its
+reference as an argument. `write_eof()` finishes sending and leaves reading open. The call
+must run at the same time, so use a task, or a thread with a blocking session. This
+fragment expects `app.shell` to read from and write to `invocation.arg_stream(0)`:
+
+```python
+reference, stream = await session.offer_stream()
+async with stream:
+    call = asyncio.create_task(session.call("app.shell").arg(reference).send())
+    await stream.write(b"date\n")
+    await stream.write_eof()
+    while data := await stream.read():
+        print(data.decode(), end="")
+    await call
+```
 
 ## Ownership
 

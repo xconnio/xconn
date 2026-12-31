@@ -1,4 +1,5 @@
 import asyncio
+import weakref
 
 import pytest
 from router_fixture import Router
@@ -56,6 +57,7 @@ def test_async_reader_reports_unexpected_native_errors(closing):
     async def scenario():
         session = AsyncSession.__new__(AsyncSession)
         session._closing = closing
+        session._streams = weakref.WeakValueDictionary()
         session._tasks = set()
         session._disconnect_callbacks = []
         failure = RuntimeError("native queue failed")

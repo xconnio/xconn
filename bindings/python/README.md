@@ -509,6 +509,14 @@ async with await session.call("example.process").arg("input").stream(timeout=30)
 Each loop receives progress updates and the final result. Enable input chunks
 with `stream(progressive_input=True)`, then use `write(...)` and `end(...)`.
 
+## Byte streams
+
+Pass `ReadStream(file)` as an argument or result to send a file without loading it into memory,
+and open it on the other side with `arg_stream(index)`. Both sessions need QUIC, WebTransport, Yamux
+or WebRTC, or be in the same process as the router. See
+[byte streams](https://github.com/xconnio/xconn/blob/main/docs/byte-streams.md#python) for complete
+upload and download programs.
+
 ## QUIC and WebTransport
 
 Connect with `xconn://host:port`, which uses QUIC and falls back to Yamux on TCP, or with
