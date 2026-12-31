@@ -53,12 +53,17 @@ func (c *WebRTCDataChannel) Done() <-chan struct{} { return c.done }
 
 func (c *WebRTCDataChannel) Close() error { return c.CloseContext(context.Background()) }
 
-// CloseContext drains queued sends for up to two seconds before closing.
-// Context cancellation aborts the channel immediately instead of waiting for the drain.
+// CloseContext drains queued sends before closing, until the deadline of ctx or else for up to two seconds.
+// It returns an error if some were still queued. Context cancellation aborts the channel immediately
+// instead of waiting for the drain. Later calls return the outcome of the first.
 func (c *WebRTCDataChannel) CloseContext(ctx context.Context) error {
 	c.once.Do(func() {
 		close(c.localClose)
-		_, c.err = invoke(ctx, "webrtc_channel_close", map[string]any{"handle": c.handle})
+		fields := map[string]any{"handle": c.handle}
+		if _, ok := ctx.Deadline(); ok {
+			fields["close_timeout"] = nil
+		}
+		_, c.err = invoke(ctx, "webrtc_channel_close", fields)
 		closeHandle(c.handle)
 	})
 	return c.err
@@ -103,6 +108,15 @@ func (c *WebRTCDataChannel) ReadMessage() ([]byte, error) {
 
 func (c *WebRTCDataChannel) ReadMessageContext(ctx context.Context) ([]byte, error) {
 	return c.read(ctx, "webrtc_read_message")
+}
+
+// SetReceiveLimit sets the largest message in bytes that ReadMessage accepts, from 1 to the default of 16 MiB.
+// ReadMessage fails for a larger message, and the next call returns the message after it.
+// Call it before ReadMessage, as it waits for a read in progress.
+func (c *WebRTCDataChannel) SetReceiveLimit(limit int) error {
+	_, err := invoke(context.Background(), "webrtc_receive_limit",
+		map[string]any{"handle": c.handle, "receive_limit": limit})
+	return err
 }
 
 func (c *WebRTCDataChannel) read(ctx context.Context, method string) ([]byte, error) {

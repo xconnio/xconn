@@ -88,6 +88,19 @@ IDs, and the provider's server authenticator reuse the existing callback bridge.
   16 MiB. Use the same framing at both ends; chunk framing requires ordered,
   reliable delivery. Context variants allow cancellation. Cancelling a partial
   chunked write closes that channel to avoid corrupting later messages.
+- `channel.SetReceiveLimit(64 * 1024)` makes `ReadMessage` accept less than 16 MiB,
+  for example from a peer you do not trust. Call it before the first read of an
+  opened or accepted channel. The limit counts the whole message, however many
+  packets carry it. A larger message is an error, and the channel stays open for
+  the messages after it. Packet reads and `OnMessage` ignore the limit.
+- `channel.Close()` first sends queued data, for at most two seconds.
+  `CloseContext(ctx)` waits until the deadline of `ctx` instead, if it has one.
+  Both return an error if some data was still queued. The channel is closed either
+  way, and other channels stay open.
+- `session.Connection().SelectedRemoteAddress(ctx)` returns the address, without the
+  port, that the connection currently sends to. Through a TURN relay it can be the
+  address of the relay. A browser that hides its local address can appear as a name
+  ending in `.local`. The address is empty while the connection has no route.
 - Closing a WAMP session leaves sibling sessions and raw channels open.
   Explicitly close channels, the connection, and the signaling session when done.
 - Provider shutdown closes its peers and wakes blocked channel accepts. `Done`

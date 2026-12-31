@@ -35,3 +35,4 @@ jobs:
           PKG_CONFIG_PATH: ${{ github.workspace }}/target/native/lib/pkgconfig
           XCONN_REFERENCE_GO_BIN: ${{ github.workspace }}/target/reference/xconn-go-reference
           XCONN_BIN: ${{ github.workspace }}/target/debug/xconn
+          XCONN_TRANSPORT_PEER: ${{ github.workspace }}/target/debug/examples/transport_peer
