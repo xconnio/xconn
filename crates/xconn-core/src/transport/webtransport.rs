@@ -540,7 +540,7 @@ impl Listener {
 
             loop {
                 tokio::select! {
-                    session = next_session(&mut source, &incoming, &pending) => {
+                    session = next_session(&mut source, &incoming, &router, &pending) => {
                         let Some((session, handshake)) = session else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();
@@ -630,11 +630,12 @@ impl Listener {
 async fn next_session(
     source: &mut Source,
     endpoint: &quinn::Endpoint,
+    router: &Router,
     pending: &Arc<AtomicUsize>,
 ) -> Option<(IncomingSessionFuture, PendingHandshake)> {
     match source {
         Source::Endpoint(_) => loop {
-            if let Some((incoming, handshake)) = admit(endpoint, endpoint.accept().await?, pending) {
+            if let Some((incoming, handshake)) = admit(endpoint, super::udp::accept(endpoint, router).await?, pending) {
                 return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake));
             }
         },

@@ -107,6 +107,8 @@ All fields under `clients` are optional positive integers. Only
 | `ping_timeout_secs` | 10 | Seconds to wait for a ping reply. |
 | `messages_per_second` | unlimited | Average number of messages each session may send per second. |
 | `message_burst` | `messages_per_second` | Messages a session may send at once. Requires `messages_per_second`. |
+| `connections_per_second` | unlimited | Average number of [new connections per second](#connection-rate) from each IP address. |
+| `connection_burst` | `connections_per_second` | Connections an IP address may open at once. Requires `connections_per_second`. |
 
 See [Slow consumers](slow-consumers.md) for how the router handles a full
 queue. A procedure call's [timeout](slow-consumers.md#call-timeouts) is a
@@ -140,6 +142,63 @@ Each session has its own allowance, even when several share a connection or a
 user. Reconnecting starts a full one. In-process sessions are exempt. Set the
 burst above the largest group of messages a client sends together, such as the
 subscriptions and registrations it makes on connecting.
+
+### Connection rate
+
+Limit how often each IP address can connect so a client that keeps opening and
+closing connections cannot occupy the router:
+
+```yaml
+clients:
+  connections_per_second: 20
+  connection_burst: 40
+```
+
+In Rust, use `Router::new().with_connection_rate_limit(20, 40)?`. A custom
+listener calls `Router::allow_connection` once for each connection it accepts.
+
+An address can open 40 connections at once. Its allowance then refills
+continuously, one connection every 50 ms, up to 40. All listeners of the router
+share it, and a failed handshake counts. Sessions that share an existing
+connection, and a QUIC client that moves to another network, do not count.
+
+The router refuses excess connections before TLS or WAMP starts. Established
+connections stay open.
+
+| Transport | What a refused client sees |
+| --- | --- |
+| WebSocket, RawSocket and Yamux over TCP | The connection closes without a reply. |
+| QUIC and WebTransport | The connection is refused. |
+| Unix sockets, in-process sessions and WebRTC | Never refused by this limit. |
+
+Links between cluster nodes and the `cert_hash_address` server do not count.
+
+With this limit on, a new QUIC or WebTransport client first proves that it owns
+its address, which usually adds one round trip to connecting. Otherwise, a
+forged address could use up the allowance of another client.
+
+#### Shared addresses
+
+The limit uses the address of the network connection and ignores forwarded
+headers. Clients behind one NAT or reverse proxy share an allowance, and so do
+all addresses in an IPv6 /64 network. To allow for an office of 500 users who
+may all reconnect after a restart, raise the burst:
+
+```yaml
+clients:
+  connections_per_second: 50
+  connection_burst: 1000
+```
+
+Behind a reverse proxy every client has the address of the proxy, so limit
+connections there instead.
+
+#### Tracked addresses
+
+The router tracks up to 65,536 addresses and forgets one once its allowance is
+full again, which resets nothing. While the table is full, it refuses addresses
+it does not track yet. The table empties sooner when the burst is small compared
+to the rate. Refusals are logged as warnings, at most one per second.
 
 ## Applying changes
 

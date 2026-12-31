@@ -59,6 +59,8 @@ clients:
 In Rust, use `Router::new().with_max_pending_handshakes(256)?` for TCP
 listeners. A higher limit can help during connection bursts when handshakes
 take longer. It also lets stalled clients hold more memory and file descriptors.
+To limit how often one IP address can connect, set a
+[connection rate](router-settings.md#connection-rate).
 
 For RawSocket and WebSocket, a slot covers transport setup through WAMP
 authentication and realm resolution. For Yamux it covers connection setup,

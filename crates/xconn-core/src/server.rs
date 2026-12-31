@@ -262,7 +262,10 @@ impl Server {
                         let permit = handshakes.clone().acquire_owned().await.unwrap();
                         (permit, accept_next(|| listener.accept()).await)
                     } => {
-                        let Ok((stream, _)) = incoming else { break };
+                        let Ok((stream, peer)) = incoming else { break };
+                        if !router.allow_connection(peer.ip()) {
+                            continue;
+                        }
                         let _ = stream.set_nodelay(true);
                         let router = router.clone();
                         let protocols = protocols.clone();

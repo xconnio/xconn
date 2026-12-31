@@ -23,10 +23,9 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    async fn next(&mut self, endpoint: &quinn::Endpoint) -> Option<Accepting> {
+    async fn next(&mut self, endpoint: &quinn::Endpoint, router: &Router) -> Option<Accepting> {
         match self {
-            Self::Endpoint(_) => endpoint
-                .accept()
+            Self::Endpoint(_) => super::udp::accept(endpoint, router)
                 .await
                 .map(|incoming| Box::pin(incoming.into_future()) as Accepting),
             #[cfg(feature = "webtransport")]
@@ -337,7 +336,7 @@ impl Listener {
 
             loop {
                 tokio::select! {
-                    connection = source.next(&incoming) => {
+                    connection = source.next(&incoming, &router) => {
                         let Some(connection) = connection else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();

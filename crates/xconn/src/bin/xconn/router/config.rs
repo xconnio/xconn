@@ -101,6 +101,8 @@ struct ClientsFile {
     ping_timeout_secs: Option<u64>,
     messages_per_second: Option<u32>,
     message_burst: Option<u32>,
+    connections_per_second: Option<u32>,
+    connection_burst: Option<u32>,
 }
 
 /// How long the router waits between pings to each client, and for each answer.
@@ -117,6 +119,8 @@ struct ClientLimits {
     ping_timeout: Duration,
     /// Messages per second and burst for each session.
     message_rate: Option<(u32, u32)>,
+    /// Connection attempts per second and burst for each IP address.
+    connection_rate: Option<(u32, u32)>,
 }
 
 impl ClientLimits {
@@ -129,15 +133,19 @@ impl ClientLimits {
             ping_timeout_secs: None,
             messages_per_second: None,
             message_burst: None,
+            connections_per_second: None,
+            connection_burst: None,
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
-        let message_rate = match (file.messages_per_second, file.message_burst) {
-            (Some(0), _) | (_, Some(0)) => {
-                return Err("clients.messages_per_second and clients.message_burst must be positive".into());
+        let rate = |(rate_field, per_second), (burst_field, burst)| -> Result<Option<(u32, u32)>> {
+            match (per_second, burst) {
+                (Some(0), _) | (_, Some(0)) => {
+                    Err(format!("clients.{rate_field} and clients.{burst_field} must be positive").into())
+                }
+                (Some(rate), burst) => Ok(Some((rate, burst.unwrap_or(rate)))),
+                (None, Some(_)) => Err(format!("clients.{burst_field} needs clients.{rate_field}").into()),
+                (None, None) => Ok(None),
             }
-            (Some(rate), burst) => Some((rate, burst.unwrap_or(rate))),
-            (None, Some(_)) => return Err("clients.message_burst needs clients.messages_per_second".into()),
-            (None, None) => None,
         };
         let limits = Self {
             max_pending_handshakes: file
@@ -147,7 +155,14 @@ impl ClientLimits {
             write_deadline: secs(file.write_deadline_secs, xconn::router::DEFAULT_WRITE_DEADLINE),
             ping_interval: secs(file.ping_interval_secs, DEFAULT_PING_INTERVAL),
             ping_timeout: secs(file.ping_timeout_secs, DEFAULT_PING_TIMEOUT),
-            message_rate,
+            message_rate: rate(
+                ("messages_per_second", file.messages_per_second),
+                ("message_burst", file.message_burst),
+            )?,
+            connection_rate: rate(
+                ("connections_per_second", file.connections_per_second),
+                ("connection_burst", file.connection_burst),
+            )?,
         };
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
             return Err(format!(
@@ -969,6 +984,9 @@ impl Config {
         if let Some((per_second, burst)) = limits.message_rate {
             router = router.with_message_rate_limit(per_second, burst)?;
         }
+        if let Some((per_second, burst)) = limits.connection_rate {
+            router = router.with_connection_rate_limit(per_second, burst)?;
+        }
         let (realms, management_config) = self.realm_configs()?;
         router.configure_realms(&HashSet::new(), realms)?;
         Ok((router, management_config))
@@ -1538,6 +1556,7 @@ mod tests {
                 ping_interval: Duration::from_secs(30),
                 ping_timeout: Duration::from_secs(10),
                 message_rate: None,
+                connection_rate: None,
             }
         );
 
@@ -1556,6 +1575,7 @@ mod tests {
                 ping_interval: Duration::from_secs(5),
                 ping_timeout: Duration::from_secs(2),
                 message_rate: None,
+                connection_rate: None,
             }
         );
 
@@ -1573,25 +1593,34 @@ mod tests {
     }
 
     #[test]
-    fn message_rate_needs_a_positive_rate_and_defaults_the_burst_to_it() {
+    fn rate_limits_need_a_positive_rate_and_default_the_burst_to_it() {
         let sample = &include_str!("config.yaml").replace("\r\n", "\n");
         let with = |fields: &str| parse(&format!("{sample}\nclients: {{{fields}}}\n"));
 
-        let rate = |fields| with(fields).unwrap().client_limits.message_rate;
-        assert_eq!(rate("messages_per_second: 1000"), Some((1000, 1000)));
+        let rates = |fields: &str| {
+            let limits = with(fields).unwrap().client_limits;
+            (limits.message_rate, limits.connection_rate)
+        };
+        assert_eq!(rates("messages_per_second: 1000"), (Some((1000, 1000)), None));
+        assert_eq!(rates("connections_per_second: 20"), (None, Some((20, 20))));
         assert_eq!(
-            rate("messages_per_second: 1000, message_burst: 2000"),
-            Some((1000, 2000))
+            rates("messages_per_second: 1000, message_burst: 2000, connections_per_second: 20, connection_burst: 40"),
+            (Some((1000, 2000)), Some((20, 40)))
         );
 
-        for invalid in [
-            "messages_per_second: 0",
-            "messages_per_second: -1",
-            "messages_per_second: 1.5",
-            "messages_per_second: 1000, message_burst: 0",
-            "message_burst: 2000",
+        for (rate, burst) in [
+            ("messages_per_second", "message_burst"),
+            ("connections_per_second", "connection_burst"),
         ] {
-            assert!(with(invalid).is_err(), "{invalid}");
+            for invalid in [
+                format!("{rate}: 0"),
+                format!("{rate}: -1"),
+                format!("{rate}: 1.5"),
+                format!("{rate}: 1000, {burst}: 0"),
+                format!("{burst}: 2000"),
+            ] {
+                assert!(with(&invalid).is_err(), "{invalid}");
+            }
         }
     }
 
