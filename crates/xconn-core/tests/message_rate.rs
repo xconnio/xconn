@@ -1,6 +1,6 @@
 //! Verifies that a network session that sends too many messages is disconnected on its own.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 use xconn_core::{
     Codec,
@@ -27,7 +27,10 @@ async fn serve(router: Router) -> (Router, Server) {
 
 async fn join(server: &Server) -> Box<dyn TransportPeer> {
     let stream = TcpStream::connect(server.local_addr).await.unwrap();
-    let peer = client_handshake(Box::new(stream), Codec::Json).await.unwrap();
+    hello(client_handshake(Box::new(stream), Codec::Json).await.unwrap()).await
+}
+
+async fn hello(peer: Box<dyn TransportPeer>) -> Box<dyn TransportPeer> {
     let hello = r#"[1,"realm",{"roles":{"publisher":{}}}]"#;
     peer.write(hello.into()).await.unwrap();
     assert!(peer.read().await.unwrap().starts_with(b"[2,"), "not welcomed");
@@ -72,6 +75,65 @@ async fn only_the_session_that_exceeds_the_burst_is_disconnected() {
     for id in 1..=BURST {
         assert!(publish(other.as_ref(), id).await.starts_with("[17,"));
     }
+    router.close();
+}
+
+#[cfg(feature = "quic")]
+#[tokio::test]
+async fn sessions_on_one_connection_have_their_own_allowance() {
+    use xconn_core::{quic, rawsocket::RawSocketPeer, wampproto::transports::rawsocket::MAX_MESSAGE_LENGTH};
+
+    let router = limited();
+    router.add_realm("realm", RealmConfig::default()).unwrap();
+    let server = quic::Listener::bind(router.clone(), "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.certificate.clone().into()).unwrap();
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![quic::ALPN.to_vec()];
+    let config = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let connection = endpoint
+        .connect_with(
+            quinn::ClientConfig::new(Arc::new(config)),
+            server.local_addr,
+            "localhost",
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    // Each stream carries one session. It starts with the stream type and the serializer.
+    let join = async || {
+        let (mut send, recv) = connection.open_bi().await.unwrap();
+        send.write_all(&[0, Codec::Json.id()]).await.unwrap();
+        let stream = Box::new(tokio::io::join(recv, send));
+        hello(RawSocketPeer::from_stream(
+            stream,
+            MAX_MESSAGE_LENGTH,
+            MAX_MESSAGE_LENGTH,
+        ))
+        .await
+    };
+    let other = join().await;
+    let peer = join().await;
+
+    for id in 1..=BURST {
+        assert!(publish(peer.as_ref(), id).await.starts_with("[17,"));
+    }
+    let goodbye = publish(peer.as_ref(), BURST + 1).await;
+    assert!(goodbye.contains("xconn.close.rate_limit_exceeded"), "{goodbye}");
+    let closed = timeout(Duration::from_secs(5), peer.read()).await.unwrap();
+    assert!(closed.is_err());
+
+    for id in 1..=BURST {
+        assert!(publish(other.as_ref(), id).await.starts_with("[17,"));
+    }
+    assert!(connection.close_reason().is_none());
     router.close();
 }
 
