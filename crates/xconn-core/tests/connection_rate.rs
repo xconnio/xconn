@@ -34,7 +34,7 @@ fn limited() -> Router {
 /// Uses up the allowance of the local address, and returns how much was left.
 fn exhaust(router: &Router) -> u32 {
     let ip = local().ip();
-    std::iter::repeat_with(|| router.allow_connection(ip))
+    std::iter::repeat_with(|| router.admit_connection(Some(ip)).is_some())
         .take_while(|allowed| *allowed)
         .count() as u32
 }

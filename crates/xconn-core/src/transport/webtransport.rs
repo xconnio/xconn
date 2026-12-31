@@ -1,6 +1,10 @@
 //! WebTransport over HTTP/3, with wtransport sessions on quinn endpoints.
 pub use super::multiplex::AuthenticatedStream;
-use crate::{Error, Serializer, router::Router, session::Session};
+use crate::{
+    Error, Serializer,
+    router::{ConnectionSlot, Router},
+    session::Session,
+};
 use backend::{
     VarInt,
     config::{DnsLookupFuture, DnsResolver},
@@ -46,7 +50,7 @@ pub(crate) enum Source {
     Endpoint(Option<super::udp::Port>),
     #[cfg(feature = "quic")]
     Routed(
-        tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake)>,
+        tokio::sync::mpsc::Receiver<(quinn::Connecting, PendingHandshake, ConnectionSlot)>,
         super::udp::Port,
     ),
 }
@@ -541,7 +545,7 @@ impl Listener {
             loop {
                 tokio::select! {
                     session = next_session(&mut source, &incoming, &router, &pending) => {
-                        let Some((session, handshake)) = session else { break };
+                        let Some((session, handshake, slot)) = session else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();
                         let peers = peers.clone();
@@ -550,7 +554,7 @@ impl Listener {
                             let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, session).await;
                             drop(handshake);
                             let Ok(Ok(request)) = request else { return };
-                            serve_request(request, path, router, serializers, peers).await;
+                            serve_request(request, path, router, slot, serializers, peers).await;
                         });
                     }
                     Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
@@ -632,17 +636,18 @@ async fn next_session(
     endpoint: &quinn::Endpoint,
     router: &Router,
     pending: &Arc<AtomicUsize>,
-) -> Option<(IncomingSessionFuture, PendingHandshake)> {
+) -> Option<(IncomingSessionFuture, PendingHandshake, ConnectionSlot)> {
     match source {
         Source::Endpoint(_) => loop {
-            if let Some((incoming, handshake)) = admit(endpoint, super::udp::accept(endpoint, router).await?, pending) {
-                return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake));
+            let (incoming, slot) = super::udp::accept(endpoint, router).await?;
+            if let Some((incoming, handshake)) = admit(endpoint, incoming, pending) {
+                return Some((IncomingSessionFuture::with_quic_incoming(incoming), handshake, slot));
             }
         },
         #[cfg(feature = "quic")]
         Source::Routed(connections, _) => {
-            let (connecting, handshake) = connections.recv().await?;
-            Some((IncomingSessionFuture::with_quic_connecting(connecting), handshake))
+            let (connecting, handshake, slot) = connections.recv().await?;
+            Some((IncomingSessionFuture::with_quic_connecting(connecting), handshake, slot))
         }
     }
 }
@@ -651,6 +656,7 @@ async fn serve_request(
     request: backend::endpoint::SessionRequest,
     path: Option<String>,
     router: Router,
+    slot: ConnectionSlot,
     serializers: Arc<[Codec]>,
     peers: Arc<StdMutex<Vec<backend::Connection>>>,
 ) {
@@ -669,7 +675,7 @@ async fn serve_request(
     }
 
     let transport = crate::router::SessionTransport {
-        client: Some(connection.remote_address().ip()),
+        client: slot.client(),
         authenticated: None,
         #[cfg(feature = "rpc-streams")]
         streams: Some(crate::stream_ids::Streams::new(opener(connection.clone(), false))),

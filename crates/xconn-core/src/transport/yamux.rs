@@ -5,11 +5,17 @@ use super::{
 };
 use crate::{Error, Serializer, router::Router, session::Session};
 use futures_util::future::poll_fn;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use wampproto::{authenticators::authenticator::ClientAuthenticator, serializers::codec::Codec};
 use xconn_framing::yamux;
+
+/// How long a connection without streams stays open, like the idle timeout of a QUIC connection.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Yamux requires the connection driver to keep polling, independently of any
 // application stream's reads and writes. No mutex guard is held across an await.
@@ -158,6 +164,7 @@ impl ClientConnection {
 
 /// Serve a single yamux connection. The listener owns this future and all
 /// logical-stream tasks, including their cancellation on listener shutdown.
+/// It closes a connection that has had no streams for 30 seconds.
 pub async fn serve(router: Router, stream: BoxStream) -> Result<(), Error> {
     serve_with_serializers(router, stream, &[]).await
 }
@@ -195,6 +202,8 @@ pub async fn serve_from(
                 });
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
+            // Nothing else notices a client that vanished without a session.
+            _ = tokio::time::sleep(IDLE_TIMEOUT), if streams.is_empty() => break,
         }
     }
     connection.close();

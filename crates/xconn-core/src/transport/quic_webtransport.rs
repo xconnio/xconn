@@ -3,7 +3,10 @@ use super::{
     quic,
     webtransport::{self, HANDSHAKE_TIMEOUT, PendingHandshake, admit},
 };
-use crate::{Error, router::Router};
+use crate::{
+    Error,
+    router::{ConnectionSlot, Router},
+};
 use rustls::{
     crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer},
@@ -116,15 +119,15 @@ impl Listener {
 async fn route(
     router: Router,
     endpoint: quinn::Endpoint,
-    quic: mpsc::Sender<quinn::Connection>,
-    webtransport: mpsc::Sender<(quinn::Connecting, PendingHandshake)>,
+    quic: mpsc::Sender<(quinn::Connection, ConnectionSlot)>,
+    webtransport: mpsc::Sender<(quinn::Connecting, PendingHandshake, ConnectionSlot)>,
 ) {
     let pending = Arc::new(AtomicUsize::new(0));
     let mut handlers = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             incoming = super::udp::accept(&endpoint, &router) => {
-                let Some(incoming) = incoming else { break };
+                let Some((incoming, slot)) = incoming else { break };
                 let Some((incoming, handshake)) = admit(&endpoint, incoming, &pending) else { continue };
                 let Ok(mut connecting) = incoming.accept() else { continue };
                 let quic = quic.clone();
@@ -144,10 +147,10 @@ async fn route(
                                 return;
                             };
                             drop(handshake);
-                            let _ = quic.send(connection).await;
+                            let _ = quic.send((connection, slot)).await;
                         }
                         Some(webtransport::ALPN) => {
-                            let _ = webtransport.send((connecting, handshake)).await;
+                            let _ = webtransport.send((connecting, handshake, slot)).await;
                         }
                         _ => {}
                     }

@@ -43,6 +43,7 @@ use wampproto::{
 mod cluster_rpc;
 mod config;
 mod connection;
+mod connection_limit;
 mod dispatch;
 mod handshake;
 mod meta;
@@ -51,6 +52,8 @@ mod rate_limit;
 mod watches;
 
 pub use config::*;
+pub use connection_limit::ConnectionSlot;
+use connection_limit::{ConnectionLimits, OpenConnections};
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
 use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
@@ -956,6 +959,8 @@ pub struct Router {
     message_rate_limit: Option<RateLimit>,
     connection_limiter: Option<Arc<AddressLimiter>>,
     authentication_limiter: Option<Arc<AddressLimiter>>,
+    connection_limits: ConnectionLimits,
+    open_connections: Arc<OpenConnections>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1061,17 +1066,42 @@ impl Router {
         Ok(self)
     }
 
-    /// Charge `ip` for a connection attempt. Return false if the connection has to be refused.
+    /// Limit the connections that are open at once across all listeners of this router and its clones.
+    /// A connection counts from being accepted until it closes. Unlimited by default.
+    /// In-process sessions and WebRTC are exempt.
+    pub fn with_max_connections(mut self, limit: usize) -> Result<Self, Error> {
+        if limit == 0 {
+            return Err(Error::new("the connection limit must be positive"));
+        }
+        self.connection_limits.total = Some(limit);
+        Ok(self)
+    }
+
+    /// Like [`with_max_connections`](Self::with_max_connections), for each IP address. An IPv6 /64 network
+    /// counts as one address. Unix sockets are exempt.
+    pub fn with_max_connections_per_ip(mut self, limit: usize) -> Result<Self, Error> {
+        if limit == 0 {
+            return Err(Error::new("the connection limit per IP address must be positive"));
+        }
+        self.connection_limits.per_address = Some(limit);
+        Ok(self)
+    }
+
+    /// Apply the connection limits to a new connection from `client`, which is None if it has no IP address.
+    /// Return None if the connection has to be refused. Otherwise, keep the slot until the connection closes.
     /// The listeners in this crate do this. Call it once per connection from a custom listener.
-    pub fn allow_connection(&self, ip: std::net::IpAddr) -> bool {
-        self.connection_limiter
-            .as_ref()
-            .is_none_or(|limiter| limiter.allow(ip, std::time::Instant::now()))
+    pub fn admit_connection(&self, client: Option<std::net::IpAddr>) -> Option<ConnectionSlot> {
+        if let (Some(limiter), Some(ip)) = (&self.connection_limiter, client)
+            && !limiter.allow(ip, std::time::Instant::now())
+        {
+            return None;
+        }
+        self.connection_limits.reserve(&self.open_connections, client)
     }
 
     #[cfg(any(feature = "quic", feature = "webtransport"))]
     pub(crate) fn limits_connections(&self) -> bool {
-        self.connection_limiter.is_some()
+        self.connection_limiter.is_some() || self.connection_limits.any()
     }
 
     pub fn new() -> Self {

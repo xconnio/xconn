@@ -1,5 +1,9 @@
 //! Network listeners for the shared router runtime.
-use super::{rawsocket::server_handshake, router::Router, websocket::WebSocketPeer};
+use super::{
+    rawsocket::server_handshake,
+    router::{ConnectionSlot, Router},
+    websocket::WebSocketPeer,
+};
 use crate::{Error, peer::TransportPeer};
 use futures_util::StreamExt;
 use std::{net::SocketAddr, sync::Arc};
@@ -263,15 +267,12 @@ impl Server {
                         (permit, accept_next(|| listener.accept()).await)
                     } => {
                         let Ok((stream, peer)) = incoming else { break };
-                        if !router.allow_connection(peer.ip()) {
-                            continue;
-                        }
+                        let Some(slot) = router.admit_connection(Some(peer.ip())) else { continue };
                         let _ = stream.set_nodelay(true);
                         let router = router.clone();
                         let protocols = protocols.clone();
                         let transport = transport.clone();
-                        let client = Some(peer.ip());
-                        connections.spawn(serve_connection(router, stream, client, transport, protocols, Some(permit)));
+                        connections.spawn(serve_connection(router, stream, slot, transport, protocols, Some(permit)));
                     }
                 }
             }
@@ -296,7 +297,7 @@ impl Server {
 async fn serve_connection<S>(
     router: Arc<Router>,
     stream: S,
-    client: Option<std::net::IpAddr>,
+    slot: ConnectionSlot,
     transport: Transport,
     protocols: Option<WebSocketProtocols>,
     permit: Option<OwnedSemaphorePermit>,
@@ -319,7 +320,7 @@ async fn serve_connection<S>(
             None => Box::new(stream),
         };
         drop(permit);
-        let _ = super::yamux::serve_from((*router).clone(), stream, &[], client).await;
+        let _ = super::yamux::serve_from((*router).clone(), stream, &[], slot.client()).await;
         return;
     }
     let websocket = matches!(transport, Transport::WebSocket);
@@ -338,12 +339,12 @@ async fn serve_connection<S>(
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), Box::pin(session)).await {
         Ok(Ok(WebSocketConnection::Session(peer, codec))) => {
-            let _ = router.accept_from(peer, Box::new(codec), client, permit).await;
+            let _ = router.accept_from(peer, Box::new(codec), slot.client(), permit).await;
         }
         #[cfg(feature = "yamux")]
         Ok(Ok(WebSocketConnection::Yamux(stream, allowed))) => {
             drop(permit);
-            let _ = super::yamux::serve_from((*router).clone(), stream, &allowed, client).await;
+            let _ = super::yamux::serve_from((*router).clone(), stream, &allowed, slot.client()).await;
         }
         _ => {}
     }
@@ -428,9 +429,10 @@ impl UnixServer {
                         let Ok((stream, _)) = incoming else {
                             break;
                         };
+                        let Some(slot) = router.admit_connection(None) else { continue };
                         let router = router.clone();
                         let transport = transport.clone();
-                        connections.spawn(serve_connection(router, stream, None, transport, None, None));
+                        connections.spawn(serve_connection(router, stream, slot, transport, None, None));
                     }
                 }
             }

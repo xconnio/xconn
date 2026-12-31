@@ -387,9 +387,7 @@ impl StreamListener {
                                 break;
                             }
                         };
-                        if ip.is_some_and(|ip| !router.allow_connection(ip)) {
-                            continue;
-                        }
+                        let Some(slot) = router.admit_connection(ip) else { continue };
                         let router = router.clone();
                         let config = config.clone();
                         let tls = tls.clone();
@@ -406,10 +404,12 @@ impl StreamListener {
                             match tokio::time::timeout(Duration::from_secs(10), Box::pin(establish)).await {
                                 Ok(Ok(Established::Yamux(stream, allowed))) => {
                                     drop(handshake);
-                                    let _ = xconn::yamux::serve_from((*router).clone(), stream, &allowed, ip).await;
+                                    let router = (*router).clone();
+                                    let _ = xconn::yamux::serve_from(router, stream, &allowed, slot.client()).await;
                                 }
                                 Ok(Ok(Established::Session(peer, codec))) => {
-                                    let _ = router.accept_from(peer, Box::new(codec), ip, Some(handshake)).await;
+                                    let codec = Box::new(codec);
+                                    let _ = router.accept_from(peer, codec, slot.client(), Some(handshake)).await;
                                 }
                                 Ok(Ok(Established::Answered)) => {}
                                 Ok(Err(error)) => tracing::debug!(%error,"connection handshake rejected"),

@@ -1,7 +1,11 @@
 //! WAMP and RPC streams over QUIC (ALPN wamp.2.quic).
 pub use super::multiplex::AuthenticatedStream;
 pub use super::udp::transport_config;
-use crate::{Error, Serializer, router::Router, session::Session};
+use crate::{
+    Error, Serializer,
+    router::{ConnectionSlot, Router},
+    session::Session,
+};
 use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
 use std::{
     pin::Pin,
@@ -19,20 +23,23 @@ type Accepting = Pin<Box<dyn std::future::Future<Output = Result<quinn::Connecti
 pub(crate) enum Source {
     Endpoint(Option<super::udp::Port>),
     #[cfg(feature = "webtransport")]
-    Routed(tokio::sync::mpsc::Receiver<quinn::Connection>, super::udp::Port),
+    Routed(
+        tokio::sync::mpsc::Receiver<(quinn::Connection, ConnectionSlot)>,
+        super::udp::Port,
+    ),
 }
 
 impl Source {
-    async fn next(&mut self, endpoint: &quinn::Endpoint, router: &Router) -> Option<Accepting> {
+    async fn next(&mut self, endpoint: &quinn::Endpoint, router: &Router) -> Option<(Accepting, ConnectionSlot)> {
         match self {
             Self::Endpoint(_) => super::udp::accept(endpoint, router)
                 .await
-                .map(|incoming| Box::pin(incoming.into_future()) as Accepting),
+                .map(|(incoming, slot)| (Box::pin(incoming.into_future()) as Accepting, slot)),
             #[cfg(feature = "webtransport")]
             Self::Routed(connections, _) => connections
                 .recv()
                 .await
-                .map(|connection| Box::pin(std::future::ready(Ok(connection))) as Accepting),
+                .map(|(connection, slot)| (Box::pin(std::future::ready(Ok(connection))) as Accepting, slot)),
         }
     }
 
@@ -337,7 +344,7 @@ impl Listener {
             loop {
                 tokio::select! {
                     connection = source.next(&incoming, &router) => {
-                        let Some(connection) = connection else { break };
+                        let Some((connection, slot)) = connection else { break };
                         let router = router.clone();
                         let serializers = serializers.clone();
                         connections.spawn(async move {
@@ -345,7 +352,7 @@ impl Listener {
                                 return;
                             };
                             let transport = crate::router::SessionTransport {
-                                client: Some(connection.remote_address().ip()),
+                                client: slot.client(),
                                 authenticated: None,
                                 #[cfg(feature = "rpc-streams")]
                                 streams: Some(crate::stream_ids::Streams::new(opener(connection.clone(), false))),
