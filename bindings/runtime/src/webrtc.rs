@@ -321,6 +321,12 @@ pub(super) async fn dispatch(method: &str, mut f: HashMap<String, Value>) -> Res
             channel.set_receive_limit(limit).await;
             opened_channel(channel, connection, timeouts(&f)?.open_session).await
         }
+        "webrtc_receive_limit" => {
+            channel(handle_field(&f, "handle")?)?
+                .set_receive_limit(receive_limit(&f)?)
+                .await;
+            plain(Value::Null)
+        }
         "webrtc_channel_connection" => Ok(Output::resource(
             BridgeResource::WebRTC(Resource::Connection(connection(handle_field(&f, "handle")?)?)),
             HashMap::new(),

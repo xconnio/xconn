@@ -359,7 +359,7 @@ func (c *WebRTCConnection) OnDataChannel(callback func(*WebRTCDataChannel)) {
 }
 
 // SelectedRemoteAddress returns the nominated ICE peer or TURN relay IP.
-// An empty address means ICE has not selected a candidate pair yet.
+// An empty address means ICE has not selected a candidate pair yet, or the connection was lost.
 func (c *WebRTCConnection) SelectedRemoteAddress(ctx context.Context) (string, error) {
 	value, err := invoke(ctx, "webrtc_remote_address", map[string]any{"handle": c.handle})
 	if err != nil {

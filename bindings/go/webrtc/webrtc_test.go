@@ -5,9 +5,14 @@ package webrtc_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"os/exec"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -586,4 +591,128 @@ func TestChannelCloseFlushesFinalReply(t *testing.T) {
 		require.True(t, packet.IsString)
 		require.NoError(t, outgoing.Close())
 	}
+}
+
+func TestRemoteAddressIsEmptyAfterTheConnectionEnds(t *testing.T) {
+	f := newFixture(t, nil)
+	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+	channel, err := session.OpenChannel("files", nil)
+	require.NoError(t, err)
+	connection, err := channel.Connection()
+	require.NoError(t, err)
+	address, err := connection.SelectedRemoteAddress(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, net.ParseIP(address))
+	// Closing one handle ends the connection of both.
+	require.NoError(t, session.Connection().Close())
+	address, err = connection.SelectedRemoteAddress(f.ctx)
+	require.NoError(t, err)
+	require.Empty(t, address)
+	require.NoError(t, connection.Close())
+}
+
+func TestReceiveLimit(t *testing.T) {
+	f := newFixture(t, nil)
+	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+	outgoing, err := session.OpenChannel("files", nil)
+	require.NoError(t, err)
+	incoming, err := f.provider.AcceptChannel(f.ctx)
+	require.NoError(t, err)
+
+	for _, limit := range []int{0, -1, 16<<20 + 1} {
+		require.ErrorContains(t, incoming.SetReceiveLimit(limit), "receive_limit")
+	}
+	// One and three fragments.
+	for _, limit := range []int{5, 40_000} {
+		require.NoError(t, incoming.SetReceiveLimit(limit))
+		for _, size := range []int{limit, limit + 1, 2 * limit, 1} {
+			require.NoError(t, outgoing.WriteMessage(make([]byte, size)))
+		}
+		data, err := incoming.ReadMessageContext(f.ctx)
+		require.NoError(t, err)
+		require.Len(t, data, limit)
+		for range 2 {
+			_, err = incoming.ReadMessageContext(f.ctx)
+			require.ErrorContains(t, err, "receive limit")
+		}
+		data, err = incoming.ReadMessageContext(f.ctx)
+		require.NoError(t, err)
+		require.Len(t, data, 1)
+	}
+
+	// The other direction keeps the default.
+	require.NoError(t, incoming.WriteMessage(make([]byte, 100_000)))
+	data, err := outgoing.ReadMessageContext(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, data, 100_000)
+	require.NoError(t, incoming.Close())
+	require.Error(t, incoming.SetReceiveLimit(1))
+}
+
+func TestCloseWaitsForQueuedData(t *testing.T) {
+	binary := os.Getenv("XCONN_TRANSPORT_PEER")
+	if binary == "" {
+		t.Skip("Set XCONN_TRANSPORT_PEER")
+	}
+	// The context of t ends before the sessions close, which needs the peer.
+	command := exec.CommandContext(context.Background(), binary)
+	stdin, err := command.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := command.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, command.Start())
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = stdin.Close()
+		_ = command.Wait()
+	})
+	var addresses map[string]any
+	require.NoError(t, json.NewDecoder(stdout).Decode(&addresses))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	signaling, err := xconn.ConnectAnonymous(ctx, addresses["ws"].(string), "realm")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = signaling.Close() })
+	f := &fixture{signaling: signaling, ctx: ctx}
+	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+	channels := make([]*rtc.DataChannel, 5)
+	for i := range channels {
+		channels[i], err = session.OpenChannel("files", nil)
+		require.NoError(t, err)
+	}
+	brief, canceled, standard, long, other := channels[0], channels[1], channels[2], channels[3], channels[4]
+
+	// Nothing sent to a stopped peer is acknowledged.
+	require.NoError(t, command.Process.Signal(syscall.SIGSTOP))
+	for _, channel := range channels {
+		require.NoError(t, channel.WriteMessage(make([]byte, 10_000)))
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- long.CloseContext(ctx) }()
+
+	started := time.Now()
+	briefCtx, cancelBrief := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancelBrief()
+	require.ErrorIs(t, brief.CloseContext(briefCtx), context.DeadlineExceeded)
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	require.ErrorIs(t, canceled.CloseContext(canceledCtx), context.Canceled)
+	require.Less(t, time.Since(started), 1500*time.Millisecond)
+	for _, channel := range []*rtc.DataChannel{brief, canceled} {
+		<-channel.Done()
+		require.Error(t, channel.WriteMessage([]byte("closed")))
+	}
+	require.ErrorIs(t, brief.Close(), context.DeadlineExceeded)
+
+	started = time.Now()
+	require.ErrorContains(t, standard.Close(), "flush timeout")
+	require.Greater(t, time.Since(started), 1900*time.Millisecond)
+	require.Empty(t, closed)
+
+	require.NoError(t, command.Process.Signal(syscall.SIGCONT))
+	require.NoError(t, <-closed)
+	require.NoError(t, long.Close())
+	data, err := other.ReadMessageContext(ctx)
+	require.NoError(t, err)
+	require.Len(t, data, 10_000)
 }
