@@ -81,6 +81,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Connection<T> {
         self.driver.live.fetch_add(1, Ordering::Relaxed);
         Stream {
             inner,
+            finished: false,
             slot: Slot {
                 driver: self.driver.clone(),
             },
@@ -138,8 +139,17 @@ impl<T> Drop for Connection<T> {
 
 pub struct Stream {
     inner: yamux::Stream,
+    /// Whether this side closed the stream for writing.
+    finished: bool,
     // Fields drop in declaration order. Release the slot after the yamux handle.
     slot: Slot,
+}
+
+impl Stream {
+    /// Whether the peer reset the stream. Its FIN alone leaves the stream open for writing.
+    fn reset(&self) -> bool {
+        self.inner.is_closed() && !self.finished
+    }
 }
 
 struct Slot {
@@ -156,11 +166,20 @@ impl Drop for Slot {
 impl AsyncRead for Stream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         let n = ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
-        if n == 0 && !buf.is_empty() && *self.slot.driver.closed.lock().unwrap() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "Yamux connection closed",
-            )));
+        if n == 0 && !buf.is_empty() {
+            if *self.slot.driver.closed.lock().unwrap() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Yamux connection closed",
+                )));
+            }
+            // Yamux reports a reset as EOF.
+            if self.reset() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "Yamux stream reset",
+                )));
+            }
         }
         Poll::Ready(Ok(n))
     }
@@ -176,6 +195,10 @@ impl AsyncWrite for Stream {
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_close(cx)
+        // Closing a stream that was reset does nothing.
+        let reset = self.reset();
+        ready!(Pin::new(&mut self.inner).poll_close(cx))?;
+        self.finished = !reset;
+        Poll::Ready(Ok(()))
     }
 }

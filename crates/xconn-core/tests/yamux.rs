@@ -74,6 +74,59 @@ async fn losing_the_connection_fails_a_pending_stream_read() {
     .unwrap();
 }
 
+#[cfg(feature = "rpc-streams")]
+#[tokio::test]
+async fn a_reader_can_tell_a_reset_stream_from_a_finished_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let router = Router::new();
+        router.add_realm("example", RealmConfig::default()).unwrap();
+        let server = Server::yamux(router.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let url = format!("yamux://{}", server.local_addr);
+        let caller = Client::default().connect(&url, "example").await.unwrap();
+        let callee = Client::default().connect(&url, "example").await.unwrap();
+        let (sender, mut streams) = tokio::sync::mpsc::unbounded_channel();
+        let registered = callee.register_context("upload", Default::default(), move |inv| {
+            let sender = sender.clone();
+            async move {
+                sender.send(inv.arg_stream(0).await.unwrap()).unwrap();
+                RpcResult::default()
+            }
+        });
+        assert!(registered.await.unwrap().error.is_none());
+
+        // (the caller finishes, the callee finishes first)
+        for (finished, callee_finished) in [(true, false), (true, true), (false, false)] {
+            let (reference, mut outgoing) = caller.offer_stream().await.unwrap();
+            outgoing.write_all(b"data").await.unwrap();
+            let result = caller.call("upload").arg(reference).send().await.unwrap();
+            assert!(result.error.is_none());
+            let mut incoming = streams.recv().await.unwrap();
+            if callee_finished {
+                incoming.shutdown().await.unwrap();
+                assert_eq!(outgoing.read(&mut [0]).await.unwrap(), 0);
+            }
+            if finished {
+                outgoing.shutdown().await.unwrap();
+            }
+            drop(outgoing);
+            let mut body = Vec::new();
+            let end = incoming.read_to_end(&mut body).await;
+            assert_eq!(body, b"data");
+            assert_eq!(
+                end.err().map(|error| error.kind()),
+                (!finished).then_some(std::io::ErrorKind::ConnectionReset)
+            );
+        }
+        router.close();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn closing_a_session_closes_its_yamux_connection() {
     tokio::time::timeout(Duration::from_secs(5), async {

@@ -691,10 +691,13 @@ async fn a_stream_passes_what_fits_and_is_cut_off() {
             async move {
                 let mut stream = inv.arg_stream(0).await.unwrap();
                 let (mut total, mut buffer) = (0, vec![0; 65_536]);
-                while let Ok(size @ 1..) = stream.read(&mut buffer).await {
-                    total += size as u64;
-                }
-                sender.send(total).unwrap();
+                let end = loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(size @ 1..) => total += size as u64,
+                        end => break end,
+                    }
+                };
+                sender.send((total, end.is_err())).unwrap();
                 RpcResult::arg(true)
             }
         });
@@ -706,9 +709,9 @@ async fn a_stream_passes_what_fits_and_is_cut_off() {
         let (result, ()) = timeout(Duration::from_secs(10), async { tokio::join!(call, upload) })
             .await
             .unwrap();
-        // The caller learns that the transfer is incomplete, even where the callee cannot tell.
         assert_eq!(result.unwrap().error.unwrap().uri, EXCEEDED, "{from} to {to}");
-        let received = lengths.recv().await.unwrap();
+        let (received, cut_off) = lengths.recv().await.unwrap();
+        assert!(cut_off, "{from} to {to}");
         assert!(received <= QUOTA, "{from} to {to}: {received}");
         assert!(received > 0, "{from} to {to}");
         let sent = router.traffic().unwrap().total.backend.sent;
