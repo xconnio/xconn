@@ -184,8 +184,14 @@ pub(crate) async fn forward(
         .map_err(|error| Error::new(error.to_string()));
     }
     if let Some(traffic) = traffic {
-        source = Box::new(Counted(source, traffic.clone(), 0));
-        destination = Box::new(Counted(destination, traffic, 1));
+        let counted = |stream, traffic, index| Counted {
+            stream,
+            traffic,
+            index,
+            exceeded: false,
+        };
+        source = Box::new(counted(source, traffic.clone(), 0));
+        destination = Box::new(counted(destination, traffic, 1));
     }
     tokio::io::copy_bidirectional(&mut source, &mut destination)
         .await
@@ -193,32 +199,56 @@ pub(crate) async fn forward(
 }
 
 /// Counts what is read from and written to a stream.
-struct Counted(BoxStream, Arc<StreamTraffic>, usize);
+struct Counted {
+    stream: BoxStream,
+    traffic: Arc<StreamTraffic>,
+    /// Whether this is the source (0) or destination (1).
+    index: usize,
+    /// Whether the last read got less than it asked a quota for.
+    exceeded: bool,
+}
+
+fn quota_exceeded() -> io::Error {
+    io::Error::other("transfer quota exceeded")
+}
 
 impl AsyncRead for Counted {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if self.exceeded {
+            return Poll::Ready(Err(quota_exceeded()));
+        }
         let before = buf.filled().len();
-        let result = Pin::new(&mut self.0).poll_read(cx, buf);
-        self.1.received(self.2, buf.filled().len() - before);
+        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let size = buf.filled().len() - before;
+        self.traffic.received(self.index, size);
+        let allowed = self.traffic.claim(size);
+        if allowed < size {
+            // Pass on what the quota still allows, and fail the next read.
+            self.exceeded = true;
+            if allowed == 0 {
+                return Poll::Ready(Err(quota_exceeded()));
+            }
+            buf.set_filled(before + allowed);
+        }
         result
     }
 }
 
 impl AsyncWrite for Counted {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.0).poll_write(cx, buf);
+        let result = Pin::new(&mut self.stream).poll_write(cx, buf);
         if let Poll::Ready(Ok(size)) = &result {
-            self.1.sent(self.2, *size);
+            self.traffic.sent(self.index, *size);
         }
         result
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -274,6 +304,8 @@ struct Direction<'a> {
     send: &'a mut quinn::SendStream,
     code: quinn::VarInt,
     finished: bool,
+    /// Whether a quota allowed only part of the last chunk.
+    exceeded: bool,
 }
 
 #[cfg(any(feature = "quic", feature = "webtransport"))]
@@ -299,11 +331,12 @@ async fn relay_chunks(
         send,
         code: quinn::VarInt::from_u32(0),
         finished: false,
+        exceeded: false,
     };
     let mut total = buffered.len() as u64;
     let mut pending = (!buffered.is_empty()).then(|| buffered.into());
     loop {
-        let bytes = match pending.take() {
+        let mut bytes = match pending.take() {
             Some(bytes) => bytes,
             None => match direction.recv.read_chunk(usize::MAX, true).await {
                 Ok(Some(chunk)) => {
@@ -319,9 +352,13 @@ async fn relay_chunks(
                 }
             },
         };
-        let size = bytes.len();
+        let mut size = bytes.len();
         if let Some(traffic) = traffic {
             traffic.received(from, size);
+            let allowed = traffic.claim(size);
+            direction.exceeded = allowed < size;
+            size = allowed;
+            bytes.truncate(size);
         }
         if let Err(error) = direction.send.write_chunk(bytes).await {
             if let quinn::WriteError::Stopped(code) = error {
@@ -331,6 +368,9 @@ async fn relay_chunks(
         }
         if let Some(traffic) = traffic {
             traffic.sent(1 - from, size);
+        }
+        if direction.exceeded {
+            return Err(quota_exceeded());
         }
     }
     direction.send.finish()?;

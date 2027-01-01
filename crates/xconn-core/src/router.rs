@@ -48,6 +48,7 @@ mod dispatch;
 mod handshake;
 mod meta;
 mod queue;
+mod quota;
 mod rate_limit;
 mod traffic;
 mod watches;
@@ -57,6 +58,8 @@ pub use connection_limit::ConnectionSlot;
 use connection_limit::{ConnectionLimits, OpenConnections};
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
+pub use quota::TransferQuota;
+use quota::{Quotas, SessionQuota};
 use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
 #[cfg(feature = "rpc-streams")]
 pub(crate) use traffic::StreamTraffic;
@@ -944,12 +947,18 @@ impl Realm {
             self.call_ended(out.recipient, out.message.as_ref());
             return Ok(Dispatch::Deliver(out));
         }
-        // The dealer ignores progressive input for a call that has ended.
-        if signaling && let Some(traffic) = self.clients.get(&id).and_then(|client| client.queue.traffic.get()) {
-            traffic.call_ignored();
+        if signaling {
+            self.signaling_ignored(id);
         }
 
         Ok(Dispatch::Continue)
+    }
+
+    /// The dealer ignores progressive input for a call that has ended.
+    fn signaling_ignored(&self, id: i64) {
+        if let Some(traffic) = self.clients.get(&id).and_then(|client| client.queue.traffic.get()) {
+            traffic.call_ignored();
+        }
     }
 }
 
@@ -988,6 +997,7 @@ pub struct Router {
     open_connections: Arc<OpenConnections>,
     max_sessions_per_realm: Option<usize>,
     accounting: Option<Arc<Accounting>>,
+    quotas: Option<Arc<Quotas>>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1127,8 +1137,16 @@ impl Router {
     /// Count the bytes of WAMP messages and byte streams by user and realm, for [`traffic`](Self::traffic).
     /// Off by default. In-process sessions and links between cluster routers are not counted.
     pub fn with_traffic_accounting(mut self) -> Self {
-        self.accounting = Some(Arc::default());
+        self.accounting.get_or_insert_default();
         self
+    }
+
+    /// Limit the bytes that each user and each realm is charged for, as [`traffic`](Self::traffic)
+    /// counts them, in each UTC day and month. This turns on traffic accounting. Unlimited by default.
+    /// Usage is kept in memory, and each router of a cluster counts its own.
+    pub fn with_transfer_quotas(mut self, user: TransferQuota, realm: TransferQuota) -> Result<Self, Error> {
+        self.quotas = Some(Arc::new(Quotas::new(user, realm)?));
+        Ok(self.with_traffic_accounting())
     }
 
     /// The traffic of this router and its clones, or None without

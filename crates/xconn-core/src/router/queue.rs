@@ -44,6 +44,8 @@ pub(super) enum Outgoing {
     /// The availability that a watch reports when this is written, not when it is queued.
     Probe(Arc<ProbeWatch>),
     Message(Arc<dyn Message>),
+    /// A request that a transfer quota refused.
+    Refusal(Box<ProtocolError>),
     /// Replaces everything still queued. The writer stops after sending it.
     Goodbye(Arc<dyn Message>),
 }
@@ -59,7 +61,11 @@ impl Outgoing {
         match self {
             Outgoing::Event(_) => false,
             Outgoing::Message(message) => !matches!(message.message_type(), Value::Int(36 | 68 | 69)),
-            Outgoing::History(_) | Outgoing::Probe(_) | Outgoing::Frame(_) | Outgoing::Goodbye(_) => true,
+            Outgoing::History(_)
+            | Outgoing::Probe(_)
+            | Outgoing::Frame(_)
+            | Outgoing::Refusal(_)
+            | Outgoing::Goodbye(_) => true,
         }
     }
 
@@ -70,8 +76,22 @@ impl Outgoing {
             Outgoing::Frame(_) => return None,
             Outgoing::History(result) => traffic.sent_kind(result.as_ref()),
             Outgoing::Probe(_) => traffic::Kind::Charged,
+            Outgoing::Refusal(error) => {
+                traffic.sent_kind(error.as_ref());
+                traffic::Kind::Control
+            }
             Outgoing::Message(message) | Outgoing::Goodbye(message) => traffic.sent_kind(message.as_ref()),
         })
+    }
+
+    /// See `quota::reply`. A probe's reply is only known once it is taken.
+    fn reply(&self) -> Option<(i64, bool)> {
+        match self {
+            Outgoing::History(result) => quota::reply(result.as_ref()),
+            Outgoing::Message(message) => quota::reply(message.as_ref()),
+            Outgoing::Refusal(error) => quota::reply(error.as_ref()),
+            _ => None,
+        }
     }
 
     /// Estimate the encoded size from the received payload and a fixed overhead.
@@ -81,6 +101,7 @@ impl Outgoing {
             Outgoing::Frame(data) => data.len(),
             Outgoing::History(result) => 64 + result.payload.size_hint(),
             Outgoing::Probe(_) => 64,
+            Outgoing::Refusal(error) => 64 + error.payload.size_hint(),
             Outgoing::Message(message) | Outgoing::Goodbye(message) => {
                 64 + message.payload().map_or(0, Payload::size_hint)
             }
@@ -147,23 +168,21 @@ impl QueueState {
                 || self.reply_messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES)
     }
 
-    /// Decode a message from the client, and count it.
+    /// Decode a message from the client, and count it. Also returns the quota that refuses it, if any.
     pub(super) fn decode(
         &self,
         serializer: &dyn Serializer,
         data: Vec<u8>,
-    ) -> Result<Box<dyn Message>, AuthenticationError> {
+    ) -> Result<(Box<dyn Message>, Option<quota::Exceeded>), AuthenticationError> {
         let size = data.len();
         let message = serializer.deserialize(data);
-        self.received(message.as_deref().ok(), size);
-        message
+        let exceeded = self.received(message.as_deref().ok(), size);
+        Ok((message?, exceeded))
     }
 
     /// Count a message from the client, or one that could not be read, if the router counts traffic.
-    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) {
-        if let Some(traffic) = self.traffic.get() {
-            traffic.received(message, size);
-        }
+    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Option<quota::Exceeded> {
+        self.traffic.get()?.received(message, size).err()
     }
 }
 
@@ -325,7 +344,9 @@ pub(super) async fn write(
         let mut bytes = 0;
 
         for outgoing in queued.drain(..) {
-            let kind = writer_state.traffic.get().and_then(|traffic| outgoing.kind(traffic));
+            let mut kind = writer_state.traffic.get().and_then(|traffic| outgoing.kind(traffic));
+            let quota = writer_state.traffic.get().and_then(|traffic| traffic.quota.as_deref());
+            let mut reply = quota.and_then(|_| outgoing.reply());
             let data = match outgoing {
                 Outgoing::Goodbye(goodbye) => {
                     let goodbye = output_serializer.serialize(goodbye.as_ref())?;
@@ -347,11 +368,26 @@ pub(super) async fn write(
                     })
                 }
                 Outgoing::Probe(watch) => match watch.take() {
-                    Some(result) => output_serializer.serialize(&result),
+                    Some(result) => {
+                        reply = quota::reply(&result);
+                        output_serializer.serialize(&result)
+                    }
                     None => continue,
                 },
+                Outgoing::Refusal(error) => output_serializer.serialize(error.as_ref()),
                 Outgoing::Message(message) => output_serializer.serialize(message.as_ref()),
                 Outgoing::Event(event) => event.encode(output_serializer.as_ref()),
+            };
+            let data = match (data, quota, kind) {
+                (Ok(data), Some(quota), Some(charged)) => match quota.sending(charged, reply, data.len()) {
+                    quota::Sending::Send => Ok(data),
+                    quota::Sending::Drop => continue,
+                    quota::Sending::Replace(error) => {
+                        kind = Some(traffic::Kind::Control);
+                        output_serializer.serialize(&error)
+                    }
+                },
+                (data, ..) => data,
             };
             let data = match data {
                 Ok(data) => data,

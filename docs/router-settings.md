@@ -114,6 +114,8 @@ All fields under `clients` are optional positive integers. Only
 | `connection_burst` | `connections_per_second` | Connections an IP address may open at once. Requires `connections_per_second`. |
 | `authentications_per_minute` | unlimited | Average number of [attempts to join a realm per minute](#authentication-rate) from each IP address. |
 | `authentication_burst` | `authentications_per_minute` | Attempts an IP address may make at once. Requires `authentications_per_minute`. |
+| `user_daily_bytes`, `user_monthly_bytes` | unlimited | Bytes [each user may transfer](#transfer-quotas) in a day or month. |
+| `realm_daily_bytes`, `realm_monthly_bytes` | unlimited | Bytes [all users of a realm may transfer](#transfer-quotas) in a day or month. |
 
 See [Slow consumers](slow-consumers.md) for how the router handles a full
 queue. A procedure call's [timeout](slow-consumers.md#call-timeouts) is a
@@ -330,6 +332,75 @@ Everyone behind one NAT or reverse proxy shares the allowance, including
 anonymous clients. Allow for all of them reconnecting after a restart: for an
 office of 500 users, set `authentication_burst` to at least 500. A client that
 moves to another network keeps the address it connected from.
+
+### Transfer quotas
+
+Limit how many bytes each user and each realm can move through the router in a
+day or month, so a few large transfers cannot use up your bandwidth budget:
+
+```yaml
+clients:
+  user_daily_bytes: 1073741824
+  realm_monthly_bytes: 107374182400
+```
+
+In Rust:
+
+```rust
+let user = TransferQuota { daily: Some(1 << 30), monthly: None };
+let realm = TransferQuota { daily: None, monthly: Some(100 << 30) };
+let router = Router::new().with_transfer_quotas(user, realm)?;
+```
+
+Every user gets the same quota, and so does every realm. A transfer must fit
+all the quotas that apply to it, or it is charged to none of them. If Alice has
+8 MiB left and the realm she uses has 3 MiB left, she can move 3 MiB there and
+5 MiB more in other realms.
+
+Quotas count the `charged` traffic described in [Measure
+traffic](traffic.md#what-counts), in both directions together, and the [same
+users](traffic.md#who-is-charged). So anonymous sessions of a realm share one
+quota, and a machine is not charged for answering calls. Setting a quota also
+turns on traffic accounting.
+
+When a transfer does not fit:
+
+| Traffic | What happens |
+| --- | --- |
+| A call | It fails with `io.xconn.error.quota_exceeded` and does not run. |
+| A reply | The caller gets the same error instead. |
+| Progressive input or results | The call is cancelled and fails with the same error. |
+| A publication | It is not delivered. The publisher gets the error if it asked for an acknowledgement. |
+| An event | That subscriber misses it. Its session stays open. |
+| A byte stream | It is cut off once the quota is used up, and the last few KiB may not arrive. Its call fails with the error if it is still running. |
+
+Smaller messages can still pass while some bytes are left. The error has these
+keyword arguments:
+
+| Argument | Meaning |
+| --- | --- |
+| `scope` | `user` or `realm`. |
+| `period` | `daily` or `monthly`. |
+| `resets_at` | When the quota starts over, in seconds since 1970. |
+| `executed` | `true` if the procedure may have run. Check before you retry a call that changes something. |
+
+These are never refused: [direct connections](direct-edge-connections.md),
+subscriptions, registrations and other control messages, the `io.xconn.mgmt`
+realm and in-process sessions. Messages that set up direct connections, below
+`io.xconn.peer.`, are free up to 16 KiB each. Larger ones are charged.
+
+Days and months start at midnight UTC. If the router's clock is set back, the
+current period continues until its original end.
+
+Limitations:
+
+- Usage is kept in memory. Restarting the router gives everyone a new quota.
+- In a cluster, each router counts only its own clients.
+- On a Yamux connection, a stream that is cut off looks like one that ended
+  normally. Compare the size with the expected one before you rely on a download.
+- The router tracks up to 65,536 users and 65,536 realms. Later ones share one
+  quota. New users or realms get their own again once there is room, everyone who
+  shares that quota has left, and the day or month in which it was used has ended.
 
 ## Applying changes
 

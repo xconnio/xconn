@@ -18,7 +18,7 @@ use xconn::{
     Value,
     {
         management,
-        router::{self, Permission as Rule, RealmConfig, Router},
+        router::{self, Permission as Rule, RealmConfig, Router, TransferQuota},
     },
 };
 
@@ -108,6 +108,10 @@ struct ClientsFile {
     connection_burst: Option<u32>,
     authentications_per_minute: Option<u32>,
     authentication_burst: Option<u32>,
+    user_daily_bytes: Option<u64>,
+    user_monthly_bytes: Option<u64>,
+    realm_daily_bytes: Option<u64>,
+    realm_monthly_bytes: Option<u64>,
 }
 
 /// How long the router waits between pings to each client, and for each answer.
@@ -132,6 +136,9 @@ struct ClientLimits {
     connection_rate: Option<(u32, u32)>,
     /// Attempts to join a realm per minute and burst for each IP address.
     authentication_rate: Option<(u32, u32)>,
+    /// What each user and each realm may transfer.
+    user_quota: TransferQuota,
+    realm_quota: TransferQuota,
 }
 
 impl ClientLimits {
@@ -151,6 +158,10 @@ impl ClientLimits {
             connection_burst: None,
             authentications_per_minute: None,
             authentication_burst: None,
+            user_daily_bytes: None,
+            user_monthly_bytes: None,
+            realm_daily_bytes: None,
+            realm_monthly_bytes: None,
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
         let rate = |(rate_field, rate), (burst_field, burst)| -> Result<Option<(u32, u32)>> {
@@ -186,6 +197,14 @@ impl ClientLimits {
                 ("authentications_per_minute", file.authentications_per_minute),
                 ("authentication_burst", file.authentication_burst),
             )?,
+            user_quota: TransferQuota {
+                daily: file.user_daily_bytes,
+                monthly: file.user_monthly_bytes,
+            },
+            realm_quota: TransferQuota {
+                daily: file.realm_daily_bytes,
+                monthly: file.realm_monthly_bytes,
+            },
         };
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
             return Err(format!(
@@ -200,6 +219,9 @@ impl ClientLimits {
             || limits.max_queued_bytes == 0
             || limits.write_deadline.is_zero()
             || limits.ping_timeout.is_zero()
+            || [limits.user_quota, limits.realm_quota]
+                .iter()
+                .any(|quota| quota.daily == Some(0) || quota.monthly == Some(0))
         {
             return Err("clients: every limit but ping_interval_secs must be positive".into());
         }
@@ -1028,6 +1050,10 @@ impl Config {
         if let Some((per_minute, burst)) = limits.authentication_rate {
             router = router.with_authentication_rate_limit(per_minute, burst)?;
         }
+        let unlimited = TransferQuota::default();
+        if limits.user_quota != unlimited || limits.realm_quota != unlimited {
+            router = router.with_transfer_quotas(limits.user_quota, limits.realm_quota)?;
+        }
         let (realms, management_config) = self.realm_configs()?;
         router.configure_realms(&HashSet::new(), realms)?;
         Ok((router, management_config))
@@ -1602,6 +1628,8 @@ mod tests {
                 message_rate: None,
                 connection_rate: None,
                 authentication_rate: None,
+                user_quota: TransferQuota::default(),
+                realm_quota: TransferQuota::default(),
             }
         );
 
@@ -1625,6 +1653,8 @@ mod tests {
                 message_rate: None,
                 connection_rate: None,
                 authentication_rate: None,
+                user_quota: TransferQuota::default(),
+                realm_quota: TransferQuota::default(),
             }
         );
 
@@ -1647,6 +1677,39 @@ mod tests {
             .replace("#   ping_interval_secs: 30", "  ping_interval_secs: 0")
             .replace("# clients:", "clients:");
         assert!(parse(&off).unwrap().client_limits.ping_interval.is_zero());
+    }
+
+    #[test]
+    fn transfer_quotas_are_optional_and_positive() {
+        let sample = &include_str!("config.yaml").replace("\r\n", "\n");
+        let with = |fields: &str| parse(&format!("{sample}\nclients: {{{fields}}}\n"));
+        let quotas = |fields: &str| {
+            let config = with(fields).unwrap();
+            let counts = config.router(Router::new()).unwrap().0.traffic().is_some();
+            let ClientLimits {
+                user_quota,
+                realm_quota,
+                ..
+            } = config.client_limits;
+            let quota = |quota: TransferQuota| (quota.daily, quota.monthly);
+            (quota(user_quota), quota(realm_quota), counts)
+        };
+        assert_eq!(quotas(""), ((None, None), (None, None), false));
+        assert_eq!(quotas("user_monthly_bytes: 50"), ((None, Some(50)), (None, None), true));
+        assert_eq!(
+            quotas("user_daily_bytes: 1, realm_daily_bytes: 2, realm_monthly_bytes: 3"),
+            ((Some(1), None), (Some(2), Some(3)), true)
+        );
+        for field in [
+            "user_daily_bytes",
+            "user_monthly_bytes",
+            "realm_daily_bytes",
+            "realm_monthly_bytes",
+        ] {
+            for invalid in ["0", "-1", "1.5"] {
+                assert!(with(&format!("{field}: {invalid}")).is_err());
+            }
+        }
     }
 
     #[test]

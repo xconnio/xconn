@@ -220,6 +220,50 @@ async fn only_relayed_traffic_is_charged() {
 }
 
 #[tokio::test]
+#[cfg(feature = "yamux")]
+async fn an_exhausted_user_can_still_connect_directly() {
+    use xconn::{Result as RpcResult, router::TransferQuota, server::Server};
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let quota = TransferQuota {
+            daily: Some(1),
+            monthly: None,
+        };
+        let hub = Router::new().with_transfer_quotas(quota, quota).unwrap();
+        hub.add_realm("cloud", RealmConfig::default()).unwrap();
+        let server = Server::yamux(hub, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let url = format!("yamux://{}", server.local_addr);
+        let connect = async || Client::default().connect(&url, "cloud").await.unwrap();
+        let (provider, caller) = (connect().await, connect().await);
+        let alice = Peer::new("local", RealmConfig::default()).await.unwrap();
+        let echo = |_| async { RpcResult::arg(true) };
+        assert!(
+            provider
+                .register("app.echo", echo)
+                .send()
+                .await
+                .unwrap()
+                .error
+                .is_none()
+        );
+        assert!(alice.register("app.echo", echo).send().await.unwrap().error.is_none());
+        let _endpoint = alice
+            .expose_with_config(&provider, "alice", local_config())
+            .await
+            .unwrap();
+        let relayed = caller.call("app.echo").send().await.unwrap();
+        assert_eq!(relayed.error.unwrap().uri, "io.xconn.error.quota_exceeded");
+        let direct = Client::default()
+            .connect_peer_with_config(&caller, "alice", local_config())
+            .await
+            .unwrap();
+        let reply = direct.call("app.echo").send().await.unwrap();
+        assert_eq!(reply.args, Some(vec![true.into()]));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn peer_authenticates_independently_and_releases_names() {
     use xconn::wampproto::{
         authenticators::{

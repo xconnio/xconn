@@ -108,9 +108,9 @@ async fn late_signaling_input_is_not_tracked() {
 #[test]
 fn a_result_stays_signaling_when_late_input_overtakes_it() {
     let session = Arc::new(Accounting::default()).join(&details("realm", "alice"));
-    session.received(Some(&signaling_call(true)), 1);
+    assert!(session.received(Some(&signaling_call(true)), 1).is_ok());
     // The dealer has ended the call, but its result is still queued.
-    session.received(Some(&signaling_call(false)), 1);
+    assert!(session.received(Some(&signaling_call(false)), 1).is_ok());
     session.call_ignored();
     let result = Result_ {
         request_id: 1,

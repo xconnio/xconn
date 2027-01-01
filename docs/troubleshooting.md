@@ -127,5 +127,9 @@ If joining fails with `io.xconn.error.authentication_rate_limit_exceeded`, the
 credentials were not checked. The address made too many attempts to join, so
 wait or raise the [authentication rate](router-settings.md#authentication-rate).
 
+If calls fail with `io.xconn.error.quota_exceeded`, the user or realm has used
+up its [transfer quota](router-settings.md#transfer-quotas). The error says which
+one, and when it starts over.
+
 If many clients disconnected together, check for a [reload](management.md).
 Replacing a realm disconnects its sessions even if the listener stayed open.

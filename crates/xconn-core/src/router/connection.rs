@@ -248,7 +248,9 @@ impl Router {
         };
 
         if let Some(accounting) = self.accounting.as_ref().filter(|_| !in_process) {
-            let _ = queue_state.traffic.set(Arc::new(accounting.join(&session)));
+            let mut traffic = accounting.join(&session);
+            traffic.quota = self.quotas.as_ref().and_then(|quotas| quotas.join(&session, &realm));
+            let _ = queue_state.traffic.set(Arc::new(traffic));
         }
 
         if let Some(authenticated) = transport.authenticated {
@@ -378,8 +380,8 @@ impl Router {
                 }
                 break Err(Error::new("message rate limit exceeded"));
             }
-            let msg = match queue_state.decode(serializer.as_ref(), data) {
-                Ok(msg) => msg,
+            let (msg, exceeded) = match queue_state.decode(serializer.as_ref(), data) {
+                Ok(decoded) => decoded,
                 Err(err) => break Err(violation(err.into())),
             };
             if version.load(Ordering::Acquire) != snapshot.version {
@@ -394,6 +396,12 @@ impl Router {
             // malformed one disconnects its sender. The result is kept for delivery.
             if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
                 break Err(violation(err.into()));
+            }
+            if let Some(exceeded) = exceeded {
+                match quota::refuse(&realm, id, &attachment_guard.attachment, msg.as_ref(), exceeded) {
+                    Ok(()) => continue,
+                    Err(err) => break Err(err),
+                }
             }
             let dynamic_authorized = snapshot.authorizer.as_ref().is_some_and(|authorize| {
                 AuthorizationRequest::from_message(msg.as_ref()).is_some_and(|(request, _)| {
