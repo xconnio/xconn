@@ -9,6 +9,7 @@ mod iam;
 mod init;
 mod listener;
 mod logging;
+mod quota_store;
 mod runtime;
 mod store;
 

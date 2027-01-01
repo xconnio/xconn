@@ -1,5 +1,5 @@
 use super::attempts::PasswordAttempts;
-use super::config::{Authenticators, IAM_ROLE, IamConfig, IamResources, IamSender, IamStore, Result};
+use super::config::{Authenticators, IAM_ROLE, IamConfig, IamResources, IamSender, Result, StoreConfig};
 use super::logging::LIFECYCLE;
 use std::{
     collections::HashMap,
@@ -32,12 +32,12 @@ pub struct IamRouter {
 impl IamRouter {
     pub async fn start(router: Router, config: IamConfig, local: Authenticators) -> Result<Self> {
         let store: Arc<dyn store::Store> = match &config.store {
-            IamStore::Memory => {
+            StoreConfig::Memory => {
                 tracing::warn!(target: LIFECYCLE, "IAM accounts are kept in memory and lost when the router stops");
                 Arc::new(store::MemoryStore::new())
             }
-            IamStore::Sqlite(path) => Arc::new(store::SqliteStore::open_file(path).await?),
-            IamStore::Postgres { url, schema } => Arc::new(store::PgStore::connect(url, schema.as_deref()).await?),
+            StoreConfig::Sqlite(path) => Arc::new(store::SqliteStore::open_file(path).await?),
+            StoreConfig::Postgres { url, schema } => Arc::new(store::PgStore::connect(url, schema.as_deref()).await?),
         };
         let session = router
             .connect_own(&config.realm, "xconn-iam", IAM_ROLE, Box::new(Codec::Json))

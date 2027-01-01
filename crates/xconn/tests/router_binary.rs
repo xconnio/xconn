@@ -403,6 +403,149 @@ async fn xconn_url_to_a_websocket_router_suggests_ws() {
 }
 
 #[cfg(unix)]
+fn quota_config(files: &Files, limit: u64, store: &str) -> PathBuf {
+    let path = files.config("websocket", "json");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&format!(
+        "clients: {{user_daily_bytes: {limit}, quota_store: {store}}}\n"
+    ));
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// Calls a missing procedure with 3,000 bytes and returns the error.
+#[cfg(unix)]
+async fn call_missing(address: &str) -> String {
+    let url = format!("ws://{address}");
+    let session = client(Box::new(Codec::Json)).connect(&url, "realm").await.unwrap();
+    let reply = session.call("missing").arg("x".repeat(3000)).send().await.unwrap();
+    let _ = session.close().await;
+    reply.error.unwrap().uri
+}
+
+#[cfg(unix)]
+async fn quotas_survive_restarts_and_crashes(path: &std::path::Path, in_use: &str) {
+    for (stop, expected) in [
+        ("-TERM", "wamp.error.no_such_procedure"),
+        ("-KILL", "wamp.error.no_such_procedure"),
+        ("-TERM", "wamp.error.no_such_procedure"),
+        ("-TERM", "io.xconn.error.quota_exceeded"),
+    ] {
+        let (mut child, address) = start(path).await;
+        assert_eq!(call_missing(&address).await, expected);
+        if stop == "-KILL" {
+            // Only one router can use the store. This also gives the first one time to save.
+            let (mut second, mut logs) = spawn_router(path);
+            let status = tokio::time::timeout(Duration::from_secs(20), second.wait());
+            assert!(!status.await.unwrap().unwrap().success());
+            let mut output = String::new();
+            while let Ok(Some(line)) = logs.next_line().await {
+                output.push_str(&line);
+            }
+            assert!(output.contains(in_use), "{output}");
+        }
+        let pid = child.id().unwrap().to_string();
+        assert!(
+            std::process::Command::new("kill")
+                .args([stop, &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        child.wait().await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn transfer_quotas_survive_in_sqlite() {
+    use std::os::unix::fs::PermissionsExt;
+    let files = Files::new();
+    let path = quota_config(&files, 10_000, "{sqlite: quotas.db}");
+    quotas_survive_restarts_and_crashes(&path, "database is locked").await;
+    let file = std::fs::metadata(path.with_file_name("quotas.db")).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+}
+
+/// A fresh PostgreSQL schema. None unless `XCONN_IAM_POSTGRES_URL` is set.
+#[cfg(unix)]
+async fn postgres_schema() -> Option<(sqlx::PgPool, String, String)> {
+    let url = std::env::var("XCONN_IAM_POSTGRES_URL").ok()?;
+    let schema = format!("quota_test_{}", uuid::Uuid::new_v4().simple());
+    let store = format!("{{postgres: {{url: '{url}', schema: {schema}}}}}");
+    Some((sqlx::PgPool::connect(&url).await.unwrap(), schema, store))
+}
+
+#[cfg(unix)]
+async fn run_sql(db: &sqlx::PgPool, sql: String) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn transfer_quotas_survive_in_postgres() {
+    let Some((db, schema, store)) = postgres_schema().await else {
+        return;
+    };
+    let files = Files::new();
+    let path = quota_config(&files, 10_000, &store);
+    quotas_survive_restarts_and_crashes(&path, "another router uses it").await;
+    run_sql(&db, format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_router_that_lost_its_quota_schema_does_not_write_to_it() {
+    let Some((db, schema, store)) = postgres_schema().await else {
+        return;
+    };
+    let files = Files::new();
+    let path = quota_config(&files, 100_000, &store);
+    let used = async || -> i64 {
+        let sql = format!("SELECT coalesce(max(daily_used), 0) FROM {schema}.quotas WHERE kind = 'anonymous'");
+        let used = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&db).await;
+        used.unwrap()
+    };
+    let wait_until_used = async |bytes: i64| {
+        let saved = async {
+            while used().await < bytes {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), saved).await.unwrap();
+    };
+    let disconnect = format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_locks
+         WHERE locktype = 'advisory' AND objid = '{schema}.quotas'::regclass"
+    );
+
+    let (mut first, address) = start(&path).await;
+    call_missing(&address).await;
+    wait_until_used(3000).await;
+    // The router connects again when it has something to save.
+    run_sql(&db, disconnect.clone()).await;
+    call_missing(&address).await;
+    wait_until_used(6000).await;
+
+    run_sql(&db, disconnect).await;
+    let (mut second, _) = start(&path).await;
+    let before = used().await;
+    let refused = async {
+        while call_missing(&address).await != "io.xconn.error.quota_unavailable" {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), refused).await.unwrap();
+    // The same is true once the second router has stopped.
+    second.kill().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(call_missing(&address).await, "io.xconn.error.quota_unavailable");
+    assert_eq!(used().await, before);
+    first.kill().await.unwrap();
+    run_sql(&db, format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn sigterm_sends_goodbye_and_releases_listener() {
     let files = Files::new();

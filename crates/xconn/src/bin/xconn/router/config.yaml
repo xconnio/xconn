@@ -54,7 +54,8 @@ realms:
 # Set authentications_per_minute and authentication_burst to limit attempts to join a realm from
 # each IP address.
 # Set user_daily_bytes, user_monthly_bytes, realm_daily_bytes and realm_monthly_bytes to limit what
-# each user and each realm may transfer in a UTC day or month. Usage is lost on a restart.
+# each user and each realm may transfer in a UTC day or month. Set quota_store to keep the usage in
+# a SQLite file or a PostgreSQL database, or a restart clears it.
 # clients:
 #   max_queued_bytes: 16777216
 #   write_deadline_secs: 10
@@ -74,6 +75,8 @@ realms:
 #   user_monthly_bytes: 10737418240
 #   realm_daily_bytes: 10737418240
 #   realm_monthly_bytes: 107374182400
+#   quota_store:
+#     sqlite: quotas.db
 
 # Management API: list, create and remove realms, list and end sessions.
 # management:

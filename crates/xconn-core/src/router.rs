@@ -49,6 +49,7 @@ mod handshake;
 mod meta;
 mod queue;
 mod quota;
+mod quota_store;
 mod rate_limit;
 mod traffic;
 mod watches;
@@ -60,6 +61,7 @@ use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
 pub use quota::TransferQuota;
 use quota::{Quotas, SessionQuota};
+pub use quota_store::{QuotaPeriod, QuotaRecord, QuotaStatus, QuotaStore, QuotaSubject, QuotaUsage};
 use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
 #[cfg(feature = "rpc-streams")]
 pub(crate) use traffic::StreamTraffic;
@@ -1143,7 +1145,8 @@ impl Router {
 
     /// Limit the bytes that each user and each realm is charged for, as [`traffic`](Self::traffic)
     /// counts them, in each UTC day and month. This turns on traffic accounting. Unlimited by default.
-    /// Usage is kept in memory, and each router of a cluster counts its own.
+    /// Usage is kept in memory unless [`with_quota_store`](Self::with_quota_store) is used, and each
+    /// router of a cluster counts its own.
     pub fn with_transfer_quotas(mut self, user: TransferQuota, realm: TransferQuota) -> Result<Self, Error> {
         self.quotas = Some(Arc::new(Quotas::new(user, realm)?));
         Ok(self.with_traffic_accounting())

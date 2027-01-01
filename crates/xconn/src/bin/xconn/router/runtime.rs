@@ -3,7 +3,7 @@
 use super::{
     config::{self, Config, Result, Transport},
     desired::{Desired, Snapshot},
-    iam, listener, logging,
+    iam, listener, logging, quota_store,
 };
 use xconn::{Router, cluster::Cluster, management::Management, router::ROUTER_AUTH_METHOD};
 
@@ -15,6 +15,7 @@ struct Bound {
 
 pub(super) struct Runtime {
     router: Router,
+    saves_quotas: bool,
     pub(super) snapshot: Snapshot,
     cluster: Option<Cluster>,
     listeners: Vec<Bound>,
@@ -32,7 +33,12 @@ impl Runtime {
         } else {
             (xconn::Router::new(), None)
         };
-        let (router, management_config) = config.router(router)?;
+        let (mut router, management_config) = config.router(router)?;
+        let store = quota_store::open(config.quota_store()).await?;
+        let saves_quotas = store.is_some();
+        if let Some(store) = store {
+            router = router.with_quota_store(store).await?;
+        }
         let management = match management_config {
             Some(config) => {
                 Some(Management::start_with_provisioning(router.clone(), Some(config), config::provision_realm).await?)
@@ -50,6 +56,7 @@ impl Runtime {
         let mut runtime = Self {
             snapshot: desired.snapshot.clone(),
             router,
+            saves_quotas,
             cluster,
             listeners: Vec::new(),
             management,
@@ -256,6 +263,7 @@ impl Runtime {
     pub(super) async fn shutdown(self) {
         let Self {
             router,
+            saves_quotas,
             cluster,
             listeners,
             ..
@@ -282,6 +290,9 @@ impl Runtime {
                 .map(|bound| bound.listener.finish(has_connected_clients)),
         )
         .await;
+        if saves_quotas && let Err(error) = router.save_quotas().await {
+            tracing::error!(target: logging::LIFECYCLE, "Could not save transfer quotas: {error}");
+        }
     }
 }
 

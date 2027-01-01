@@ -392,9 +392,90 @@ realm and in-process sessions. Messages that set up direct connections, below
 Days and months start at midnight UTC. If the router's clock is set back, the
 current period continues until its original end.
 
+#### Keep usage across restarts
+
+Choose where to keep the usage, or restarting the router gives everyone a new
+quota. For a single machine, use a file:
+
+```yaml
+clients:
+  user_daily_bytes: 1073741824
+  quota_store:
+    sqlite: quotas.db
+```
+
+The router creates this SQLite file. A relative path starts at the directory of
+the configuration file. Each router needs its own file, and a second router that
+opens it fails to start.
+
+To keep the usage in PostgreSQL instead, set the URL of a database:
+
+```yaml
+clients:
+  user_daily_bytes: 1073741824
+  quota_store:
+    postgres:
+      url: postgres://xconn:password@localhost/xconn
+      schema: quotas
+```
+
+The router creates the schema and its tables if they are missing. `schema` is
+optional and defaults to `quotas`. Each router needs its own schema. While one
+router uses a schema, another one that is given it fails to start after five
+seconds. If a router loses its connection and another one starts with the schema
+meanwhile, the first can no longer save and has to be restarted.
+
+The router does not start if it cannot read the file or reach the database.
+
+Usage is written about once a second and when the router stops. If the router
+crashes, the usage since the last write is lost. That is normally about a second
+of traffic, or a few seconds if the disk or database stalls.
+
+If writing fails, for example because the disk is full or the database is down,
+the router logs
+`could not save transfer quotas` and keeps trying. Until it succeeds, each user
+and realm with a quota can use 64 MiB more, or a tenth of the quota if that is
+less. After that, their traffic is refused as in the table above, but with the
+error `io.xconn.error.quota_unavailable`, which has only the `executed` argument.
+Traffic continues as soon as a write succeeds.
+
+In Rust, implement `QuotaStore` for the storage of your choice and pass it to
+`with_quota_store`. Call `save_quotas` before your program exits.
+
+#### Change the quota of one user or realm
+
+A Rust program that embeds the router can change quotas while clients are
+connected. The `xconn` command has no way to do this yet.
+
+```rust
+use xconn::router::{QuotaPeriod, QuotaSubject, TrafficUser};
+
+let alice = QuotaSubject::User(TrafficUser::Account("alice".into()));
+let month = QuotaPeriod::Monthly;
+
+// 100 MiB more, for this month only.
+router.extend_quota(&alice, month, 100 << 20).await?;
+// 1 GiB each month instead of the router's quota, until you pass None.
+router.override_quota(&alice, month, Some(1 << 30)).await?;
+// Clear what was used this month.
+router.reset_quota(&alice, month).await?;
+
+if let Some(status) = router.quota(&alice) {
+    println!("{} of {:?} bytes", status.monthly.used, status.limit.monthly);
+}
+```
+
+If a user has spent 48 MiB of 50 MiB, an extension of 100 MiB leaves 102 MiB.
+The next month starts at 50 MiB again. A reset keeps the extension, and changes
+neither the other period nor the [measured traffic](traffic.md).
+
+Each change applies at once, without reconnecting. With a store, it is saved
+first. If that fails, you get an error and the quota stays as it was.
+
 Limitations:
 
-- Usage is kept in memory. Restarting the router gives everyone a new quota.
+- Without a quota file, usage is kept in memory, and restarting the router gives
+  everyone a new quota.
 - In a cluster, each router counts only its own clients.
 - On a Yamux connection, a stream that is cut off looks like one that ended
   normally. Compare the size with the expected one before you rely on a download.
