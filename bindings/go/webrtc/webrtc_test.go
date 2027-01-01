@@ -515,6 +515,54 @@ func TestCloseCallbackFollowsBufferedMessages(t *testing.T) {
 	}
 }
 
+// The receive queue holds 64 packets. More must neither hide a close nor be lost to it.
+func TestCloseIsSeenBehindUnreadPackets(t *testing.T) {
+	for _, owner := range []string{"channel", "connection", "local connection"} {
+		t.Run(owner, func(t *testing.T) {
+			f := newFixture(t, nil)
+			session := connect(t, f, f.config(xconn.CBORSerializerSpec))
+			retransmits := uint16(10)
+			outgoing, err := session.OpenChannel("packets", &xconn.WebRTCDataChannelInit{MaxRetransmits: &retransmits})
+			require.NoError(t, err)
+			incoming, err := f.provider.AcceptChannel(f.ctx)
+			require.NoError(t, err)
+			defer incoming.Close()
+
+			for index := range 200 {
+				require.NoError(t, outgoing.Send([]byte{byte(index)}))
+			}
+			require.Eventually(t, func() bool { return outgoing.BufferedAmount() == 0 }, 5*time.Second, time.Millisecond)
+			select {
+			case <-incoming.Done():
+				t.Fatal("unread packets closed the channel")
+			case <-time.After(300 * time.Millisecond):
+			}
+			switch owner {
+			case "channel":
+				require.NoError(t, outgoing.Close())
+			case "connection":
+				require.NoError(t, session.Connection().Close())
+			default:
+				connection, err := incoming.Connection()
+				require.NoError(t, err)
+				require.NoError(t, connection.Close())
+			}
+			select {
+			case <-incoming.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("unread packets hid the close")
+			}
+			for index := range 200 {
+				packet, err := incoming.ReadPacketContext(f.ctx)
+				require.NoError(t, err)
+				require.Equal(t, []byte{byte(index)}, packet)
+			}
+			_, err = incoming.ReadPacketContext(f.ctx)
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
 func TestErrorCallbackFollowsBufferedMessages(t *testing.T) {
 	f := newFixture(t, nil)
 	session := connect(t, f, f.config(xconn.CBORSerializerSpec))
