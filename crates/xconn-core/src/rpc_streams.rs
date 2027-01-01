@@ -183,45 +183,59 @@ pub(crate) async fn forward(
         )
         .map_err(|error| Error::new(error.to_string()));
     }
-    if let Some(traffic) = traffic {
-        let counted = |stream, traffic, index| Counted {
-            stream,
-            traffic,
-            index,
-            exceeded: false,
-        };
-        source = Box::new(counted(source, traffic.clone(), 0));
-        destination = Box::new(counted(destination, traffic, 1));
-    }
+    let relayed = |stream, traffic, index| Relayed {
+        stream,
+        traffic,
+        index,
+        exceeded: false,
+        finished: false,
+    };
+    source = Box::new(relayed(source, traffic.clone(), 0));
+    destination = Box::new(relayed(destination, traffic, 1));
     tokio::io::copy_bidirectional(&mut source, &mut destination)
         .await
         .map_err(|error| Error::new(error.to_string()))
 }
 
-/// Counts what is read from and written to a stream.
-struct Counted {
+/// One side of a relay. Counts what is read from and written to it.
+struct Relayed {
     stream: BoxStream,
-    traffic: Arc<StreamTraffic>,
+    traffic: Option<Arc<StreamTraffic>>,
     /// Whether this is the source (0) or destination (1).
     index: usize,
     /// Whether the last read got less than it asked a quota for.
     exceeded: bool,
+    /// Whether everything was written.
+    finished: bool,
+}
+
+/// Resets a QUIC stream that is cut off, like [`Direction`]. Yamux does this itself.
+impl Drop for Relayed {
+    fn drop(&mut self) {
+        if !self.finished {
+            #[cfg(any(feature = "quic", feature = "webtransport"))]
+            if let Some(stream) = quinn_halves(&mut self.stream) {
+                let _ = stream.send.reset(quinn::VarInt::from_u32(0));
+            }
+        }
+    }
 }
 
 fn quota_exceeded() -> io::Error {
     io::Error::other("transfer quota exceeded")
 }
 
-impl AsyncRead for Counted {
+impl AsyncRead for Relayed {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         if self.exceeded {
             return Poll::Ready(Err(quota_exceeded()));
         }
         let before = buf.filled().len();
         let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let Some(traffic) = &self.traffic else { return result };
         let size = buf.filled().len() - before;
-        self.traffic.received(self.index, size);
-        let allowed = self.traffic.claim(size);
+        traffic.received(self.index, size);
+        let allowed = traffic.claim(size);
         if allowed < size {
             // Pass on what the quota still allows, and fail the next read.
             self.exceeded = true;
@@ -234,11 +248,11 @@ impl AsyncRead for Counted {
     }
 }
 
-impl AsyncWrite for Counted {
+impl AsyncWrite for Relayed {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let result = Pin::new(&mut self.stream).poll_write(cx, buf);
-        if let Poll::Ready(Ok(size)) = &result {
-            self.traffic.sent(self.index, *size);
+        if let (Poll::Ready(Ok(size)), Some(traffic)) = (&result, &self.traffic) {
+            traffic.sent(self.index, *size);
         }
         result
     }
@@ -248,7 +262,9 @@ impl AsyncWrite for Counted {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        let result = Pin::new(&mut self.stream).poll_shutdown(cx);
+        self.finished |= matches!(result, Poll::Ready(Ok(())));
+        result
     }
 }
 

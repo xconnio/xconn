@@ -477,8 +477,9 @@ Limitations:
 - Without a quota file, usage is kept in memory, and restarting the router gives
   everyone a new quota.
 - In a cluster, each router counts only its own clients.
-- On a Yamux connection, a stream that is cut off looks like one that ended
-  normally. Compare the size with the expected one before you rely on a download.
+- On a Yamux connection, a stream that is cut off still looks like one that ended
+  normally if the receiver had already finished sending on it. Compare the size
+  with the expected one before you rely on such a reply.
 - The router tracks up to 65,536 users and 65,536 realms. Later ones share one
   quota. New users or realms get their own again once there is room, everyone who
   shares that quota has left, and the day or month in which it was used has ended.

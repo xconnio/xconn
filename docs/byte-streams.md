@@ -276,7 +276,7 @@ Expect `Saved 5 bytes to received-…`, then `Downloaded copy.txt`.
   raises `TypeError` in keyword arguments, nested values, `stream()` calls and publications.
 - If reading the file fails during an upload, the call raises that error, even if the handler
   also rejects the incomplete data. During a download
-  the error is only logged where the file is. The receiver sees the data end in both cases,
+  the error is only logged where the file is. The receiver may see the data end in both cases,
   as it may when the sender disconnects. Send the size or a checksum if the receiver must
   recognize an incomplete file.
 - Closing a stream or losing its session ends pending reads and writes. Sessions over plain
@@ -331,6 +331,13 @@ A positional argument such as `{"$s":5}` identifies a stream opened by the sende
 The router opens a stream toward the recipient and replaces the ID in the
 invocation or result. It forwards bytes in both directions with backpressure
 and independent half-close.
+
+Finish sending before you close a stream that you write to: `shutdown()` in Rust, `CloseWrite()`
+in Go, `write_eof()` in Python. Over Yamux, the receiver otherwise gets an error after the data
+instead of its end. Files and readers passed as arguments or results are finished for you.
+If the receiver had already finished sending on the stream, Yamux cannot report that it was cut
+off, and the receiver sees a normal end. Send the size or a checksum if such a receiver must
+recognize incomplete data.
 
 All sessions on one connection share stream IDs. Use separate connections for
 mutually untrusted clients. This applies even when sessions join different realms.
