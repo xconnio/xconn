@@ -79,7 +79,7 @@ jobs:
         run: cargo fmt --all -- --check
       - if: runner.os == 'Linux'
         run: python3 -m unittest discover -s tests/packaging
-      # The runner image ships Postgres stopped; xconn-iam's store tests use it when the URL is set.
+      # The runner image ships Postgres stopped; the tests of the IAM and quota stores use it when the URL is set.
       - if: runner.os == 'Linux'
         run: |
           sudo systemctl start postgresql.service

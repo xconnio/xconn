@@ -64,7 +64,7 @@ cli = [
 ]
 
 [dependencies]
-sqlx = { workspace = true, features = ["sqlite"], optional = true }
+sqlx = { workspace = true, features = ["postgres", "sqlite"], optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 wampproto = { version = "0.14.0", path = "../wampproto", default-features = false, optional = true }
 xconn-core = { version = "0.14.0", path = "../xconn-core", default-features = false, optional = true }

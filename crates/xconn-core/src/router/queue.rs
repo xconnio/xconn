@@ -173,15 +173,15 @@ impl QueueState {
         &self,
         serializer: &dyn Serializer,
         data: Vec<u8>,
-    ) -> Result<(Box<dyn Message>, Option<quota::Exceeded>), AuthenticationError> {
+    ) -> Result<(Box<dyn Message>, Option<quota::Refused>), AuthenticationError> {
         let size = data.len();
         let message = serializer.deserialize(data);
-        let exceeded = self.received(message.as_deref().ok(), size);
-        Ok((message?, exceeded))
+        let refused = self.received(message.as_deref().ok(), size);
+        Ok((message?, refused))
     }
 
     /// Count a message from the client, or one that could not be read, if the router counts traffic.
-    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Option<quota::Exceeded> {
+    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Option<quota::Refused> {
         self.traffic.get()?.received(message, size).err()
     }
 }

@@ -112,6 +112,8 @@ struct ClientsFile {
     user_monthly_bytes: Option<u64>,
     realm_daily_bytes: Option<u64>,
     realm_monthly_bytes: Option<u64>,
+    #[serde(default)]
+    quota_store: StoreConfig,
 }
 
 /// How long the router waits between pings to each client, and for each answer.
@@ -139,6 +141,8 @@ struct ClientLimits {
     /// What each user and each realm may transfer.
     user_quota: TransferQuota,
     realm_quota: TransferQuota,
+    /// Keeps their usage across restarts.
+    quota_store: StoreConfig,
 }
 
 impl ClientLimits {
@@ -162,6 +166,7 @@ impl ClientLimits {
             user_monthly_bytes: None,
             realm_daily_bytes: None,
             realm_monthly_bytes: None,
+            quota_store: StoreConfig::Memory,
         });
         let secs = |value: Option<u64>, default| value.map_or(default, Duration::from_secs);
         let rate = |(rate_field, rate), (burst_field, burst)| -> Result<Option<(u32, u32)>> {
@@ -205,6 +210,7 @@ impl ClientLimits {
                 daily: file.realm_daily_bytes,
                 monthly: file.realm_monthly_bytes,
             },
+            quota_store: file.quota_store,
         };
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&limits.max_pending_handshakes) {
             return Err(format!(
@@ -225,7 +231,15 @@ impl ClientLimits {
         {
             return Err("clients: every limit but ping_interval_secs must be positive".into());
         }
+        if limits.quota_store != StoreConfig::Memory && !limits.has_quotas() {
+            return Err("clients.quota_store needs a limit such as clients.user_daily_bytes".into());
+        }
         Ok(limits)
+    }
+
+    fn has_quotas(&self) -> bool {
+        let unlimited = TransferQuota::default();
+        self.user_quota != unlimited || self.realm_quota != unlimited
     }
 }
 
@@ -430,7 +444,7 @@ pub struct IamConfig {
     #[serde(default)]
     pub key_roles: Vec<String>,
     #[serde(default)]
-    pub store: IamStore,
+    pub store: StoreConfig,
     pub sender: IamSender,
     pub resources: Option<IamResources>,
 }
@@ -463,9 +477,10 @@ fn resource_grace() -> u64 {
     30
 }
 
-#[derive(Default, Deserialize)]
+/// Where IAM accounts or the usage of transfer quotas are kept.
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
-pub enum IamStore {
+pub enum StoreConfig {
     #[default]
     Memory,
     Sqlite(PathBuf),
@@ -774,13 +789,16 @@ impl Config {
 
         let mut iam = file.iam;
         if let Some(IamConfig {
-            store: IamStore::Sqlite(path),
+            store: StoreConfig::Sqlite(path),
             ..
         }) = &mut iam
         {
             resolve(path);
         }
-        let client_limits = ClientLimits::from_file(file.clients)?;
+        let mut client_limits = ClientLimits::from_file(file.clients)?;
+        if let StoreConfig::Sqlite(path) = &mut client_limits.quota_store {
+            resolve(path);
+        }
         let config = Self {
             cluster: file.cluster.map(|c| c.load(base)).transpose()?,
             runtime_config,
@@ -1024,6 +1042,10 @@ impl Config {
         self.authenticators.for_realm(realm)
     }
 
+    pub fn quota_store(&self) -> &StoreConfig {
+        &self.client_limits.quota_store
+    }
+
     pub fn router(&self, router: Router) -> Result<(Router, Option<RealmConfig>)> {
         let limits = &self.client_limits;
         let mut router = router
@@ -1050,8 +1072,7 @@ impl Config {
         if let Some((per_minute, burst)) = limits.authentication_rate {
             router = router.with_authentication_rate_limit(per_minute, burst)?;
         }
-        let unlimited = TransferQuota::default();
-        if limits.user_quota != unlimited || limits.realm_quota != unlimited {
+        if limits.has_quotas() {
             router = router.with_transfer_quotas(limits.user_quota, limits.realm_quota)?;
         }
         let (realms, management_config) = self.realm_configs()?;
@@ -1630,6 +1651,7 @@ mod tests {
                 authentication_rate: None,
                 user_quota: TransferQuota::default(),
                 realm_quota: TransferQuota::default(),
+                quota_store: StoreConfig::Memory,
             }
         );
 
@@ -1655,6 +1677,7 @@ mod tests {
                 authentication_rate: None,
                 user_quota: TransferQuota::default(),
                 realm_quota: TransferQuota::default(),
+                quota_store: StoreConfig::Memory,
             }
         );
 
@@ -1700,6 +1723,20 @@ mod tests {
             quotas("user_daily_bytes: 1, realm_daily_bytes: 2, realm_monthly_bytes: 3"),
             ((Some(1), None), (Some(2), Some(3)), true)
         );
+        let store = |fields: &str| with(fields).map(|config| config.client_limits.quota_store);
+        assert_eq!(
+            store("user_daily_bytes: 1, quota_store: {sqlite: quotas.db}").unwrap(),
+            StoreConfig::Sqlite("/etc/xconn/quotas.db".into())
+        );
+        let postgres = "quota_store: {postgres: {url: 'postgres://localhost/db', schema: edge}}";
+        assert_eq!(
+            store(&format!("user_daily_bytes: 1, {postgres}")).unwrap(),
+            StoreConfig::Postgres {
+                url: "postgres://localhost/db".into(),
+                schema: Some("edge".into())
+            }
+        );
+        assert!(store(postgres).is_err());
         for field in [
             "user_daily_bytes",
             "user_monthly_bytes",
@@ -1805,7 +1842,7 @@ iam: {{{iam}}}
         let valid = "realm: realm1, role: user, sender: log";
         let parsed = config(disclose, &format!("{valid}, store: {{sqlite: iam.db}}")).unwrap();
         let Some(IamConfig {
-            store: IamStore::Sqlite(path),
+            store: StoreConfig::Sqlite(path),
             ..
         }) = parsed.iam
         else {

@@ -380,7 +380,7 @@ impl Router {
                 }
                 break Err(Error::new("message rate limit exceeded"));
             }
-            let (msg, exceeded) = match queue_state.decode(serializer.as_ref(), data) {
+            let (msg, refused) = match queue_state.decode(serializer.as_ref(), data) {
                 Ok(decoded) => decoded,
                 Err(err) => break Err(violation(err.into())),
             };
@@ -397,8 +397,8 @@ impl Router {
             if let Some(Err(err)) = msg.payload().map(|payload| payload.prepare(payload_codec)) {
                 break Err(violation(err.into()));
             }
-            if let Some(exceeded) = exceeded {
-                match quota::refuse(&realm, id, &attachment_guard.attachment, msg.as_ref(), exceeded) {
+            if let Some(refused) = refused {
+                match quota::refuse(&realm, id, &attachment_guard.attachment, msg.as_ref(), refused) {
                     Ok(()) => continue,
                     Err(err) => break Err(err),
                 }

@@ -212,7 +212,7 @@ struct Signaling {
 
 impl SessionTraffic {
     /// Count a message from the client, or one that could not be read. Fails if a quota refuses it.
-    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Result<(), quota::Exceeded> {
+    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Result<(), quota::Refused> {
         let kind = message.map_or(Kind::Control, |message| self.received_kind(message));
         count(&self.counted.received[kind as usize], size as u64);
         self.quota.as_ref().map_or(Ok(()), |quota| quota.claim(kind, size))

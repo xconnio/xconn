@@ -131,5 +131,11 @@ If calls fail with `io.xconn.error.quota_exceeded`, the user or realm has used
 up its [transfer quota](router-settings.md#transfer-quotas). The error says which
 one, and when it starts over.
 
+If they fail with `io.xconn.error.quota_unavailable`, the router cannot save the
+[usage of its quotas](router-settings.md#keep-usage-across-restarts). Its log
+says why. For a file, check the free disk space and its permissions. For
+PostgreSQL, check that the database is reachable and that no other router uses
+the schema.
+
 If many clients disconnected together, check for a [reload](management.md).
 Replacing a realm disconnects its sessions even if the listener stayed open.
