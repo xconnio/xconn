@@ -204,6 +204,7 @@ enum Credential {
 
 fn response(account: Account, role: &str, cra: Option<CRAKey>) -> AuthResponse {
     let mut response = AuthResponse::new(account.email, role);
+    response.account = Some(account.id.to_string());
     response.cra = cra;
     response
 }
@@ -893,6 +894,30 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1800)).await;
         assert!(!realms.router.has_realm(&resource.realm));
         assert!(realms.gates.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn logins_name_the_account_but_not_for_the_resource_itself() {
+        let (realms, iam, resource) = realms(30).await;
+        let key = "a1".repeat(32);
+        iam.grant_principal("alice@example.com", &key, None, None)
+            .await
+            .unwrap();
+        let login = async |key: &str| {
+            let request = AuthRequest {
+                realm: resource.realm.clone(),
+                method: "cryptosign".into(),
+                authid: String::new(),
+                extra: HashMap::new(),
+                ticket: None,
+                public_key: Some(key.into()),
+            };
+            realms.authenticate(&request).await.unwrap()
+        };
+        let alice = login(&key).await;
+        assert_eq!(alice.authid, "alice@example.com");
+        assert_eq!(alice.account, Some(resource.owner_id.to_string()));
+        assert_eq!(login(&resource.public_key).await.account, None);
     }
 
     #[tokio::test]

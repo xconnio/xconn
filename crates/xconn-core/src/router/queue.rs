@@ -63,6 +63,17 @@ impl Outgoing {
         }
     }
 
+    /// How traffic accounting counts this message, or None for WELCOME, which is part of the login.
+    fn kind(&self, traffic: &SessionTraffic) -> Option<traffic::Kind> {
+        Some(match self {
+            Outgoing::Event(event) => traffic.sent_kind(event.message.as_ref()),
+            Outgoing::Frame(_) => return None,
+            Outgoing::History(result) => traffic.sent_kind(result.as_ref()),
+            Outgoing::Probe(_) => traffic::Kind::Charged,
+            Outgoing::Message(message) | Outgoing::Goodbye(message) => traffic.sent_kind(message.as_ref()),
+        })
+    }
+
     /// Estimate the encoded size from the received payload and a fixed overhead.
     fn size(&self) -> usize {
         match self {
@@ -103,6 +114,8 @@ pub(super) struct QueueState {
     pub(super) closed: Notify,
     /// Notified whenever the writer has written a batch.
     pub(super) drained: Notify,
+    /// Set when a network session joins, if the router counts traffic.
+    pub(super) traffic: OnceLock<Box<SessionTraffic>>,
 }
 
 impl QueueState {
@@ -133,6 +146,25 @@ impl QueueState {
             && (self.reply_bytes.load(Ordering::Relaxed) >= self.max_bytes
                 || self.reply_messages.load(Ordering::Relaxed) >= MAX_QUEUED_MESSAGES)
     }
+
+    /// Decode a message from the client, and count it.
+    pub(super) fn decode(
+        &self,
+        serializer: &dyn Serializer,
+        data: Vec<u8>,
+    ) -> Result<Box<dyn Message>, AuthenticationError> {
+        let size = data.len();
+        let message = serializer.deserialize(data);
+        self.received(message.as_deref().ok(), size);
+        message
+    }
+
+    /// Count a message from the client, or one that could not be read, if the router counts traffic.
+    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) {
+        if let Some(traffic) = self.traffic.get() {
+            traffic.received(message, size);
+        }
+    }
 }
 
 /// Outgoing messages of one client. Queuing never waits for the client.
@@ -158,6 +190,7 @@ impl Queue {
             closing: AtomicBool::new(false),
             closed: Notify::new(),
             drained: Notify::new(),
+            traffic: OnceLock::new(),
         });
         (Self { sender, state }, incoming)
     }
@@ -292,9 +325,13 @@ pub(super) async fn write(
         let mut bytes = 0;
 
         for outgoing in queued.drain(..) {
+            let kind = writer_state.traffic.get().and_then(|traffic| outgoing.kind(traffic));
             let data = match outgoing {
                 Outgoing::Goodbye(goodbye) => {
                     let goodbye = output_serializer.serialize(goodbye.as_ref())?;
+                    if let (Some(traffic), Some(kind)) = (writer_state.traffic.get(), kind) {
+                        traffic.writing(kind, goodbye.len());
+                    }
                     write_within(output_peer.as_ref(), vec![goodbye], write_deadline, &writer_state).await?;
                     return Ok(());
                 }
@@ -324,6 +361,9 @@ pub(super) async fn write(
                     return Err(e.into());
                 }
             };
+            if let (Some(traffic), Some(kind)) = (writer_state.traffic.get(), kind) {
+                traffic.writing(kind, data.len());
+            }
             bytes += data.len();
             batch.push(data);
 
@@ -364,10 +404,15 @@ async fn write_within(
     if let std::task::Poll::Ready(result) =
         std::future::poll_fn(|cx| std::task::Poll::Ready(write.as_mut().poll(cx))).await
     {
-        return result;
+        result?;
+    } else {
+        tokio::time::timeout(deadline, write).await.map_err(|_| {
+            state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
+            Error::new("write deadline exceeded")
+        })??;
     }
-    tokio::time::timeout(deadline, write).await.map_err(|_| {
-        state.slow.store(WRITE_DEADLINE, Ordering::Relaxed);
-        Error::new("write deadline exceeded")
-    })?
+    if let Some(traffic) = state.traffic.get() {
+        traffic.written();
+    }
+    Ok(())
 }

@@ -49,6 +49,7 @@ mod handshake;
 mod meta;
 mod queue;
 mod rate_limit;
+mod traffic;
 mod watches;
 
 pub use config::*;
@@ -57,6 +58,8 @@ use connection_limit::{ConnectionLimits, OpenConnections};
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
 use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
+use traffic::{Accounting, SessionTraffic};
+pub use traffic::{Traffic, TrafficBytes, TrafficSnapshot, TrafficUser};
 
 /// The dealer's caller for requests to guards. Clients cannot have this ID.
 const ROUTER_SESSION: i64 = 0;
@@ -917,6 +920,8 @@ impl Realm {
         {
             return Ok(Dispatch::Continue);
         }
+        let call = msg.as_any().downcast_ref::<Call>();
+        let signaling = call.is_some_and(|call| call.procedure.starts_with(traffic::SIGNALING));
         // Skip callees with a full queue while another callee of the registration has room.
         let ready = |callee| self.clients.get(&callee).is_none_or(|c| !c.queue.full());
         if let Some(out) = self.dealer.receive_message_with(id, msg, &ready)? {
@@ -931,6 +936,10 @@ impl Realm {
             };
             self.call_ended(out.recipient, out.message.as_ref());
             return Ok(Dispatch::Deliver(out));
+        }
+        // The dealer ignores progressive input for a call that has ended.
+        if signaling && let Some(traffic) = self.clients.get(&id).and_then(|client| client.queue.traffic.get()) {
+            traffic.call_ignored();
         }
 
         Ok(Dispatch::Continue)
@@ -971,6 +980,7 @@ pub struct Router {
     connection_limits: ConnectionLimits,
     open_connections: Arc<OpenConnections>,
     max_sessions_per_realm: Option<usize>,
+    accounting: Option<Arc<Accounting>>,
     authentication_override: Option<AuthenticationFactory>,
     realms: Arc<Mutex<HashMap<String, Arc<RwLock<Realm>>>>>,
     resolver: Arc<Mutex<Option<Arc<dyn RealmResolver>>>>,
@@ -1105,6 +1115,19 @@ impl Router {
         }
         self.max_sessions_per_realm = Some(limit);
         Ok(self)
+    }
+
+    /// Count the bytes of WAMP messages by user and realm, for [`traffic`](Self::traffic). Off by default.
+    /// In-process sessions, byte streams and links between cluster routers are not counted.
+    pub fn with_traffic_accounting(mut self) -> Self {
+        self.accounting = Some(Arc::default());
+        self
+    }
+
+    /// The traffic of this router and its clones, or None without
+    /// [`with_traffic_accounting`](Self::with_traffic_accounting).
+    pub fn traffic(&self) -> Option<TrafficSnapshot> {
+        self.accounting.as_ref().map(|accounting| accounting.snapshot())
     }
 
     /// Apply the connection limits to a new connection from `client`, which is None if it has no IP address.

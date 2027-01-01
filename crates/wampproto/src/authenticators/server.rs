@@ -47,6 +47,8 @@ impl CRAKey {
 pub struct AuthResponse {
     pub authid: String,
     pub auth_role: String,
+    /// Identifies the user in every realm, for traffic accounting. Clients do not see it.
+    pub account: Option<String>,
     pub ttl: Duration,
     pub cra: Option<CRAKey>,
     pub extra: HashMap<String, Value>,
@@ -57,6 +59,7 @@ impl AuthResponse {
         Self {
             authid: authid.into(),
             auth_role: role.into(),
+            account: None,
             ttl: Duration::ZERO,
             cra: None,
             extra: HashMap::new(),
