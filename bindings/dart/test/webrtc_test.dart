@@ -131,6 +131,30 @@ void main() {
     }
   }, skip: skip);
 
+  for (final owner in ["remote", "local"]) {
+    test("a $owner close is seen behind unread packets", () async {
+      final server = await TransportPeer.start();
+      addTearDown(server.close);
+      final connection = await _connect(server);
+      final channel = await connection.openChannel("packets", maxRetransmits: 10);
+      // The peer echoes more packets than the receive queue holds.
+      for (var index = 0; index < 100; index++) {
+        await channel.send(Uint8List.fromList([index]));
+      }
+      var closed = false;
+      final closing = channel.closed.then((_) => closed = true);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(closed, isFalse);
+
+      owner == "remote" ? await server.process.stdin.close() : await connection.close();
+      await closing.timeout(const Duration(seconds: 5));
+      for (var index = 0; index < 100; index++) {
+        expect(await channel.receive(), [index]);
+      }
+      await expectLater(channel.receive(), _throwsProtocolError("closed"));
+    }, skip: skip);
+  }
+
   test("closing waits for queued data until the timeout", () async {
     final server = await TransportPeer.start();
     addTearDown(server.close);
