@@ -1,7 +1,7 @@
 # Measure traffic
 
 Count how many bytes each user and realm moves through a router, for example to
-see who uses a shared router the most before you limit anything.
+see who uses a shared router the most before you set [transfer quotas](router-settings.md#transfer-quotas).
 
 Accounting is off by default and available in the Rust API. Turn it on when you
 create the router, and take a snapshot whenever you need the numbers:

@@ -99,6 +99,16 @@ struct CallerRequests {
 }
 
 impl CallerRequests {
+    /// Notes a new call. Returns false for late input to a call that has ended.
+    fn start(&mut self, request: i64, progress: bool) -> bool {
+        if self.progressive && request <= self.highest {
+            return false;
+        }
+        self.highest = self.highest.max(request);
+        self.progressive |= progress;
+        true
+    }
+
     fn insert(&mut self, request: i64, invocation: i64) {
         if self.first.is_none() {
             self.first = Some((request, invocation));
@@ -281,6 +291,18 @@ impl ConcurrentDealer {
             .lock()
             .unwrap()
             .receive_call(&self.registry, session, call, Some(id), &|_| true)
+    }
+
+    /// Notes a CALL that the host refuses, so that further input does not start it. Returns whether it
+    /// continues a pending call, or None for late input to a call that has ended.
+    pub fn refuse_call(&self, session: i64, call: &Call) -> Option<bool> {
+        let mut calls = self.shard(session).lock().unwrap();
+        let caller = calls.caller_requests.entry(session).or_default();
+        if caller.invocation(call.request_id).is_some() {
+            return Some(true);
+        }
+        let progress = routing::flag(&call.options, "progress");
+        caller.start(call.request_id, progress).then_some(false)
     }
 
     /// Ends the call without waiting for its callee's reply, and returns the callee's interrupt.
@@ -590,11 +612,9 @@ impl Calls {
             p.progress = progress;
             (id, p)
         } else {
-            if caller.progressive && request <= caller.highest {
+            if !caller.start(request, progress) {
                 return Ok(None);
             }
-            caller.highest = caller.highest.max(request);
-            caller.progressive |= progress;
 
             let Some(r) = target
                 .or_else(|| registry.index.best_match(procedure))

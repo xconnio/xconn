@@ -53,6 +53,8 @@ realms:
 # Set connections_per_second and connection_burst to limit new connections from each IP address.
 # Set authentications_per_minute and authentication_burst to limit attempts to join a realm from
 # each IP address.
+# Set user_daily_bytes, user_monthly_bytes, realm_daily_bytes and realm_monthly_bytes to limit what
+# each user and each realm may transfer in a UTC day or month. Usage is lost on a restart.
 # clients:
 #   max_queued_bytes: 16777216
 #   write_deadline_secs: 10
@@ -68,6 +70,10 @@ realms:
 #   connection_burst: 40
 #   authentications_per_minute: 60
 #   authentication_burst: 120
+#   user_daily_bytes: 1073741824
+#   user_monthly_bytes: 10737418240
+#   realm_daily_bytes: 10737418240
+#   realm_monthly_bytes: 107374182400
 
 # Management API: list, create and remove realms, list and end sessions.
 # management:

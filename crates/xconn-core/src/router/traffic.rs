@@ -45,6 +45,20 @@ pub enum TrafficUser {
     Anonymous { realm: String },
 }
 
+impl TrafficUser {
+    pub(super) fn of(details: &SessionDetails) -> Self {
+        let realm = details.realm.clone();
+        match &details.account {
+            Some(account) => Self::Account(account.clone()),
+            None if details.auth_method == "anonymous" => Self::Anonymous { realm },
+            None => Self::Authid {
+                realm,
+                authid: details.authid.clone(),
+            },
+        }
+    }
+}
+
 /// The traffic since the router started. Users and `other_users` add up to `total`, as do realms and
 /// `other_realms`.
 #[derive(Clone, Debug, Default)]
@@ -144,15 +158,7 @@ fn track<K: Clone + Eq + std::hash::Hash>(tracked: &mut HashMap<K, Traffic>, key
 
 impl Accounting {
     pub(super) fn join(self: &Arc<Self>, details: &SessionDetails) -> SessionTraffic {
-        let realm = details.realm.clone();
-        let user = match &details.account {
-            Some(account) => TrafficUser::Account(account.clone()),
-            None if details.auth_method == "anonymous" => TrafficUser::Anonymous { realm },
-            None => TrafficUser::Authid {
-                realm,
-                authid: details.authid.clone(),
-            },
-        };
+        let user = TrafficUser::of(details);
         let mut sessions = self.0.lock().unwrap();
         let counted = Arc::new(Counted {
             user: track(&mut sessions.ended.users, user),
@@ -169,6 +175,7 @@ impl Accounting {
             accounting: self.clone(),
             signaling: Mutex::default(),
             writing: Mutex::default(),
+            quota: None,
         }
     }
 
@@ -190,6 +197,7 @@ pub(super) struct SessionTraffic {
     signaling: Mutex<Signaling>,
     /// What is being written. Only the writer uses it.
     writing: Mutex<Tally>,
+    pub(super) quota: Option<Box<SessionQuota>>,
 }
 
 /// What the client asked for below `SIGNALING`. Replies and events do not name their URI.
@@ -203,10 +211,11 @@ struct Signaling {
 }
 
 impl SessionTraffic {
-    /// Count a message from the client, or one that could not be read.
-    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) {
+    /// Count a message from the client, or one that could not be read. Fails if a quota refuses it.
+    pub(super) fn received(&self, message: Option<&dyn Message>, size: usize) -> Result<(), quota::Exceeded> {
         let kind = message.map_or(Kind::Control, |message| self.received_kind(message));
         count(&self.counted.received[kind as usize], size as u64);
+        self.quota.as_ref().map_or(Ok(()), |quota| quota.claim(kind, size))
     }
 
     fn received_kind(&self, message: &dyn Message) -> Kind {
@@ -314,6 +323,12 @@ impl StreamTraffic {
     pub(super) fn new(sessions: [Option<Arc<SessionTraffic>>; 2], caller: usize) -> Option<Arc<Self>> {
         let counted = sessions.iter().any(Option::is_some);
         counted.then(|| Arc::new(Self { sessions, caller }))
+    }
+
+    /// Charge bytes to the caller's quotas, whichever way they go. Returns how many may pass.
+    pub(crate) fn claim(&self, size: usize) -> usize {
+        let quota = self.sessions[self.caller].as_ref().and_then(|s| s.quota.as_ref());
+        quota.map_or(size, |quota| quota.claim_stream(size))
     }
 
     /// Count bytes that were read from one connection, by its index.
