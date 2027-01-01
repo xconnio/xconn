@@ -73,6 +73,7 @@ Both are unlimited by default, so size the process file descriptor limit
 and available memory for the expected number of clients.
 
 For established clients, see [queue limits and timeouts](slow-consumers.md).
+To see how many bytes each user and realm moves, [measure traffic](traffic.md).
 
 ## Embed a router
 

@@ -247,6 +247,10 @@ impl Router {
             peer: peer.clone(),
         };
 
+        if let Some(accounting) = self.accounting.as_ref().filter(|_| !in_process) {
+            let _ = queue_state.traffic.set(Box::new(accounting.join(&session)));
+        }
+
         if let Some(authenticated) = transport.authenticated {
             authenticated.send_if_modified(|current| {
                 if current.is_none() {
@@ -356,6 +360,7 @@ impl Router {
             if let Some(bucket) = &mut bucket
                 && !bucket.take(Instant::now())
             {
+                queue_state.received(None, data.len());
                 tracing::warn!(
                     session = id,
                     realm = %session.realm,
@@ -373,7 +378,7 @@ impl Router {
                 }
                 break Err(Error::new("message rate limit exceeded"));
             }
-            let msg = match serializer.deserialize(data) {
+            let msg = match queue_state.decode(serializer.as_ref(), data) {
                 Ok(msg) => msg,
                 Err(err) => break Err(violation(err.into())),
             };

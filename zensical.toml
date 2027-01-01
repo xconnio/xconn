@@ -49,6 +49,7 @@ nav = [
     "permissions.md",
     { "Reload and remote management" = "management.md" },
     { "Slow consumers" = "slow-consumers.md" },
+    { "Measure traffic" = "traffic.md" },
     { "Troubleshooting" = "troubleshooting.md" },
   ] },
   { "Clustering" = [

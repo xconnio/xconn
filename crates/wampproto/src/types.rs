@@ -6,6 +6,8 @@ pub struct SessionDetails {
     pub realm: String,
     pub authid: String,
     pub auth_role: String,
+    /// The account the authenticator named, if any. Unlike `auth_extra`, the peer cannot set it.
+    pub account: Option<String>,
     pub static_serializer: bool,
     pub auth_method: String,
     pub auth_extra: crate::HashMap<String, crate::messages::types::Value>,
@@ -21,6 +23,7 @@ impl SessionDetails {
             realm,
             authid,
             auth_role,
+            account: None,
             static_serializer,
             auth_method: String::new(),
             auth_extra: Default::default(),

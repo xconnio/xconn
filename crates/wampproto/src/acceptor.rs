@@ -163,17 +163,17 @@ impl Acceptor {
             auth_role: response.auth_role.clone(),
             details,
         };
-        self.details = Some(
-            SessionDetails::new(
-                id,
-                request.realm.clone(),
-                response.authid,
-                response.auth_role,
-                self.serializer.is_static(),
-            )
-            // The router never reads its own roles back, and each session would carry a copy.
-            .with_authentication(request.method.clone(), extra, HashMap::new(), (self.clock)()),
-        );
+        let mut details = SessionDetails::new(
+            id,
+            request.realm.clone(),
+            response.authid,
+            response.auth_role,
+            self.serializer.is_static(),
+        )
+        // The router never reads its own roles back, and each session would carry a copy.
+        .with_authentication(request.method.clone(), extra, HashMap::new(), (self.clock)());
+        details.account = response.account;
+        self.details = Some(details);
         self.state = AcceptorState::WelcomeSent;
         self.challenge.clear();
         self.response = None;
