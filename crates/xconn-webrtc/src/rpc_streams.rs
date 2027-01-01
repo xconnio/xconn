@@ -38,10 +38,12 @@ pub(crate) struct Channels {
 impl Channels {
     pub fn new(connection: &Connection, timeout: Duration) -> Self {
         let peer = Arc::downgrade(&connection.peer);
+        let disconnected = connection.closed.subscribe();
         let capacity = capacity();
         let outgoing = capacity.clone();
         let streams = Streams::new(Arc::new(move || {
             let peer = peer.clone();
+            let disconnected = disconnected.clone();
             let capacity = outgoing.clone();
             Box::pin(async move {
                 let permit = capacity
@@ -59,7 +61,7 @@ impl Channels {
                     .create_data_channel(PROTOCOL, Some(options))
                     .await
                     .map_err(|e| xconn::Error::new(e.to_string()))?;
-                let channel = DataChannel::attach(native, Some(peer), &tokio::runtime::Handle::current())
+                let channel = DataChannel::attach(native, Some(peer), disconnected, &tokio::runtime::Handle::current())
                     .await
                     .map_err(|e| xconn::Error::new(e.to_string()))?;
                 let mut guard = super::wamp::ChannelGuard(Some(channel.clone()));

@@ -70,10 +70,14 @@ impl From<RTCDataChannelMessage> for Packet {
 }
 
 /// Wait until the transport has closed a channel whose events are not being read.
-async fn native_closed(channel: &dyn NativeChannel) {
+/// A channel stays open in the transport when its whole connection closes.
+async fn native_closed(channel: &dyn NativeChannel, disconnected: &mut watch::Receiver<bool>) {
     loop {
         // Sleep first, so that a reader that keeps up costs nothing.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            _ = disconnected.wait_for(|closed| *closed) => return,
+        }
         if !matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
             return;
         }
@@ -116,6 +120,7 @@ impl DataChannel {
     pub(crate) async fn attach(
         channel: Arc<dyn NativeChannel>,
         connection: Option<Arc<dyn PeerConnection>>,
+        mut disconnected: watch::Receiver<bool>,
         runtime: &tokio::runtime::Handle,
     ) -> Result<Arc<Self>, Error> {
         let label = channel.label().await?;
@@ -205,7 +210,7 @@ impl DataChannel {
                                     Ok(permit) => permit.send(packet),
                                     Err(_) => break,
                                 },
-                                _ = native_closed(&*native) => {
+                                _ = native_closed(&*native, &mut disconnected) => {
                                     held = Some(packet);
                                     break;
                                 }
@@ -506,7 +511,7 @@ pub struct Connection {
     pub peer: Arc<dyn PeerConnection>,
     incoming: Arc<Mutex<mpsc::Receiver<Arc<DataChannel>>>>,
     candidates: Arc<Mutex<mpsc::UnboundedReceiver<RTCIceCandidateInit>>>,
-    closed: watch::Sender<bool>,
+    pub(crate) closed: watch::Sender<bool>,
     remote: Arc<Mutex<RemoteCandidates>>,
     pub(crate) connected: watch::Sender<bool>,
     gathered: watch::Sender<bool>,
@@ -535,7 +540,9 @@ struct ConnectionEvents {
 impl PeerConnectionEventHandler for ConnectionEvents {
     async fn on_data_channel(&self, native: Arc<dyn NativeChannel>) {
         let connection = self.peer.get().and_then(std::sync::Weak::upgrade);
-        if let Ok(channel) = DataChannel::attach(native.clone(), connection, &self.runtime).await {
+        if let Ok(channel) =
+            DataChannel::attach(native.clone(), connection, self.closed.subscribe(), &self.runtime).await
+        {
             #[cfg(feature = "rpc-streams")]
             if channel.protocol() == crate::rpc_streams::PROTOCOL
                 && let Some(rpc) = self.rpc.get()
@@ -671,7 +678,13 @@ impl Connection {
         options: RTCDataChannelInit,
     ) -> std::result::Result<Arc<DataChannel>, Error> {
         let channel = self.peer.create_data_channel(label, Some(options)).await?;
-        DataChannel::attach(channel, Some(self.peer.clone()), &tokio::runtime::Handle::current()).await
+        DataChannel::attach(
+            channel,
+            Some(self.peer.clone()),
+            self.closed.subscribe(),
+            &tokio::runtime::Handle::current(),
+        )
+        .await
     }
 
     /// Open an explicitly raw channel. It is independent of every WAMP session.

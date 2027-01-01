@@ -77,7 +77,7 @@ async fn partially_reliable_channel_survives_a_slow_reader() {
 // More packets than the receive queue holds must neither hide a close nor be lost to it.
 #[tokio::test]
 async fn a_close_is_seen_behind_unread_packets() {
-    for close_connection in [false, true] {
+    for closer in ["channel", "connection", "local connection"] {
         tokio::time::timeout(Duration::from_secs(20), async {
             let sender = Connection::new(vec![]).await.unwrap();
             let receiver = Connection::new(vec![]).await.unwrap();
@@ -101,14 +101,15 @@ async fn a_close_is_seen_behind_unread_packets() {
                     .await
                     .is_err()
             );
-            if close_connection {
-                sender.close().await.unwrap();
-            } else {
-                local.close().await.unwrap();
+            match closer {
+                "channel" => local.close().await.unwrap(),
+                "connection" => sender.close().await.unwrap(),
+                _ => receiver.close().await.unwrap(),
             }
             tokio::time::timeout(Duration::from_secs(5), remote.closed())
                 .await
                 .expect("unread packets hid the close");
+            assert!(remote.wait_drained(0).await.is_err());
             for index in 0..200 {
                 assert_eq!(remote.read_packet().await.unwrap(), vec![index]);
             }
