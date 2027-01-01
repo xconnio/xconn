@@ -1,5 +1,5 @@
-//! Counts the bytes of WAMP messages by user and realm. Each session has its own counters, so that
-//! sessions do not contend for one, and a snapshot adds them up.
+//! Counts the bytes of WAMP messages and byte streams by user and realm. Each session has its own
+//! counters, so that sessions do not contend for one, and a snapshot adds them up.
 use super::*;
 use std::collections::{HashSet, hash_map::Entry};
 use wampproto::messages::event::Event;
@@ -11,7 +11,7 @@ const MAX_TRACKED: usize = 65_536;
 pub(super) const SIGNALING: &str = "io.xconn.peer.";
 const KINDS: usize = 4;
 
-/// Bytes of serialized messages, as seen by the router.
+/// Bytes of serialized messages and stream payloads, as seen by the router.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrafficBytes {
     pub received: u64,
@@ -22,9 +22,10 @@ pub struct TrafficBytes {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Traffic {
-    /// Calls and their replies on the caller's side, publications, and events on each subscriber's side.
+    /// Calls, their replies and their streams on the caller's side, publications, and events on each
+    /// subscriber's side.
     pub charged: TrafficBytes,
-    /// Calls and their replies on the callee's side.
+    /// Calls, their replies and their streams on the callee's side.
     pub backend: TrafficBytes,
     /// Like `charged`, for the procedures and topics that set up direct connections.
     pub signaling: TrafficBytes,
@@ -295,6 +296,46 @@ impl Drop for SessionTraffic {
         let mut sessions = self.accounting.0.lock().unwrap();
         sessions.open.remove(&self.id);
         sessions.ended.add(&self.counted);
+    }
+}
+
+/// Counts the bytes of the streams of a call, on both connections they are relayed between.
+#[cfg(feature = "rpc-streams")]
+pub(crate) struct StreamTraffic {
+    /// None for a session that is not counted.
+    sessions: [Option<Arc<SessionTraffic>>; 2],
+    /// The index of the caller in `sessions`.
+    caller: usize,
+}
+
+#[cfg(feature = "rpc-streams")]
+impl StreamTraffic {
+    /// Returns None if neither session is counted.
+    pub(super) fn new(sessions: [Option<Arc<SessionTraffic>>; 2], caller: usize) -> Option<Arc<Self>> {
+        let counted = sessions.iter().any(Option::is_some);
+        counted.then(|| Arc::new(Self { sessions, caller }))
+    }
+
+    /// Count bytes that were read from one connection, by its index.
+    pub(crate) fn received(&self, from: usize, size: usize) {
+        if let Some(session) = &self.sessions[from] {
+            count(&session.counted.received[self.kind(from) as usize], size as u64);
+        }
+    }
+
+    /// Count bytes that were written to one connection, by its index.
+    pub(crate) fn sent(&self, to: usize, size: usize) {
+        if let Some(session) = &self.sessions[to] {
+            count(&session.counted.sent[self.kind(to) as usize], size as u64);
+        }
+    }
+
+    fn kind(&self, session: usize) -> Kind {
+        if session == self.caller {
+            Kind::Charged
+        } else {
+            Kind::Backend
+        }
     }
 }
 

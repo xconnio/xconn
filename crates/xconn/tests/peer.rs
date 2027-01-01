@@ -134,6 +134,92 @@ async fn named_peers_survive_withdrawal_and_signaling_loss() {
 }
 
 #[tokio::test]
+#[cfg(all(feature = "rpc-streams", feature = "yamux"))]
+async fn only_relayed_traffic_is_charged() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use xconn::{Result as RpcResult, server::Server, wampproto::authenticators::anonymous::AnonymousAuthenticator};
+    const SIZE: usize = 300_000;
+
+    async fn serve(session: &Session) {
+        let upload = session.register_context("app.upload", Default::default(), |inv| async move {
+            let mut data = Vec::new();
+            let mut stream = inv.arg_stream(0).await.unwrap();
+            stream.read_to_end(&mut data).await.unwrap();
+            RpcResult::arg(data.len() as i64)
+        });
+        assert!(upload.await.unwrap().error.is_none());
+    }
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let hub = Router::new().with_traffic_accounting();
+        let edge = Router::new();
+        for router in [&hub, &edge] {
+            router.add_realm("edge", RealmConfig::default()).unwrap();
+        }
+        let server = Server::yamux(hub.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let url = format!("yamux://{}", server.local_addr);
+        let connect = async || Client::default().connect(&url, "edge").await.unwrap();
+        let (upstream, caller) = (connect().await, connect().await);
+        let backend = edge
+            .connect_internal("edge", "backend", "trusted", Box::new(Codec::Cbor))
+            .await
+            .unwrap();
+        serve(&upstream).await;
+        serve(&backend).await;
+        let config = local_config();
+        let managed = xconn::connect_managed(
+            caller,
+            "edge",
+            config.clone(),
+            || Ok(Box::new(Codec::Cbor)),
+            || Ok(Box::new(AnonymousAuthenticator::default())),
+        )
+        .unwrap();
+        // Returns how much the hub charged for an upload, and how much signaling it has seen.
+        let upload = async || {
+            let before = hub.traffic().unwrap().total;
+            let session = managed.session_for("app.upload").unwrap();
+            let (reference, mut stream) = session.offer_stream().await.unwrap();
+            let call = session.call("app.upload").arg(reference).send();
+            let write = async {
+                stream.write_all(&vec![7; SIZE]).await.unwrap();
+                stream.shutdown().await.unwrap();
+            };
+            let (result, ()) = tokio::join!(call, write);
+            assert_eq!(result.unwrap().args, Some(vec![(SIZE as i64).into()]));
+            let after = hub.traffic().unwrap().total;
+            let charged = after.charged.received - before.charged.received;
+            (charged as usize, after.signaling.received)
+        };
+
+        // The stream and a small CALL.
+        let relayed = SIZE..SIZE + 100;
+        let (charged, signaling) = upload().await;
+        assert!(relayed.contains(&charged), "{charged}");
+        let endpoint = xconn::Endpoint::for_router(upstream.clone(), "edge", edge, config)
+            .await
+            .unwrap();
+        while managed.direct().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (charged, signaling_after) = upload().await;
+        assert_eq!(charged, 0);
+        assert!(signaling_after > signaling);
+        endpoint.close().await;
+        while managed.direct().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (charged, _) = upload().await;
+        assert!(relayed.contains(&charged), "{charged}");
+        managed.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn peer_authenticates_independently_and_releases_names() {
     use xconn::wampproto::{
         authenticators::{

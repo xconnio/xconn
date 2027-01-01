@@ -115,7 +115,7 @@ pub(super) struct QueueState {
     /// Notified whenever the writer has written a batch.
     pub(super) drained: Notify,
     /// Set when a network session joins, if the router counts traffic.
-    pub(super) traffic: OnceLock<Box<SessionTraffic>>,
+    pub(super) traffic: OnceLock<Arc<SessionTraffic>>,
 }
 
 impl QueueState {

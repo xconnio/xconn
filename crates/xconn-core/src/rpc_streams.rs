@@ -3,13 +3,19 @@ use super::{
     rawsocket::BoxStream,
     stream_ids::{self, Streams},
 };
-use crate::Error;
+use crate::{Error, router::StreamTraffic};
 use std::{
     collections::HashMap,
+    io,
+    pin::Pin,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
     time::Duration,
 };
-use tokio::task::AbortHandle;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    task::AbortHandle,
+};
 
 const CAPACITY: usize = 8192;
 
@@ -35,6 +41,8 @@ impl Registry {
         source: i64,
         target: i64,
         message: &mut dyn wampproto::messages::message::Message,
+        // Counts the bytes of the source (0) and target (1), given which of them is the caller.
+        traffic: impl FnOnce(usize) -> Option<Arc<StreamTraffic>>,
     ) -> Result<(), Error> {
         use wampproto::messages::{invocation::Invocation, payload::Payload, result::Result_};
         let invocation = if let Some(inv) = message.as_any().downcast_ref::<Invocation>() {
@@ -65,6 +73,8 @@ impl Registry {
             };
             (a.clone(), b.clone())
         };
+        // The source of an INVOCATION is the caller, and so is the target of a RESULT.
+        let traffic = traffic(if invocation.is_some() { 0 } else { 1 });
         let mut active = self.active.lock().unwrap();
         if active.len() + routes.len() > CAPACITY {
             return Err(Error::new("too many RPC streams"));
@@ -82,10 +92,13 @@ impl Registry {
             let output = first + offset as u64;
             args.as_mut().unwrap()[index] = stream_ids::reference(output);
             let (registry, incoming, outgoing) = (self.clone(), incoming.clone(), outgoing.clone());
+            let traffic = traffic.clone();
             let key = (source, id);
             let task = tokio::spawn(async move {
                 let pair = async { tokio::try_join!(incoming.take(id), outgoing.open(output)) };
-                if let Ok(Ok((a, b))) = tokio::time::timeout(Duration::from_secs(30), pair).await {
+                let pair = tokio::time::timeout(Duration::from_secs(30), pair).await;
+                // Drop the error type here, as the task keeps this value while it relays.
+                if let Some((a, b)) = pair.ok().and_then(Result::ok) {
                     {
                         let mut active = registry.active.lock().unwrap();
                         let Some(transfer) = active.get_mut(&key) else { return };
@@ -95,7 +108,7 @@ impl Registry {
                         // Paired streams drain independently of the RPC reply.
                         transfer.invocation = None;
                     }
-                    let _ = forward(a, b).await;
+                    let _ = forward(a, b, traffic).await;
                 }
                 let mut active = registry.active.lock().unwrap();
                 if active
@@ -140,7 +153,12 @@ impl Registry {
 }
 
 // EOF half-closes the opposite writer while the remaining reply drains.
-pub(crate) async fn forward(mut source: BoxStream, mut destination: BoxStream) -> Result<(u64, u64), Error> {
+// `traffic` counts the bytes of the source (0) and destination (1).
+pub(crate) async fn forward(
+    mut source: BoxStream,
+    mut destination: BoxStream,
+    traffic: Option<Arc<StreamTraffic>>,
+) -> Result<(u64, u64), Error> {
     #[cfg(any(feature = "quic", feature = "webtransport"))]
     if let (Some(source), Some(destination)) = (quinn_halves(&mut source), quinn_halves(&mut destination)) {
         let QuinnHalves {
@@ -154,14 +172,54 @@ pub(crate) async fn forward(mut source: BoxStream, mut destination: BoxStream) -
             buffered: destination_buffered,
         } = destination;
         return tokio::try_join!(
-            relay_chunks(source_buffered, source_recv, destination_send),
-            relay_chunks(destination_buffered, destination_recv, source_send)
+            relay_chunks(source_buffered, source_recv, destination_send, traffic.as_deref(), 0),
+            relay_chunks(
+                destination_buffered,
+                destination_recv,
+                source_send,
+                traffic.as_deref(),
+                1
+            )
         )
         .map_err(|error| Error::new(error.to_string()));
+    }
+    if let Some(traffic) = traffic {
+        source = Box::new(Counted(source, traffic.clone(), 0));
+        destination = Box::new(Counted(destination, traffic, 1));
     }
     tokio::io::copy_bidirectional(&mut source, &mut destination)
         .await
         .map_err(|error| Error::new(error.to_string()))
+}
+
+/// Counts what is read from and written to a stream.
+struct Counted(BoxStream, Arc<StreamTraffic>, usize);
+
+impl AsyncRead for Counted {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.0).poll_read(cx, buf);
+        self.1.received(self.2, buf.filled().len() - before);
+        result
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.0).poll_write(cx, buf);
+        if let Poll::Ready(Ok(size)) = &result {
+            self.1.sent(self.2, *size);
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 #[cfg(any(feature = "quic", feature = "webtransport"))]
@@ -233,6 +291,8 @@ async fn relay_chunks(
     buffered: Vec<u8>,
     recv: &mut quinn::RecvStream,
     send: &mut quinn::SendStream,
+    traffic: Option<&StreamTraffic>,
+    from: usize,
 ) -> std::io::Result<u64> {
     let mut direction = Direction {
         recv,
@@ -259,11 +319,18 @@ async fn relay_chunks(
                 }
             },
         };
+        let size = bytes.len();
+        if let Some(traffic) = traffic {
+            traffic.received(from, size);
+        }
         if let Err(error) = direction.send.write_chunk(bytes).await {
             if let quinn::WriteError::Stopped(code) = error {
                 direction.code = code;
             }
             return Err(error.into());
+        }
+        if let Some(traffic) = traffic {
+            traffic.sent(1 - from, size);
         }
     }
     direction.send.finish()?;
@@ -300,9 +367,9 @@ mod tests {
                 ),
             };
             let mut decoded = codec.deserialize(codec.serialize(&inv).unwrap()).unwrap();
-            assert!(registry.route(1, 3, decoded.as_mut()).is_err());
+            assert!(registry.route(1, 3, decoded.as_mut(), |_| None).is_err());
             inv.payload = Payload::new(Some(vec![stream_ids::reference(42)]), None);
-            registry.route(2, 3, &mut inv).unwrap();
+            registry.route(2, 3, &mut inv, |_| None).unwrap();
             assert_eq!(inv.payload.args().unwrap().unwrap()[0], stream_ids::reference(0));
             registry.detach(3);
         }
@@ -364,7 +431,7 @@ mod tests {
         let (mut callee_send, mut callee_recv) = callee.open_bi().await.unwrap();
         callee_send.write_all(b"r").await.unwrap();
         let (source, destination) = (accept(&caller_hub).await, accept(&callee_hub).await);
-        let relay = tokio::spawn(forward(source, destination));
+        let relay = tokio::spawn(forward(source, destination, None));
 
         let mut start = [0; 15];
         callee_recv.read_exact(&mut start).await.unwrap();
@@ -391,7 +458,7 @@ mod tests {
         let (mut callee_send, mut callee_recv) = callee.open_bi().await.unwrap();
         callee_send.write_all(b"r").await.unwrap();
         let (source, destination) = (accept(&caller_hub).await, accept(&callee_hub).await);
-        let relay = tokio::spawn(forward(source, destination));
+        let relay = tokio::spawn(forward(source, destination, None));
 
         let mut start = [0; 15];
         callee_recv.read_exact(&mut start).await.unwrap();
@@ -442,7 +509,7 @@ mod tests {
         let mut other: BoxStream = Box::new(duplex(64).0);
         assert!(quinn_halves(&mut other).is_none());
 
-        let forwarded = tokio::time::timeout(Duration::from_secs(10), forward(source, destination));
+        let forwarded = tokio::time::timeout(Duration::from_secs(10), forward(source, destination, None));
         assert_eq!(forwarded.await.unwrap().unwrap(), (1 << 20, 1 << 20));
         assert_eq!(caller.await.unwrap(), reply);
         assert_eq!(callee.await.unwrap(), request);
@@ -465,9 +532,9 @@ mod tests {
             details: HashMap::new(),
             payload: Payload::new(Some(vec![arg.clone(), arg.clone()]), None),
         };
-        assert!(registry.route(1, 2, &mut inv).is_err());
+        assert!(registry.route(1, 2, &mut inv, |_| None).is_err());
         inv.payload = Payload::new(Some(vec![arg]), None);
-        registry.route(1, 2, &mut inv).unwrap();
+        registry.route(1, 2, &mut inv, |_| None).unwrap();
         assert_eq!(inv.payload.args().unwrap().unwrap()[0], stream_ids::reference(0));
         tokio::time::timeout(Duration::from_secs(2), async {
             stream.write_all(b"x").await.unwrap();
