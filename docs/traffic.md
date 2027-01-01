@@ -29,13 +29,14 @@ has the traffic of each realm, in `realms`.
 
 The size of a message is its length in the client's own
 [serializer](serializers.md). WebSocket, TLS and other transport overhead is
-not included. Each message counts as one of four kinds:
+not included. [Byte streams](byte-streams.md) count with the length of their
+data. All traffic is one of four kinds:
 
-| Kind | Messages |
+| Kind | Traffic |
 | --- | --- |
-| `charged` | Calls and their replies on the caller's connection, publications, and each event on its subscriber's connection. |
-| `backend` | The same calls and replies on the callee's connection. |
-| `signaling` | Like `charged`, for procedures and topics that start with `io.xconn.peer.`. They set up [direct connections](direct-edge-connections.md). |
+| `charged` | Calls, their replies and their byte streams on the caller's connection, publications, and each event on its subscriber's connection. |
+| `backend` | The same calls, replies and streams on the callee's connection. |
+| `signaling` | Like `charged`, for procedures and topics that start with `io.xconn.peer.`. They set up [direct connections](direct-edge-connections.md). Streams of such calls are `charged`. |
 | `control` | Everything else, such as subscriptions, registrations, acknowledgements and messages the router could not read. |
 
 So a user is charged for what crosses their own connection. If Alice calls a
@@ -48,11 +49,16 @@ A message counts as received even if the router refuses it. It counts as sent
 once it has been written to the connection. If a write fails, none of the
 messages written together with it count.
 
+A byte stream is charged to the caller in both directions, whether it was passed
+as an argument or returned as a result. If Alice uploads 10 MB to a machine
+through the router, Alice is charged 10 MB received, and the machine's
+connection counts 10 MB sent as `backend`. The router counts a stream while it is
+running, so a stream that is cut off counts for what had passed by then.
+
 These are not counted:
 
-- [byte streams](byte-streams.md)
 - messages exchanged while a client logs in
-- direct connections between clients, which do not pass through the router
+- direct connections, which do not pass through the router
 - sessions in the router's own process
 - links between [cluster](cluster.md) routers, where each router counts only its
   own clients

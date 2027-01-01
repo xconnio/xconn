@@ -58,6 +58,8 @@ use connection_limit::{ConnectionLimits, OpenConnections};
 use dispatch::{call_error, history_query};
 use queue::{Outgoing, Queue, QueueState};
 use rate_limit::{AddressLimiter, RateLimit, TokenBucket};
+#[cfg(feature = "rpc-streams")]
+pub(crate) use traffic::StreamTraffic;
 use traffic::{Accounting, SessionTraffic};
 pub use traffic::{Traffic, TrafficBytes, TrafficSnapshot, TrafficUser};
 
@@ -931,7 +933,12 @@ impl Realm {
             #[cfg(feature = "rpc-streams")]
             let out = {
                 let mut out = out;
-                self.rpc_streams.route(id, out.recipient, out.message.as_mut())?;
+                let traffic = |caller| {
+                    let session = |id| self.clients.get(&id)?.queue.traffic.get().cloned();
+                    StreamTraffic::new([session(id), session(out.recipient)], caller)
+                };
+                self.rpc_streams
+                    .route(id, out.recipient, out.message.as_mut(), traffic)?;
                 out
             };
             self.call_ended(out.recipient, out.message.as_ref());
@@ -1117,8 +1124,8 @@ impl Router {
         Ok(self)
     }
 
-    /// Count the bytes of WAMP messages by user and realm, for [`traffic`](Self::traffic). Off by default.
-    /// In-process sessions, byte streams and links between cluster routers are not counted.
+    /// Count the bytes of WAMP messages and byte streams by user and realm, for [`traffic`](Self::traffic).
+    /// Off by default. In-process sessions and links between cluster routers are not counted.
     pub fn with_traffic_accounting(mut self) -> Self {
         self.accounting = Some(Arc::default());
         self

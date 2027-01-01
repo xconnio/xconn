@@ -234,7 +234,7 @@ impl Forwarder {
                     _ = stopped.wait_for(|stopped| *stopped) => {},
                     _ = target.wait_disconnect() => {},
                     _ = cancelled => {},
-                    result = crate::rpc_streams::forward(incoming, outgoing) => {
+                    result = crate::rpc_streams::forward(incoming, outgoing, None) => {
                         if let Err(error) = result {
                             tracing::warn!(%error, "RPC stream forwarding failed");
                         }

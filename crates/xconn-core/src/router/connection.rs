@@ -248,7 +248,7 @@ impl Router {
         };
 
         if let Some(accounting) = self.accounting.as_ref().filter(|_| !in_process) {
-            let _ = queue_state.traffic.set(Box::new(accounting.join(&session)));
+            let _ = queue_state.traffic.set(Arc::new(accounting.join(&session)));
         }
 
         if let Some(authenticated) = transport.authenticated {
